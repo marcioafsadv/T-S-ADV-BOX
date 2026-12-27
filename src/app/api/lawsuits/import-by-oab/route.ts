@@ -1,91 +1,124 @@
 import { NextResponse } from 'next/server';
+import { normalizeDjenItem, type DjenRawItem } from '@/lib/djenUtils';
 
 export async function POST(request: Request) {
-  let oabNumber = '';
-  let oabUf = 'SP';
-
   try {
     const body = await request.json();
-    oabNumber = body.oabNumber;
-    oabUf = body.oabUf || 'SP';
+    const oabNumber = String(body.oabNumber || '').replace(/\D/g, '');
+    const oabUf = String(body.oabUf || 'SP').toUpperCase().trim();
+    const dataInicio = String(body.dataInicio || '').trim();
+    const dataFim = String(body.dataFim || '').trim();
 
-    // A chave do Escavador API configurada pelo usuário nas variáveis de ambiente
-    const apiKey = process.env.ESCAVADOR_API_KEY;
-
-    if (!apiKey) {
-      throw new Error('A chave ESCAVADOR_API_KEY não está configurada no servidor. Por favor, adicione sua chave de API do Escavador.');
+    if (!oabNumber) {
+      return NextResponse.json(
+        { success: false, error: 'Informe o número da OAB (apenas dígitos).' },
+        { status: 400 }
+      );
     }
 
-    // Endpoint oficial do Escavador API V2 para consulta de processos por OAB do advogado
-    const url = `https://api.escavador.com/api/v2/advogados/oab/${oabUf.toUpperCase()}/${oabNumber}/processos`;
-
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'X-Requested-With': 'XMLHttpRequest',
-        'Content-Type': 'application/json'
-      },
-      signal: AbortSignal.timeout(10000) // Timeout de 10 segundos
+    const qsBase = new URLSearchParams({
+      numeroOab: oabNumber,
+      ufOab: oabUf,
+      itensPorPagina: '50',
     });
+    if (dataInicio) qsBase.set('dataDisponibilizacaoInicio', dataInicio);
+    if (dataFim) qsBase.set('dataDisponibilizacaoFim', dataFim);
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Erro na API do Escavador (Status ${response.status}): ${errorText}`);
-    }
+    // Busca até 2 páginas (100 publicações recentes) no DJEN Oficial do CNJ
+    const allRaw: DjenRawItem[] = [];
+    let totalCount = 0;
 
-    const data = await response.json();
-    
-    // O Escavador V2 costuma envelopar o retorno sob o objeto "resposta" e a lista sob "itens"
-    const resposta = data.resposta || {};
-    const itens = resposta.itens || resposta.items || data.items || data.itens || [];
+    for (const pagina of ['1', '2']) {
+      const qs = new URLSearchParams(qsBase);
+      qs.set('pagina', pagina);
+      const url = `https://comunicaapi.pje.jus.br/api/v1/comunicacao?${qs.toString()}`;
 
-    const processos = itens.map((item: any) => ({
-      process_number: item.numero_cnj || item.numero || 'Não especificado',
-      court: item.tribunal?.sigla || item.tribunal?.nome || 'Tribunal de Justiça',
-      comarca: item.comarca || oabUf.toUpperCase(),
-      lawsuit_class: item.classe || 'Procedimento Judiciário',
-      status: 'Ativo'
-    }));
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'TorresSilvaAdvBox/1.0',
+        },
+        signal: AbortSignal.timeout(20000),
+      });
 
-    return NextResponse.json({ 
-      success: true, 
-      processos 
-    });
-
-  } catch (err: any) {
-    console.error(`Erro na busca do Escavador: ${err.message}`);
-    
-    // Fallback de demonstração realista se a chave não estiver configurada ou se houver erro
-    const mockProcessos = [
-      {
-        process_number: `00${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 89)}.2024.8.26.0100`,
-        court: '4ª Vara Cível da Comarca da Capital (Simulado Escavador)',
-        comarca: `TJ${oabUf.toUpperCase()}`,
-        lawsuit_class: 'Procedimento Comum Cível',
-        status: 'Ativo'
-      },
-      {
-        process_number: `00${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 89)}.2024.8.19.0001`,
-        court: '12ª Vara de Família (Simulado Escavador)',
-        comarca: `TJ${oabUf.toUpperCase()}`,
-        lawsuit_class: 'Divórcio Consensual',
-        status: 'Ativo'
-      },
-      {
-        process_number: `00${Math.floor(10000 + Math.random() * 90000)}-${Math.floor(10 + Math.random() * 89)}.2023.5.02.0002`,
-        court: '2ª Vara do Trabalho de São Paulo (Simulado Escavador)',
-        comarca: `TRT2`,
-        lawsuit_class: 'Ação Trabalhista',
-        status: 'Ativo'
+      if (response.status === 429) {
+        return NextResponse.json(
+          { success: false, error: 'Limite de consultas do CNJ atingido temporariamente (429). Aguarde 1 minuto.' },
+          { status: 429 }
+        );
       }
-    ];
 
-    return NextResponse.json({ 
-      success: true, 
-      isMock: true, 
-      processos: mockProcessos,
-      message: `Modo demonstração ativado devido a erro na API do Escavador: ${err.message}`
+      if (!response.ok) {
+        if (pagina === '1') {
+          const errorText = await response.text().catch(() => '');
+          throw new Error(`DJEN CNJ retornou status ${response.status}: ${errorText.slice(0, 150)}`);
+        }
+        break;
+      }
+
+      const data = (await response.json()) as { count?: number; items?: DjenRawItem[] };
+      if (pagina === '1') totalCount = Number(data.count || 0);
+      const pageItems = Array.isArray(data.items) ? data.items : [];
+      allRaw.push(...pageItems);
+
+      if (pageItems.length < 50) break;
+    }
+
+    // Deduplica por número de processo CNJ preservando a publicação mais recente
+    const byProcess = new Map<
+      string,
+      {
+        process_number: string;
+        court: string;
+        comarca: string;
+        lawsuit_class: string;
+        status: 'Ativo';
+        active_parties: string | null;
+        passive_parties: string | null;
+        last_publication_date: string;
+        last_publication_summary: string;
+        publications_count: number;
+      }
+    >();
+
+    for (const rawItem of allRaw) {
+      const pub = normalizeDjenItem(rawItem);
+      const key = pub.numero_processo_limpo || pub.processo_cnj;
+      if (!key) continue;
+
+      const existing = byProcess.get(key);
+      if (existing) {
+        existing.publications_count += 1;
+        if (!existing.active_parties && pub.polo_ativo) existing.active_parties = pub.polo_ativo;
+        if (!existing.passive_parties && pub.polo_passivo) existing.passive_parties = pub.polo_passivo;
+      } else {
+        byProcess.set(key, {
+          process_number: pub.processo_cnj || key,
+          court: pub.orgao || 'Órgão Julgador',
+          comarca: pub.tribunal || oabUf,
+          lawsuit_class: pub.classe || 'Processo Judicial',
+          status: 'Ativo',
+          active_parties: pub.polo_ativo || null,
+          passive_parties: pub.polo_passivo || null,
+          last_publication_date: pub.data_br || pub.data_disponibilizacao,
+          last_publication_summary: pub.texto_limpo.slice(0, 180),
+          publications_count: 1,
+        });
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      source: 'DJEN_CNJ',
+      totalPublications: totalCount,
+      processos: Array.from(byProcess.values()),
     });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json(
+      { success: false, error: `Erro ao consultar DJEN/CNJ pela OAB: ${msg}` },
+      { status: 502 }
+    );
   }
 }

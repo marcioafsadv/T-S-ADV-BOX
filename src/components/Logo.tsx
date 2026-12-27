@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 
 interface LogoProps {
   className?: string;
@@ -8,79 +8,30 @@ interface LogoProps {
   maxHeight?: string;
 }
 
-export default function Logo({ className = "h-20 w-20", showText = true, maxHeight = "220px" }: LogoProps) {
-  const [processedSrc, setProcessedSrc] = useState<string>('');
-
-  const logoFile = showText ? '/logo1.jpg' : '/logo2.jpg';
-
-  useEffect(() => {
-    // Reset state before loading new logo type
-    setProcessedSrc('');
-
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.src = logoFile;
-    
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          setProcessedSrc(logoFile);
-          return;
-        }
-
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        ctx.drawImage(img, 0, 0);
-
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const data = imgData.data;
-
-        // Increased threshold to 78 to successfully clear out grey vignette corners
-        for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-
-          // If the pixel is dark grey/black
-          if (r < 78 && g < 78 && b < 78) {
-            data[i + 3] = 0; // Make transparent
-          }
-        }
-
-        ctx.putImageData(imgData, 0, 0);
-        setProcessedSrc(canvas.toDataURL('image/png'));
-      } catch (e) {
-        console.error("Erro no processamento da imagem via canvas:", e);
-        setProcessedSrc(logoFile); // fallback to original file
-      }
-    };
-
-    img.onerror = () => {
-      setProcessedSrc(logoFile); // fallback
-    };
-  }, [logoFile]);
-
-  // While loading, display a placeholder to keep layout stable and elegant
-  if (!processedSrc) {
+export default function Logo({
+  className = 'h-10 w-10',
+  showText = true,
+  maxHeight = '220px',
+}: LogoProps) {
+  if (showText) {
     return (
       <div className="flex items-center justify-center">
-        <div 
-          className="animate-pulse bg-slate-800/40 rounded-lg"
-          style={showText ? { height: maxHeight, width: '280px' } : { height: '40px', width: '40px' }}
+        <img
+          src="/logo-torres-silva.jpg"
+          alt="Torres & Silva — Advogados Associados"
+          className="max-w-full h-auto object-contain rounded-xl border border-[#b8975a]/25 shadow-lg"
+          style={{ maxHeight }}
         />
       </div>
     );
   }
 
   return (
-    <div className="flex items-center justify-center">
+    <div className="flex items-center justify-center shrink-0">
       <img
-        src={processedSrc}
+        src="/logo-ts-shield.png"
         alt="Torres & Silva"
-        className={showText ? "max-w-full h-auto object-contain" : `${className} object-contain rounded-full`}
-        style={showText ? { maxHeight: maxHeight } : undefined}
+        className={`${className} object-cover rounded-lg border border-[#b8975a]/30 shadow-sm`}
       />
     </div>
   );

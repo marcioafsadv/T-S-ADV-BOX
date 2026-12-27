@@ -1,8 +1,37 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #f8fafc;
+  --background: var(--ts-surface-light, #f8fafc);
   --foreground: #1e293b;
+
+  /* Tokens dinâmicos de Aparência (Padrão Torres & Silva: Obsidian & Ouro) */
+  --ts-accent: #b8975a;
+  --ts-accent-light: #e2c690;
+  --ts-accent-dark: #8c6b39;
+  --ts-accent-fg: #111111;
+  --ts-sidebar-bg: #111111;
+  --ts-sidebar-active-bg: rgba(30, 41, 59, 0.72);
+  --ts-surface-light: #f8fafc;
+  --ts-surface-dark: #070c14;
+  /* Tokens dedicados da Barra Lateral */
+  --ts-sb-bg: #111111;
+  --ts-sb-solid: #111111;
+  --ts-sb-text: #cbd5e1;
+  --ts-sb-muted: #94a3b8;
+  --ts-sb-group: #64748b;
+  --ts-sb-border: rgba(184, 151, 90, 0.28);
+  --ts-sb-divider: rgba(255, 255, 255, 0.08);
+  --ts-sb-hover: rgba(255, 255, 255, 0.06);
+  --ts-sb-subtitle: #e2c690;
+  --ts-sb-active-bg: rgba(30, 41, 59, 0.72);
+  --ts-sb-active-text: #e2c690;
+  --ts-sb-active-border: #b8975a;
+}
+
+html.dark {
+  --background: var(--ts-surface-dark, #070c14);
+  --foreground: #f1f5f9;
 }
 
 @theme inline {
@@ -10,7 +39,7 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-  
+
   --color-brand-primary: #121824;
   --color-brand-secondary: #1a2232;
   --color-brand-gold: #b8975a;
@@ -20,18 +49,257 @@
   --color-brand-card-bg: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #111111;
-    --foreground: #f1f5f9;
-  }
-  @theme inline {
-    --color-brand-card-bg: #1a1a1a;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+/* Superfícies semânticas sincronizadas com a Aparência escolhida */
+.ts-app-canvas {
+  background-color: var(--ts-surface-light);
+}
+
+html.dark .ts-app-canvas {
+  background-color: var(--ts-surface-dark);
+}
+
+.ts-sidebar {
+  background: var(--ts-sb-bg);
+  color: var(--ts-sb-text);
+  border-right-color: var(--ts-sb-border);
+}
+
+.ts-sidebar-divider {
+  border-color: var(--ts-sb-divider);
+}
+
+.ts-sidebar-subtitle {
+  color: var(--ts-sb-subtitle);
+}
+
+.ts-sidebar-group {
+  color: var(--ts-sb-group);
+}
+
+.ts-sidebar-item {
+  color: var(--ts-sb-muted);
+}
+
+.ts-sidebar-item:hover {
+  background-color: var(--ts-sb-hover);
+  color: var(--ts-sb-text);
+}
+
+.ts-sidebar-active {
+  background-color: var(--ts-sb-active-bg);
+  color: var(--ts-sb-active-text);
+  border-left-color: var(--ts-sb-active-border);
+}
+
+html[data-nav-style="filled-pill"] .ts-sidebar-active {
+  border-left-width: 0;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--ts-accent) 28%, transparent);
+}
+
+html[data-nav-style="soft-outline"] .ts-sidebar-active {
+  border-left-width: 1px;
+  border-width: 1px;
+  border-color: var(--ts-sb-active-border);
+}
+
+.ts-sidebar-signout {
+  color: var(--ts-sb-muted);
+  border-color: var(--ts-sb-divider);
+}
+
+.ts-sidebar-signout:hover {
+  background-color: var(--ts-sb-hover);
+  color: var(--ts-sb-text);
+}
+
+/* Motor White-Label: quando o escritório escolhe outra paleta além da padrão T&S,
+   todas as telas existentes adotam automaticamente os tokens da nova paleta com contraste garantido */
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#b8975a\] {
+  background-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#b8975a\]\.text-\[\#111111\] {
+  color: var(--ts-accent-fg) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .hover\:bg-\[\#e2c690\]:hover {
+  background-color: var(--ts-accent-light) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .hover\:bg-\[\#b8975a\]:hover {
+  background-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#b8975a\]\/5 {
+  background-color: color-mix(in srgb, var(--ts-accent) 6%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#b8975a\]\/10 {
+  background-color: color-mix(in srgb, var(--ts-accent) 11%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#b8975a\]\/15 {
+  background-color: color-mix(in srgb, var(--ts-accent) 16%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#b8975a\]\/20 {
+  background-color: color-mix(in srgb, var(--ts-accent) 20%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .text-\[\#b8975a\],
+html[data-palette]:not([data-palette="obsidian-gold"]) .text-\[\#b8975a\]\/85 {
+  color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .text-\[\#8c6b39\] {
+  color: var(--ts-accent-dark) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .text-\[\#e2c690\],
+html.dark[data-palette]:not([data-palette="obsidian-gold"]) .dark\:text-\[\#e2c690\] {
+  color: var(--ts-accent-light) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .hover\:text-\[\#b8975a\]:hover {
+  color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .hover\:text-\[\#8c6b39\]:hover {
+  color: var(--ts-accent-dark) !important;
+}
+html.dark[data-palette]:not([data-palette="obsidian-gold"]) .dark\:hover\:text-\[\#e2c690\]:hover {
+  color: var(--ts-accent-light) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-\[\#b8975a\] {
+  border-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-t-\[\#b8975a\] {
+  border-top-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-l-\[\#b8975a\] {
+  border-left-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-\[\#b8975a\]\/20 {
+  border-color: color-mix(in srgb, var(--ts-accent) 22%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-\[\#b8975a\]\/25 {
+  border-color: color-mix(in srgb, var(--ts-accent) 26%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-\[\#b8975a\]\/30 {
+  border-color: color-mix(in srgb, var(--ts-accent) 32%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-\[\#b8975a\]\/40 {
+  border-color: color-mix(in srgb, var(--ts-accent) 42%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .border-\[\#b8975a\]\/50 {
+  border-color: color-mix(in srgb, var(--ts-accent) 52%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .hover\:border-\[\#b8975a\]:hover,
+html[data-palette]:not([data-palette="obsidian-gold"]) .focus\:border-\[\#b8975a\]:focus {
+  border-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .accent-\[\#b8975a\] {
+  accent-color: var(--ts-accent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .ring-\[\#b8975a\]\/50 {
+  --tw-ring-color: color-mix(in srgb, var(--ts-accent) 45%, transparent) !important;
+}
+html[data-palette]:not([data-palette="obsidian-gold"]) .bg-\[\#111111\]\.text-\[\#e2c690\] {
+  background-color: var(--ts-sidebar-bg) !important;
+  color: var(--ts-accent-light) !important;
+}
+
+/* Barras de rolagem modernas sincronizadas com a paleta ativa */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ts-accent) 85%, transparent);
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ts-accent) 30%, transparent);
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ts-accent-light) 75%, transparent);
+}
+
+/* Scrollbar exclusiva do menu lateral escuro (fundida à cor da sidebar + destaque da paleta) */
+.sidebar-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-track {
+  background: var(--ts-sidebar-bg);
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ts-accent) 26%, transparent);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+}
+
+.sidebar-scrollbar:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ts-accent) 58%, transparent);
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--ts-accent-light);
+}
+
+/* Fallback elegante para Firefox */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.5) transparent;
+  }
+  .sidebar-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--ts-accent) 50%, transparent) var(--ts-sidebar-bg);
+  }
+}
+
+/* Regras de impressão limpa para Contrato de Honorários e Procuração */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 18mm 18mm 18mm 18mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-document {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
 }

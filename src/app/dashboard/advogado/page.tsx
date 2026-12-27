@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { 
   Scale, 
   Calendar, 
@@ -25,65 +26,48 @@ import {
   ShieldCheck,
   Pencil,
   Trash2,
-  RefreshCw
+  RefreshCw,
+  FileSignature,
+  Search,
+  Copy
 } from 'lucide-react';
 import Logo from '@/components/Logo';
+import PrazosPanel from '@/components/advogado/PrazosPanel';
+import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
+import { addBusinessDays, parseLocalDate, toDateKey } from '@/lib/businessDays';
+import {
+  LEGAL_DEADLINE_PRESETS,
+  buildStandardDeadlineTitle,
+  calculateLegalDeadlineDate,
+  cleanPartyNameForDeadline,
+  inferDeadlineTypeLabel,
+  isAlreadyStandardDeadlineTitle,
+} from '@/lib/legalDeadlines';
+import { parseFolderProfile } from '@/lib/clientFolderProfile';
+import { cleanFieldValue, normalizeClientName } from '@/lib/unifiedClientDirectory';
+import { parseEsajClipboardText } from '@/lib/esajTextParser';
+import { aggregateDjenProcessItems, formatCnjMask, type DjenRawItem } from '@/lib/djenUtils';
+import type { PrazoFatal, DocumentoRecebido, ProcessoAtivo, ClienteCadastrado } from '@/lib/types';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
-
-interface PrazoFatal {
-  id: string;
-  processo_numero: string;
-  titulo: string;
-  data_fatal: string;
-  prioridade: 'ALTA' | 'MEDIA' | 'BAIXA';
-  status: 'PENDENTE' | 'CONCLUIDO' | 'CANCELADO';
-  responsavel_id: string | null;
-  protocolo_comprovante_url: string | null;
-  created_at?: string;
-}
-
-interface DocumentoRecebido {
-  id: string;
-  cliente_nome: string;
-  documento_tipo: string;
-  arquivo_url: string;
-  tamanho_kb: number;
-  status_validacao: 'PENDENTE' | 'VALIDADO' | 'REJEITADO';
-  processo_vinculado_id: string | null;
-  created_at?: string;
-}
-
-interface ProcessoAtivo {
-  id: string;
-  process_number: string;
-  court: string;
-  comarca: string;
-  lawsuit_class: string;
-  status: 'Ativo' | 'Suspenso' | 'Arquivado';
-  client_id: string;
-  client_name?: string;
-  value_of_cause?: string | null;
-  distribution_date?: string | null;
-  active_parties?: string | null;
-  passive_parties?: string | null;
-}
-
-interface ClienteCadastrado {
-  id: string;
-  client_name: string;
-  client_email: string;
-  client_phone: string;
-  cpf_cnpj: string;
-  client_type: 'individual' | 'corporate';
-  lgpd_consent: boolean;
-  created_at: string;
-}
 
 export default function LawyerDashboard() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
   
-  // Controle de Navegação Interna (Abas)
-  const [activeTab, setActiveTab] = useState<'prazos' | 'processos' | 'clientes'>('prazos');
+  // Controle de Navegação Interna (sincronizado com ?tab= do LawyerShell)
+  const [activeTab, setActiveTab] = useState<'prazos' | 'processos' | 'clientes'>(() => {
+    if (tabParam === 'processos' || tabParam === 'clientes') return tabParam;
+    return 'prazos';
+  });
+
+  useEffect(() => {
+    if (tabParam === 'processos' || tabParam === 'clientes') {
+      setActiveTab(tabParam);
+    } else {
+      setActiveTab('prazos');
+    }
+  }, [tabParam]);
 
   // Estados de Dados
   const [deadlines, setDeadlines] = useState<PrazoFatal[]>([]);
@@ -99,16 +83,38 @@ export default function LawyerDashboard() {
   // Estados de Interface e Modais
   const [filter, setFilter] = useState<'all' | 'ALTA' | 'MEDIA' | 'BAIXA'>('all');
   const [processFilter, setProcessFilter] = useState<'all' | 'Ativo' | 'Suspenso' | 'Arquivado'>('all');
+  const [processSearch, setProcessSearch] = useState('');
+  const [processClientFilter, setProcessClientFilter] = useState('all');
+  const [processTribunalFilter, setProcessTribunalFilter] = useState('all');
+  const [copiedProcessKey, setCopiedProcessKey] = useState<string | null>(null);
   const [clientFilter, setClientFilter] = useState<'all' | 'individual' | 'corporate'>('all');
+
+  const handleCopyProcessNumber = (e: React.MouseEvent, key: string, processNumber: string) => {
+    e.stopPropagation();
+    if (!processNumber) return;
+    navigator.clipboard?.writeText(processNumber).catch(() => {});
+    setCopiedProcessKey(key);
+    setTimeout(() => setCopiedProcessKey((prev) => (prev === key ? null : prev)), 1800);
+  };
+  const [clientSearch, setClientSearch] = useState('');
   const [loading, setLoading] = useState(true);
   
-  // Modal de Cadastro de Novo Prazo
+  // Modal de Cadastro de Novo Prazo / Audiência
   const [showAddModal, setShowAddModal] = useState(false);
   const [newProcesso, setNewProcesso] = useState('');
+  const [newAutor, setNewAutor] = useState('');
+  const [newReu, setNewReu] = useState('');
   const [newTitulo, setNewTitulo] = useState('');
   const [newDataFatal, setNewDataFatal] = useState('');
   const [newPrioridade, setNewPrioridade] = useState<'ALTA' | 'MEDIA' | 'BAIXA'>('ALTA');
   const [newResponsavel, setNewResponsavel] = useState('');
+  const [newTipoPrazo, setNewTipoPrazo] = useState<'PRAZO' | 'AUDIENCIA'>('PRAZO');
+  const [newHorario, setNewHorario] = useState('');
+  const [considerRecesso, setConsiderRecesso] = useState(true);
+  const [newPresetId, setNewPresetId] = useState('');
+  const [newBaseIntimacaoDate, setNewBaseIntimacaoDate] = useState(() => toDateKey(new Date()));
+  const [newCalcSummary, setNewCalcSummary] = useState('');
+  const [isSavingDeadline, setIsSavingDeadline] = useState(false);
 
   // Modal de Cadastro de Novo Processo
   const [showAddProcessModal, setShowAddProcessModal] = useState(false);
@@ -118,6 +124,7 @@ export default function LawyerDashboard() {
   const [procClass, setProcClass] = useState('');
   const [procStatus, setProcStatus] = useState<'Ativo' | 'Suspenso' | 'Arquivado'>('Ativo');
   const [procClientId, setProcClientId] = useState('');
+  const [procCustomClientName, setProcCustomClientName] = useState('');
 
   // Modal de Cadastro de Novo Cliente
   const [showAddClientModal, setShowAddClientModal] = useState(false);
@@ -129,7 +136,8 @@ export default function LawyerDashboard() {
   const [newClientPassword, setNewClientPassword] = useState('');
   const [isSavingClient, setIsSavingClient] = useState(false);
 
-  // Modal de Conclusão de Prazo
+  // Modal de Conclusão de Prazo + Drawer Dossiê do Prazo/Audiência
+  const [selectedDeadlineForDetail, setSelectedDeadlineForDetail] = useState<PrazoFatal | null>(null);
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [selectedDeadline, setSelectedDeadline] = useState<PrazoFatal | null>(null);
   const [protocoloNum, setProtocoloNum] = useState('');
@@ -157,6 +165,8 @@ export default function LawyerDashboard() {
   const [procMovements, setProcMovements] = useState<any[]>([]);
   const [procActiveParties, setProcActiveParties] = useState<string>('');
   const [procPassiveParties, setProcPassiveParties] = useState<string>('');
+  const [showEsajPasteBox, setShowEsajPasteBox] = useState(false);
+  const [esajPasteText, setEsajPasteText] = useState('');
 
   // Estados do Drawer Lateral de Detalhes do Processo
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
@@ -169,7 +179,12 @@ export default function LawyerDashboard() {
   const [isSyncingLawsuit, setIsSyncingLawsuit] = useState(false);
   const [newDrawerDeadlineDesc, setNewDrawerDeadlineDesc] = useState('');
   const [newDrawerDeadlineDate, setNewDrawerDeadlineDate] = useState('');
-  const [newDrawerDeadlinePriority, setNewDrawerDeadlinePriority] = useState<'high' | 'medium' | 'low'>('medium');
+  const [newDrawerDeadlineTime, setNewDrawerDeadlineTime] = useState('');
+  const [newDrawerDeadlinePriority, setNewDrawerDeadlinePriority] = useState<'high' | 'medium' | 'low'>('high');
+  const [newDrawerDeadlineLawyer, setNewDrawerDeadlineLawyer] = useState('');
+  const [newDrawerDeadlinePresetId, setNewDrawerDeadlinePresetId] = useState('');
+  const [newDrawerDeadlineBaseDate, setNewDrawerDeadlineBaseDate] = useState(() => toDateKey(new Date()));
+  const [isSavingDrawerDeadline, setIsSavingDrawerDeadline] = useState(false);
   const [newDrawerTaskTitle, setNewDrawerTaskTitle] = useState('');
   const [newDrawerEventTitle, setNewDrawerEventTitle] = useState('');
   const [newDrawerEventDesc, setNewDrawerEventDesc] = useState('');
@@ -263,15 +278,39 @@ export default function LawyerDashboard() {
       if (error) throw error;
 
       if (dbClients) {
+        // Também busca Pastas do Cliente para enriquecer telefone, e-mail e CPF preenchidos lá
+        let foldersByNorm = new Map<string, ReturnType<typeof parseFolderProfile>>();
+        try {
+          const { data: dbFolders } = await supabase.from('client_folders').select('*');
+          if (Array.isArray(dbFolders)) {
+            foldersByNorm = new Map();
+            for (const f of dbFolders) {
+              const prof = parseFolderProfile(f as any, null);
+              const norm = normalizeClientName(prof.fullName || f.client_name || '');
+              if (norm) foldersByNorm.set(norm, prof);
+            }
+          }
+        } catch {
+          // ignora se tabela client_folders não existir ainda
+        }
+
         const mapped: ClienteCadastrado[] = dbClients.map((c: any) => {
           const userData = Array.isArray(c.users) ? c.users[0] : c.users;
+          const fullName = userData?.full_name || 'Cliente Sem Nome';
+          const folderProf = foldersByNorm.get(normalizeClientName(fullName));
+          const resolvedEmail =
+            cleanFieldValue(folderProf?.email) || cleanFieldValue(userData?.email) || 'Sem e-mail';
+          const resolvedPhone =
+            cleanFieldValue(folderProf?.phone) || cleanFieldValue(userData?.phone) || 'Sem telefone';
+          const resolvedCpf =
+            cleanFieldValue(folderProf?.cpfCnpj) || cleanFieldValue(c.cpf_cnpj) || c.cpf_cnpj;
           return {
             id: c.id,
-            client_name: userData?.full_name || 'Cliente Sem Nome',
-            client_email: userData?.email || 'Sem e-mail',
-            client_phone: userData?.phone || 'Sem telefone',
-            cpf_cnpj: c.cpf_cnpj,
-            client_type: c.client_type,
+            client_name: fullName,
+            client_email: resolvedEmail,
+            client_phone: resolvedPhone,
+            cpf_cnpj: resolvedCpf,
+            client_type: folderProf?.clientType || c.client_type,
             lgpd_consent: userData?.lgpd_consent || false,
             created_at: c.created_at
           };
@@ -436,7 +475,8 @@ export default function LawyerDashboard() {
           { event: '*', schema: 'public', table: 'prazos_fatais' },
           (payload: any) => {
             if (payload.eventType === 'INSERT') {
-              setDeadlines(prev => [payload.new as PrazoFatal, ...prev].sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()));
+              const incoming = payload.new as PrazoFatal;
+              setDeadlines(prev => [incoming, ...prev.filter(p => p.id !== incoming.id)].sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()));
             } else if (payload.eventType === 'UPDATE') {
               setDeadlines(prev => prev.map(p => p.id === payload.new.id ? (payload.new as PrazoFatal) : p));
             } else if (payload.eventType === 'DELETE') {
@@ -453,7 +493,8 @@ export default function LawyerDashboard() {
           { event: '*', schema: 'public', table: 'documentos_recebidos' },
           (payload: any) => {
             if (payload.eventType === 'INSERT') {
-              setDocuments(prev => [payload.new as DocumentoRecebido, ...prev]);
+              const incoming = payload.new as DocumentoRecebido;
+              setDocuments(prev => [incoming, ...prev.filter(d => d.id !== incoming.id)]);
             } else if (payload.eventType === 'UPDATE') {
               setDocuments(prev => prev.map(d => d.id === payload.new.id ? (payload.new as DocumentoRecebido) : d));
             } else if (payload.eventType === 'DELETE') {
@@ -497,41 +538,167 @@ export default function LawyerDashboard() {
   // 2. Ações de Prazos Fatais
   const handleCreateDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newProcesso || !newTitulo || !newDataFatal) return;
+    if (isSavingDeadline || !newProcesso || !newTitulo || !newDataFatal) return;
+    setIsSavingDeadline(true);
 
-    const dataNew = {
+    const matchedLawsuit = lawsuitsList.find((ls) => ls.process_number === newProcesso);
+    const resolvedAutor = newAutor.trim() || matchedLawsuit?.active_parties || matchedLawsuit?.client_name || '';
+    const resolvedReu = newReu.trim() || matchedLawsuit?.passive_parties || '';
+    const finalTitulo = isAlreadyStandardDeadlineTitle(newTitulo, newProcesso)
+      ? newTitulo.trim()
+      : buildStandardDeadlineTitle({
+          autor: resolvedAutor,
+          reu: resolvedReu,
+          processo: newProcesso,
+          tipoPrazo: newTitulo.trim(),
+          fallbackTipo: newTipoPrazo,
+        });
+    const isoDate = newHorario
+      ? new Date(`${newDataFatal}T${newHorario}:00`).toISOString()
+      : new Date(`${newDataFatal}T18:00:00`).toISOString();
+
+    const corePayload = {
       processo_numero: newProcesso,
-      titulo: newTitulo,
-      data_fatal: new Date(newDataFatal).toISOString(),
+      titulo: finalTitulo,
+      data_fatal: isoDate,
       prioridade: newPrioridade,
       status: 'PENDENTE' as const,
       responsavel_id: newResponsavel || null,
       protocolo_comprovante_url: null
     };
 
+    const extendedPayload = {
+      ...corePayload,
+      tipo: newTipoPrazo,
+      horario: newHorario || null,
+      cliente_nome: resolvedAutor || matchedLawsuit?.client_name || null,
+    };
+
+    try {
+      if (isSupabaseConfigured) {
+        const { data, error } = await supabase
+          .from('prazos_fatais')
+          .insert(extendedPayload)
+          .select();
+
+        if (error) {
+          // Fallback caso o usuário ainda não tenha rodado fase1_schema.sql (colunas novas)
+          if (/column|schema cache/i.test(error.message)) {
+            const { data: fallbackData, error: fallbackError } = await supabase
+              .from('prazos_fatais')
+              .insert(corePayload)
+              .select();
+            if (fallbackError) throw fallbackError;
+            if (fallbackData?.[0]) {
+              setDeadlines(prev =>
+                [{ ...fallbackData[0], tipo: newTipoPrazo, horario: newHorario || null }, ...prev.filter(p => p.id !== fallbackData[0].id)]
+                  .sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime())
+              );
+            }
+          } else {
+            throw error;
+          }
+        } else if (data?.[0]) {
+          setDeadlines(prev =>
+            [data[0] as PrazoFatal, ...prev.filter(p => p.id !== data[0].id)]
+              .sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime())
+          );
+        }
+      } else {
+        const mockNew: PrazoFatal = {
+          id: `prazo-mock-${Date.now()}`,
+          ...extendedPayload
+        };
+        setDeadlines(prev => [mockNew, ...prev].sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()));
+      }
+
+      setNewProcesso('');
+      setNewAutor('');
+      setNewReu('');
+      setNewTitulo('');
+      setNewPresetId('');
+      setNewCalcSummary('');
+      setNewDataFatal('');
+      setNewPrioridade('ALTA');
+      setNewResponsavel('');
+      setNewTipoPrazo('PRAZO');
+      setNewHorario('');
+      setShowAddModal(false);
+    } catch (err: any) {
+      alert('Erro ao cadastrar prazo: ' + err.message);
+    } finally {
+      setIsSavingDeadline(false);
+    }
+  };
+
+  const handleUpdateDeadlineDossier = async (updated: {
+    id: string;
+    titulo: string;
+    data_fatal: string;
+    prioridade: 'ALTA' | 'MEDIA' | 'BAIXA';
+    responsavel_id: string | null;
+    tipo: 'PRAZO' | 'AUDIENCIA';
+    horario: string | null;
+    observacoes: string;
+  }) => {
+    if (isSupabaseConfigured) {
+      const { error } = await supabase
+        .from('prazos_fatais')
+        .update({
+          titulo: updated.titulo,
+          data_fatal: updated.data_fatal,
+          prioridade: updated.prioridade,
+          responsavel_id: updated.responsavel_id,
+          tipo: updated.tipo,
+          horario: updated.horario,
+          observacoes: updated.observacoes,
+        })
+        .eq('id', updated.id);
+      if (error) {
+        alert('Erro ao salvar dossiê no Supabase: ' + error.message);
+        return;
+      }
+    }
+    setDeadlines((prev) =>
+      prev
+        .map((p) => (p.id === updated.id ? { ...p, ...updated } : p))
+        .sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime())
+    );
+    setSelectedDeadlineForDetail((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+  };
+
+  const handleDeleteDeadline = async (id: string) => {
+    if (!confirm('Deseja realmente excluir este compromisso?')) return;
     if (isSupabaseConfigured) {
       try {
-        const { error } = await supabase
+        // 1. Tenta exclusão direta verificando se realmente removeu 1 linha
+        const { data: deletedRows, error } = await supabase
           .from('prazos_fatais')
-          .insert(dataNew);
-        if (error) throw error;
-      } catch (err: any) {
-        alert('Erro ao cadastrar prazo: ' + err.message);
-      }
-    } else {
-      const mockNew: PrazoFatal = {
-        id: `prazo-mock-${Date.now()}`,
-        ...dataNew
-      };
-      setDeadlines(prev => [mockNew, ...prev].sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()));
-    }
+          .delete()
+          .eq('id', id)
+          .select('id');
 
-    setNewProcesso('');
-    setNewTitulo('');
-    setNewDataFatal('');
-    setNewPrioridade('ALTA');
-    setNewResponsavel('');
-    setShowAddModal(false);
+        if (error) throw error;
+
+        // 2. Se RLS bloqueou silenciosamente (0 linhas removidas), usa rota autenticada do servidor
+        if (!deletedRows || deletedRows.length === 0) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const accessToken = sessionData.session?.access_token;
+          const res = await fetch(`/api/prazos/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+          });
+          const resData = await res.json();
+          if (!res.ok) {
+            throw new Error(resData.error || 'Sem permissão para excluir o registro no banco.');
+          }
+        }
+      } catch (err: any) {
+        alert('Erro ao excluir prazo: ' + err.message);
+        return;
+      }
+    }
+    setDeadlines(prev => prev.filter(p => p.id !== id));
   };
 
   const handleCompleteDeadline = async (e: React.FormEvent) => {
@@ -593,6 +760,36 @@ export default function LawyerDashboard() {
     }
   };
 
+  const applyAutoMatchedClient = (activeParties?: string | null, passiveParties?: string | null) => {
+    const activeList = String(activeParties || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const passiveList = String(passiveParties || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const allParties = [...activeList, ...passiveList];
+
+    const matched = clientsList.find((c) => {
+      const cname = c.client_name.trim().toLocaleLowerCase('pt-BR');
+      return allParties.some((party) => {
+        const pLower = party.toLocaleLowerCase('pt-BR');
+        return cname === pLower || cname.includes(pLower) || pLower.includes(cname);
+      });
+    });
+
+    if (matched) {
+      setProcClientId(matched.id);
+    } else if (activeList.length > 0 && passiveList.length === 0) {
+      setProcClientId(`__AUTO_NAME__:${activeList[0]}`);
+    } else if (passiveList.length > 0 && activeList.length === 0) {
+      setProcClientId(`__AUTO_NAME__:${passiveList[0]}`);
+    } else if (activeList.length > 0) {
+      setProcClientId(`__AUTO_NAME__:${activeList[0]}`);
+    }
+  };
+
   const handleSearchCNJ = async () => {
     const cleanNumber = procNumber.replace(/\D/g, '');
     if (cleanNumber.length !== 20) {
@@ -600,118 +797,104 @@ export default function LawyerDashboard() {
       return;
     }
 
+    const formattedCNJ = formatCnjMask(cleanNumber);
+    setProcNumber(formattedCNJ);
     setIsSearchingCNJ(true);
+
     try {
-      // 1. Tenta buscar pelo Backend
+      // 1. Consulta unificada no Backend (DataJud + DJEN / eproc CNJ em paralelo)
       const res = await fetch('/api/lawsuits/import-by-cnj', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ processNumber: procNumber })
+        body: JSON.stringify({ processNumber: formattedCNJ })
       });
       const resData = await res.json();
-      
-      if (!res.ok || resData.success === false) {
-        throw new Error(resData.message || resData.error || 'Erro no servidor.');
+
+      if (res.ok && resData.success && resData.data) {
+        const {
+          court,
+          comarca,
+          lawsuit_class,
+          value_of_cause,
+          distribution_date,
+          active_parties,
+          passive_parties,
+          movements
+        } = resData.data;
+
+        setProcCourt(court || '');
+        setProcComarca(comarca || '');
+        setProcClass(lawsuit_class || '');
+        setProcValueOfCause(value_of_cause || '');
+        setProcDistributionDate(distribution_date || '');
+        setProcActiveParties(active_parties || '');
+        setProcPassiveParties(passive_parties || '');
+        setProcMovements(movements || []);
+        applyAutoMatchedClient(active_parties, passive_parties);
+
+        const sourceText = resData.source || 'CNJ';
+        const movCount = Array.isArray(movements) ? movements.length : 0;
+        alert(
+          `Dados do processo importados com sucesso via ${sourceText}!` +
+            (movCount > 0 ? `\n\n• ${movCount} movimentação(ões) carregada(s) para a linha do tempo.` : '')
+        );
+        return;
       }
 
-      const { court, comarca, lawsuit_class, value_of_cause, distribution_date, active_parties, passive_parties, movements } = resData.data;
-      setProcCourt(court);
-      setProcComarca(comarca);
-      setProcClass(lawsuit_class);
-      setProcValueOfCause(value_of_cause || '');
-      setProcDistributionDate(distribution_date || '');
-      setProcActiveParties(active_parties || '');
-      setProcPassiveParties(passive_parties || '');
-      setProcMovements(movements || []);
-      alert('Dados do processo importados com sucesso da base do Datajud/CNJ!');
-    } catch (err: any) {
-      // 2. Fallback de conexão direta pelo navegador do usuário (ignora bloqueio de IP da Hostinger)
-      console.warn('Backend falhou (provável bloqueio de IP da hospedagem). Iniciando busca direta do navegador...', err);
-      try {
-        const clean = cleanNumber;
-        const j = clean.slice(13, 14); // Segmento da Justiça
-        const tr = clean.slice(14, 16); // Tribunal
-        let tribunal = 'tjsp';
-        
-        if (j === '8') {
-          const ufMap: Record<string, string> = {
-            '01': 'tjac', '02': 'tjal', '03': 'tjap', '04': 'tjam', '05': 'tjba',
-            '06': 'tjce', '07': 'tjdft', '08': 'tjes', '09': 'tjgo', '10': 'tjma',
-            '11': 'tjmt', '12': 'tjms', '13': 'tjmg', '14': 'tjpa', '15': 'tjpb',
-            '16': 'tjpr', '17': 'tjpe', '18': 'tjpi', '19': 'tjrj', '20': 'tjrn',
-            '21': 'tjrs', '22': 'tjro', '23': 'tjrr', '24': 'tjsc', '25': 'tjse',
-            '26': 'tjsp', '27': 'tjto'
-          };
-          tribunal = ufMap[tr] || 'tjsp';
-        } else if (j === '5') {
-          tribunal = `trt${parseInt(tr, 10)}`;
-        } else if (j === '4') {
-          tribunal = `trf${parseInt(tr, 10)}`;
-        } else if (j === '1') {
-          tribunal = 'stf';
-        } else if (j === '3') {
-          tribunal = 'stj';
-        }
+      if (resData.notFound) {
+        setShowEsajPasteBox(true);
+        alert(
+          resData.message ||
+            'Processo não encontrado nas bases públicas (DataJud, DJEN e e-SAJ público). Você pode usar o campo "Colar tela do e-SAJ" logo abaixo ou preencher manualmente.'
+        );
+        return;
+      }
 
-        const directUrl = `https://api-publica.datajud.cnj.jus.br/api_publica_${tribunal}/_search`;
-        // Usamos o proxy de CORS gratuito allorigins.win para contornar a política de CORS do navegador ao acessar o CNJ diretamente
-        const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(directUrl)}`;
-        
-        const directRes = await fetch(proxyUrl, {
-          method: 'POST',
-          headers: {
-            'Authorization': 'ApiKey cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==',
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            query: { match: { numeroProcesso: clean } },
-            size: 1
-          }),
-          signal: AbortSignal.timeout(20000) // Aumentado para 20 segundos
+      throw new Error(resData.message || resData.error || 'Erro no servidor.');
+    } catch (err: unknown) {
+      // 2. Fallback direto no navegador via API Oficial DJEN (suporta CORS nativamente — ideal para eproc/PJe/TJSP)
+      console.warn('Backend indisponível, tentando consulta direta na API oficial DJEN (CNJ)...', err);
+      try {
+        const djenUrl = `https://comunicaapi.pje.jus.br/api/v1/comunicacao?numeroProcesso=${encodeURIComponent(cleanNumber)}&itensPorPagina=30`;
+        const directRes = await fetch(djenUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(15000)
         });
 
-        if (!directRes.ok) throw new Error(`Conexão direta recusada pelo CNJ via Proxy (Status ${directRes.status}).`);
-        const directData = await directRes.json();
-        const hit = directData.hits?.hits?.[0];
-        
-        if (!hit) {
-          throw new Error('Processo não encontrado na base do Datajud.');
+        if (!directRes.ok) {
+          throw new Error(`API oficial DJEN indisponível no momento (Status ${directRes.status}).`);
         }
-        
-        const source = hit._source || {};
-        setProcCourt(source.orgaoJulgador?.nome || 'Vara Cível');
-        setProcComarca(source.tribunal || tribunal.toUpperCase());
-        setProcClass(source.classe?.nome || 'Procedimento Comum Cível');
-        setProcValueOfCause(source.valorCausa ? `R$ ${Number(source.valorCausa).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '');
-        setProcDistributionDate(source.dataHoraDistribuicao 
-          ? source.dataHoraDistribuicao.slice(0, 10) 
-          : (source.dataAjuizamento && source.dataAjuizamento.length >= 8)
-            ? `${source.dataAjuizamento.slice(0, 4)}-${source.dataAjuizamento.slice(4, 6)}-${source.dataAjuizamento.slice(6, 8)}`
-            : '');
-        setProcActiveParties(source.partes
-          ?.filter((p: any) => {
-            const polo = String(p.polo || '').toUpperCase();
-            const tipo = String(p.tipoParticipacao || '').toUpperCase();
-            return polo === 'ATIVO' || polo === 'AT' || tipo.includes('AUTOR') || tipo.includes('RECLAMANTE') || tipo.includes('ATIVO') || tipo.includes('IMPETRANTE');
-          })
-          .map((p: any) => p.nome)
-          .join(', ') || '');
-        setProcPassiveParties(source.partes
-          ?.filter((p: any) => {
-            const polo = String(p.polo || '').toUpperCase();
-            const tipo = String(p.tipoParticipacao || '').toUpperCase();
-            return polo === 'PASSIVO' || polo === 'PA' || tipo.includes('REU') || tipo.includes('RECLAMADO') || tipo.includes('PASSIVO') || tipo.includes('IMPETRADO');
-          })
-          .map((p: any) => p.nome)
-          .join(', ') || '');
-        setProcMovements(source.movimentos?.map((m: any) => ({
-          title: m.nome || 'Movimentação Processual',
-          description_leiga: m.complemento || 'Movimentação registrada no tribunal.',
-          event_date: m.dataHora ? new Date(m.dataHora).toLocaleDateString('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' }) : new Date().toLocaleDateString('pt-BR')
-        })) || []);
-        alert('Dados do processo importados com sucesso via conexão direta (CORS Fallback)!');
-      } catch (directErr: any) {
-        alert('Erro ao buscar processo no Datajud: ' + directErr.message);
+
+        const directPayload = await directRes.json();
+        const items: DjenRawItem[] = Array.isArray(directPayload?.items) ? directPayload.items : [];
+        const aggregated = aggregateDjenProcessItems(items, formattedCNJ);
+
+        if (!aggregated) {
+          throw new Error(
+            'Processo não localizado nas bases públicas do CNJ (DataJud e DJEN/eproc). Preencha os campos manualmente.'
+          );
+        }
+
+        setProcCourt(aggregated.court || 'Vara Judicial');
+        setProcComarca(aggregated.comarca || 'TJSP');
+        setProcClass(aggregated.lawsuit_class || 'Procedimento Comum Cível');
+        setProcValueOfCause('');
+        setProcDistributionDate(aggregated.distribution_date || '');
+        setProcActiveParties(aggregated.active_parties || '');
+        setProcPassiveParties(aggregated.passive_parties || '');
+        setProcMovements(aggregated.movements || []);
+        applyAutoMatchedClient(aggregated.active_parties, aggregated.passive_parties);
+
+        alert(
+          `Dados do processo importados com sucesso via DJEN / eproc (CNJ)!` +
+            (aggregated.movements.length > 0
+              ? `\n\n• ${aggregated.movements.length} movimentação(ões) carregada(s) para a linha do tempo.`
+              : '')
+        );
+      } catch (directErr: unknown) {
+        const msg = directErr instanceof Error ? directErr.message : String(directErr);
+        alert('Não foi possível autopreencher o processo: ' + msg);
       }
     } finally {
       setIsSearchingCNJ(false);
@@ -723,57 +906,130 @@ export default function LawyerDashboard() {
     e.preventDefault();
     if (!procNumber || !procCourt || !procComarca || !procClass || !procClientId) return;
 
-    const dataNew = {
-      process_number: procNumber,
-      court: procCourt,
-      comarca: procComarca,
-      lawsuit_class: procClass,
-      status: procStatus,
-      client_id: procClientId,
-      value_of_cause: procValueOfCause || null,
-      distribution_date: procDistributionDate || null,
-      active_parties: procActiveParties || null,
-      passive_parties: procPassiveParties || null
-    };
+    const isAutoCreateMode =
+      procClientId === '__AUTO_CREATE__' ||
+      procClientId === '__AUTO_CUSTOM__' ||
+      procClientId.startsWith('__AUTO_NAME__:');
 
-    if (isSupabaseConfigured) {
+    const resolvedAutoName =
+      procClientId === '__AUTO_CUSTOM__'
+        ? procCustomClientName.trim()
+        : procClientId.startsWith('__AUTO_NAME__:')
+          ? procClientId.slice('__AUTO_NAME__:'.length).trim()
+          : (procActiveParties || procPassiveParties || 'Cliente Novo').split(',')[0].trim();
+
+    if (isAutoCreateMode && !resolvedAutoName) {
+      alert('Digite o nome do cliente para cadastrar automaticamente.');
+      return;
+    }
+
+    if (isSupabaseConfigured && isAutoCreateMode) {
       try {
-        const { data: inserted, error } = await supabase
-          .from('lawsuits')
-          .insert(dataNew)
-          .select('id')
-          .single();
-        if (error) throw error;
-
-        // Se houver histórico de movimentações pré-buscadas no CNJ, insere todas no timeline_events
-        if (inserted && procMovements.length > 0) {
-          const eventsToInsert = procMovements.map(m => ({
-            lawsuit_id: inserted.id,
-            title: m.title,
-            description_leiga: m.description_leiga,
-            event_date: m.event_date,
-            status: 'done'
-          }));
-          const { error: evErr } = await supabase.from('timeline_events').insert(eventsToInsert);
-          if (evErr) {
-            console.warn('Aviso ao importar linha do tempo do CNJ:', evErr);
-            alert('O processo foi cadastrado com sucesso, mas não foi possível importar a linha do tempo automática do CNJ (provavelmente devido a políticas de segurança RLS na tabela timeline_events). Você pode cadastrar andamentos manualmente no painel do processo.');
-          }
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const token = session?.access_token;
+        if (!token) {
+          alert('Sessão expirada. Faça login novamente para cadastrar o cliente automaticamente.');
+          return;
         }
-        
-        alert('Processo cadastrado e histórico do CNJ importado com sucesso!');
-        fetchLawsuits(); // Recarrega a lista
-      } catch (err: any) {
-        alert('Erro ao cadastrar processo: ' + err.message);
+
+        const res = await fetch('/api/lawsuits/import-from-djen', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            process_number: procNumber,
+            court: procCourt,
+            comarca: procComarca,
+            lawsuit_class: procClass,
+            status: procStatus,
+            value_of_cause: procValueOfCause || null,
+            distribution_date: procDistributionDate || null,
+            active_parties: procActiveParties || null,
+            passive_parties: procPassiveParties || null,
+            movements: procMovements,
+            autoCreateClient: {
+              name: resolvedAutoName,
+            },
+          }),
+        });
+
+        const payload = await res.json();
+        if (!res.ok) {
+          throw new Error(payload.error || 'Erro ao cadastrar cliente e processo automaticamente.');
+        }
+
+        alert(
+          payload.alreadyExists
+            ? payload.message
+            : payload.clientCreated
+              ? `Cliente "${payload.clientName}" cadastrado automaticamente e processo salvo com histórico do CNJ!`
+              : `Processo vinculado ao cliente "${payload.clientName}" e salvo com sucesso!`
+        );
+
+        await Promise.all([fetchClients(), fetchLawsuits()]);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        alert('Erro ao cadastrar processo: ' + msg);
+        return;
       }
     } else {
-      const selectedClient = clientsList.find(c => c.id === procClientId);
-      const mockNew: ProcessoAtivo = {
-        id: `processo-mock-${Date.now()}`,
-        client_name: selectedClient?.client_name || 'Cliente Geral',
-        ...dataNew
+      const dataNew = {
+        process_number: procNumber,
+        court: procCourt,
+        comarca: procComarca,
+        lawsuit_class: procClass,
+        status: procStatus,
+        client_id: procClientId,
+        value_of_cause: procValueOfCause || null,
+        distribution_date: procDistributionDate || null,
+        active_parties: procActiveParties || null,
+        passive_parties: procPassiveParties || null
       };
-      setLawsuitsList(prev => [mockNew, ...prev]);
+
+      if (isSupabaseConfigured) {
+        try {
+          const { data: inserted, error } = await supabase
+            .from('lawsuits')
+            .insert(dataNew)
+            .select('id')
+            .single();
+          if (error) throw error;
+
+          // Se houver histórico de movimentações pré-buscadas no CNJ, insere todas no timeline_events
+          if (inserted && procMovements.length > 0) {
+            const eventsToInsert = procMovements.map(m => ({
+              lawsuit_id: inserted.id,
+              title: m.title,
+              description_leiga: m.description_leiga,
+              event_date: m.event_date,
+              status: 'done'
+            }));
+            const { error: evErr } = await supabase.from('timeline_events').insert(eventsToInsert);
+            if (evErr) {
+              console.warn('Aviso ao importar linha do tempo do CNJ:', evErr);
+              alert('O processo foi cadastrado com sucesso, mas não foi possível importar a linha do tempo automática do CNJ (provavelmente devido a políticas de segurança RLS na tabela timeline_events). Você pode cadastrar andamentos manualmente no painel do processo.');
+            }
+          }
+          
+          alert('Processo cadastrado e histórico do CNJ importado com sucesso!');
+          fetchLawsuits(); // Recarrega a lista
+        } catch (err: any) {
+          alert('Erro ao cadastrar processo: ' + err.message);
+          return;
+        }
+      } else {
+        const selectedClient = clientsList.find(c => c.id === procClientId);
+        const mockNew: ProcessoAtivo = {
+          id: `processo-mock-${Date.now()}`,
+          client_name: selectedClient?.client_name || resolvedAutoName || 'Cliente Geral',
+          ...dataNew
+        };
+        setLawsuitsList(prev => [mockNew, ...prev]);
+      }
     }
 
     setProcNumber('');
@@ -782,6 +1038,7 @@ export default function LawyerDashboard() {
     setProcClass('');
     setProcStatus('Ativo');
     setProcClientId('');
+    setProcCustomClientName('');
     setProcValueOfCause('');
     setProcDistributionDate('');
     setProcMovements([]);
@@ -909,7 +1166,7 @@ export default function LawyerDashboard() {
         throw new Error('Número de processo CNJ inválido para sincronização.');
       }
 
-      // 1. Busca os dados mais recentes do CNJ via nossa API
+      // 1. Busca os dados mais recentes do CNJ (DataJud + DJEN / eproc) via nossa API
       let syncedData: any = null;
       try {
         const res = await fetch('/api/lawsuits/import-by-cnj', {
@@ -918,93 +1175,43 @@ export default function LawyerDashboard() {
           body: JSON.stringify({ processNumber: selectedLawsuitForDetail.process_number })
         });
         const resData = await res.json();
-        if (res.ok && resData.success !== false) {
+        if (res.ok && resData.success && resData.data) {
           syncedData = resData.data;
+        } else if (resData.notFound) {
+          throw new Error(resData.message || 'Processo não localizado nas bases do CNJ (DataJud e DJEN/eproc).');
         } else {
-          throw new Error(resData.message || 'Erro no servidor de importação.');
+          throw new Error(resData.message || resData.error || 'Erro no servidor de importação.');
         }
       } catch (backendErr) {
-        // Fallback de conexão direta pelo navegador do usuário
-        console.warn('Backend de sincronização falhou, iniciando busca direta via CORS Fallback...', backendErr);
-        const clean = cleanNumber;
-        const j = clean.slice(13, 14);
-        const tr = clean.slice(14, 16);
-        let tribunal = 'tjsp';
-        if (j === '8') {
-          const ufMap: Record<string, string> = {
-            '01': 'tjac', '02': 'tjal', '03': 'tjap', '04': 'tjam', '05': 'tjba',
-            '06': 'tjce', '07': 'tjdft', '08': 'tjes', '09': 'tjgo', '10': 'tjma',
-            '11': 'tjmt', '12': 'tjms', '13': 'tjmg', '14': 'tjpa', '15': 'tjpb',
-            '16': 'tjpr', '17': 'tjpe', '18': 'tjpi', '19': 'tjrj', '20': 'tjrn',
-            '21': 'tjrs', '22': 'tjro', '23': 'tjrr', '24': 'tjsc', '25': 'tjse',
-            '26': 'tjsp', '27': 'tjto'
-          };
-          tribunal = ufMap[tr] || 'tjsp';
-        } else if (j === '5') {
-          tribunal = `trt${parseInt(tr, 10)}`;
-        } else if (j === '4') {
-          tribunal = `trf${parseInt(tr, 10)}`;
-        } else if (j === '1') {
-          tribunal = 'stf';
-        } else if (j === '3') {
-          tribunal = 'stj';
-        }
-
-        const directUrl = `https://api-publica.datajud.cnj.jus.br/api_publica_${tribunal}/_search`;
-        const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(directUrl)}`;
-        
-        const directRes = await fetch(proxyUrl, {
-          method: 'POST',
-          headers: {
-            'Authorization': 'ApiKey cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==',
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            query: { match: { numeroProcesso: clean } },
-            size: 1
-          }),
-          signal: AbortSignal.timeout(20000)
+        // Fallback direto via API Oficial DJEN (suporta CORS nativamente — cobre eproc/PJe/TJSP)
+        console.warn('Backend de sincronização falhou, tentando consulta direta no DJEN (CNJ)...', backendErr);
+        const djenUrl = `https://comunicaapi.pje.jus.br/api/v1/comunicacao?numeroProcesso=${encodeURIComponent(cleanNumber)}&itensPorPagina=30`;
+        const directRes = await fetch(djenUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(15000)
         });
 
-        if (!directRes.ok) throw new Error(`CNJ indisponível no momento (Status ${directRes.status}).`);
-        const directData = await directRes.json();
-        const hit = directData.hits?.hits?.[0];
-        if (!hit) {
-          throw new Error('Processo não encontrado no Datajud.');
+        if (!directRes.ok) {
+          throw backendErr instanceof Error ? backendErr : new Error(`CNJ indisponível no momento (Status ${directRes.status}).`);
         }
-        
-        const source = hit._source || {};
+
+        const directPayload = await directRes.json();
+        const items: DjenRawItem[] = Array.isArray(directPayload?.items) ? directPayload.items : [];
+        const aggregated = aggregateDjenProcessItems(items, selectedLawsuitForDetail.process_number);
+        if (!aggregated) {
+          throw new Error('Processo não encontrado nas bases públicas do CNJ (DataJud e DJEN/eproc).');
+        }
+
         syncedData = {
-          court: source.orgaoJulgador?.nome || 'Vara Cível',
-          comarca: source.tribunal || tribunal.toUpperCase(),
-          lawsuit_class: source.classe?.nome || 'Procedimento Comum Cível',
-          value_of_cause: source.valorCausa ? `R$ ${Number(source.valorCausa).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : null,
-          distribution_date: source.dataHoraDistribuicao 
-            ? source.dataHoraDistribuicao.slice(0, 10) 
-            : (source.dataAjuizamento && source.dataAjuizamento.length >= 8)
-              ? `${source.dataAjuizamento.slice(0, 4)}-${source.dataAjuizamento.slice(4, 6)}-${source.dataAjuizamento.slice(6, 8)}`
-              : null,
-          active_parties: source.partes
-            ?.filter((p: any) => {
-              const polo = String(p.polo || '').toUpperCase();
-              const tipo = String(p.tipoParticipacao || '').toUpperCase();
-              return polo === 'ATIVO' || polo === 'AT' || tipo.includes('AUTOR') || tipo.includes('RECLAMANTE') || tipo.includes('ATIVO') || tipo.includes('IMPETRANTE');
-            })
-            .map((p: any) => p.nome)
-            .join(', ') || null,
-          passive_parties: source.partes
-            ?.filter((p: any) => {
-              const polo = String(p.polo || '').toUpperCase();
-              const tipo = String(p.tipoParticipacao || '').toUpperCase();
-              return polo === 'PASSIVO' || polo === 'PA' || tipo.includes('REU') || tipo.includes('RECLAMADO') || tipo.includes('PASSIVO') || tipo.includes('IMPETRADO');
-            })
-            .map((p: any) => p.nome)
-            .join(', ') || null,
-          movements: source.movimentos?.map((m: any) => ({
-            title: m.nome || 'Movimentação Processual',
-            description_leiga: m.complemento || 'Movimentação registrada no tribunal.',
-            event_date: m.dataHora ? new Date(m.dataHora).toLocaleDateString('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' }) : new Date().toLocaleDateString('pt-BR')
-          })) || []
+          court: aggregated.court || selectedLawsuitForDetail.court,
+          comarca: aggregated.comarca || selectedLawsuitForDetail.comarca,
+          lawsuit_class: aggregated.lawsuit_class || selectedLawsuitForDetail.lawsuit_class,
+          value_of_cause: null,
+          distribution_date: aggregated.distribution_date,
+          active_parties: aggregated.active_parties,
+          passive_parties: aggregated.passive_parties,
+          movements: aggregated.movements,
         };
       }
 
@@ -1088,31 +1295,195 @@ export default function LawyerDashboard() {
     }
   };
 
+  const syncToPrazosFatais = async (params: {
+    processNumber: string;
+    title: string;
+    dateYmd: string;
+    priority: 'ALTA' | 'MEDIA' | 'BAIXA';
+    responsavelId: string | null;
+    horario: string | null;
+    clientName: string | null;
+    autor?: string | null;
+    reu?: string | null;
+  }): Promise<PrazoFatal | null> => {
+    const cleanDate = params.dateYmd.slice(0, 10);
+    const isoDate = params.horario
+      ? new Date(`${cleanDate}T${params.horario}:00`).toISOString()
+      : new Date(`${cleanDate}T18:00:00`).toISOString();
+
+    const inferredTipo: 'PRAZO' | 'AUDIENCIA' = /audi[êe]ncia|per[íi]cia|concilia[çc][ãa]o|instru[çc][ãa]o/i.test(
+      params.title
+    )
+      ? 'AUDIENCIA'
+      : 'PRAZO';
+
+    const formattedTitle = isAlreadyStandardDeadlineTitle(params.title, params.processNumber)
+      ? params.title.trim()
+      : buildStandardDeadlineTitle({
+          autor: params.autor || params.clientName,
+          reu: params.reu,
+          processo: params.processNumber,
+          tipoPrazo: params.title,
+          fallbackTipo: inferredTipo,
+        });
+
+    const corePayload = {
+      processo_numero: params.processNumber,
+      titulo: formattedTitle,
+      data_fatal: isoDate,
+      prioridade: params.priority,
+      status: 'PENDENTE' as const,
+      responsavel_id: params.responsavelId,
+      protocolo_comprovante_url: null,
+    };
+
+    const extendedPayload = {
+      ...corePayload,
+      tipo: inferredTipo,
+      horario: params.horario,
+      cliente_nome: params.clientName,
+    };
+
+    if (!isSupabaseConfigured) {
+      const mockNew: PrazoFatal = {
+        id: `prazo-mock-${Date.now()}`,
+        ...extendedPayload,
+      };
+      setDeadlines((prev) =>
+        [mockNew, ...prev].sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime())
+      );
+      return mockNew;
+    }
+
+    const { data, error } = await supabase.from('prazos_fatais').insert(extendedPayload).select();
+    let created: PrazoFatal | null = null;
+
+    if (error) {
+      if (/column|schema cache/i.test(error.message)) {
+        const { data: fallbackData, error: fallbackError } = await supabase
+          .from('prazos_fatais')
+          .insert(corePayload)
+          .select();
+        if (fallbackError) throw fallbackError;
+        if (fallbackData?.[0]) {
+          created = {
+            ...(fallbackData[0] as PrazoFatal),
+            tipo: inferredTipo,
+            horario: params.horario,
+            cliente_nome: params.clientName,
+          };
+        }
+      } else {
+        throw error;
+      }
+    } else if (data?.[0]) {
+      created = data[0] as PrazoFatal;
+    }
+
+    if (created) {
+      const createdFinal = created;
+      setDeadlines((prev) =>
+        [createdFinal, ...prev.filter((p) => p.id !== createdFinal.id)].sort(
+          (a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()
+        )
+      );
+    }
+
+    return created;
+  };
+
   const handleAddDrawerDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedLawsuitForDetail || !newDrawerDeadlineDesc || !newDrawerDeadlineDate) return;
+    if (isSavingDrawerDeadline || !selectedLawsuitForDetail || !newDrawerDeadlineDesc || !newDrawerDeadlineDate) return;
+
+    setIsSavingDrawerDeadline(true);
+
+    const mappedPriority: 'ALTA' | 'MEDIA' | 'BAIXA' =
+      newDrawerDeadlinePriority === 'high'
+        ? 'ALTA'
+        : newDrawerDeadlinePriority === 'low'
+          ? 'BAIXA'
+          : 'MEDIA';
+
+    const formattedDrawerTitle = isAlreadyStandardDeadlineTitle(
+      newDrawerDeadlineDesc,
+      selectedLawsuitForDetail.process_number
+    )
+      ? newDrawerDeadlineDesc.trim()
+      : buildStandardDeadlineTitle({
+          autor: selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name,
+          reu: selectedLawsuitForDetail.passive_parties,
+          processo: selectedLawsuitForDetail.process_number,
+          tipoPrazo: newDrawerDeadlineDesc,
+        });
 
     const dataNew = {
       lawsuit_id: selectedLawsuitForDetail.id,
-      description: newDrawerDeadlineDesc,
+      description: formattedDrawerTitle,
       deadline_date: newDrawerDeadlineDate,
       priority: newDrawerDeadlinePriority,
       status: 'Pendente'
     };
 
     try {
+      // 1. Salva na aba Prazos & Audiências (tabela prazos_fatais)
+      await syncToPrazosFatais({
+        processNumber: selectedLawsuitForDetail.process_number,
+        title: formattedDrawerTitle,
+        dateYmd: newDrawerDeadlineDate,
+        priority: mappedPriority,
+        responsavelId: newDrawerDeadlineLawyer || null,
+        horario: newDrawerDeadlineTime || null,
+        clientName: selectedLawsuitForDetail.client_name || null,
+        autor: selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name || null,
+        reu: selectedLawsuitForDetail.passive_parties || null,
+      });
+
+      // 2. Mantém sincronizado também na tabela deadlines (Portal do Cliente)
       if (isSupabaseConfigured) {
         const { data, error } = await supabase.from('deadlines').insert(dataNew).select();
-        if (error) throw error;
-        if (data) setDrawerDeadlines(prev => [...prev, data[0]]);
+        if (error) {
+          console.warn('Aviso ao espelhar prazo em deadlines:', error);
+        } else if (data?.[0]) {
+          setDrawerDeadlines(prev => [...prev, data[0]]);
+        }
       } else {
         setDrawerDeadlines(prev => [...prev, { id: `dl-${Date.now()}`, ...dataNew }]);
       }
+
       setNewDrawerDeadlineDesc('');
       setNewDrawerDeadlineDate('');
-      alert('Prazo adicionado com sucesso!');
-    } catch (err: any) {
-      alert('Erro ao criar prazo: ' + err.message);
+      setNewDrawerDeadlineTime('');
+      setNewDrawerDeadlinePresetId('');
+      alert('Prazo salvo e sincronizado automaticamente com a aba "Prazos & Audiências"!');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert('Erro ao criar prazo: ' + msg);
+    } finally {
+      setIsSavingDrawerDeadline(false);
+    }
+  };
+
+  const handleSyncLegacyDrawerDeadline = async (dl: any) => {
+    if (!selectedLawsuitForDetail) return;
+    const mappedPriority: 'ALTA' | 'MEDIA' | 'BAIXA' =
+      dl.priority === 'high' ? 'ALTA' : dl.priority === 'low' ? 'BAIXA' : 'MEDIA';
+    try {
+      await syncToPrazosFatais({
+        processNumber: selectedLawsuitForDetail.process_number,
+        title: dl.description,
+        dateYmd: String(dl.deadline_date || '').slice(0, 10),
+        priority: mappedPriority,
+        responsavelId: lawyers[0]?.id || null,
+        horario: null,
+        clientName: selectedLawsuitForDetail.client_name || null,
+        autor: selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name || null,
+        reu: selectedLawsuitForDetail.passive_parties || null,
+      });
+      alert(`"${dl.description}" enviado para a aba "Prazos & Audiências" com sucesso!`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert('Erro ao enviar prazo para a agenda: ' + msg);
     }
   };
 
@@ -1203,8 +1574,8 @@ export default function LawyerDashboard() {
       if (!res.ok || data.error) throw new Error(data.error || 'Erro ao buscar processos pela OAB.');
 
       setFoundProcessos(data.processos || []);
-      if (data.isMock) {
-        alert('Busca efetuada com sucesso! Exibindo processos de simulação do Escavador.');
+      if ((data.processos || []).length === 0) {
+        alert('Nenhuma publicação/processo recente encontrado no DJEN CNJ para esta OAB.');
       }
     } catch (err: any) {
       alert('Erro ao buscar OAB: ' + err.message);
@@ -1216,47 +1587,70 @@ export default function LawyerDashboard() {
   const handleImportProcessos = async () => {
     if (selectedProcessos.length === 0) return;
 
-    for (const procNum of selectedProcessos) {
-      if (!processoClients[procNum]) {
-        alert(`Por favor, selecione o cliente para o processo ${procNum}.`);
-        return;
-      }
-    }
-
     setIsImporting(true);
 
     try {
-      const importPromises = selectedProcessos.map(async (procNum) => {
-        const proc = foundProcessos.find(p => p.process_number === procNum);
-        if (!proc) return;
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
 
-        const dataNew = {
-          process_number: proc.process_number,
-          court: proc.court,
-          comarca: proc.comarca,
-          lawsuit_class: proc.lawsuit_class,
-          status: proc.status || 'Ativo',
-          client_id: processoClients[procNum]
-        };
+      let createdClientsCount = 0;
+
+      for (const procNum of selectedProcessos) {
+        const proc = foundProcessos.find(p => p.process_number === procNum);
+        if (!proc) continue;
+
+        const chosenClient = processoClients[procNum] || '__auto__';
 
         if (isSupabaseConfigured) {
-          const { error } = await supabase
-            .from('lawsuits')
-            .insert(dataNew);
-          if (error) throw error;
+          const res = await fetch('/api/lawsuits/import-from-djen', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            },
+            body: JSON.stringify({
+              process_number: proc.process_number,
+              court: proc.court,
+              comarca: proc.comarca,
+              lawsuit_class: proc.lawsuit_class,
+              active_parties: proc.active_parties || null,
+              passive_parties: proc.passive_parties || null,
+              publication_title: `Publicação DJEN (${proc.comarca})`,
+              publication_text: proc.last_publication_summary || '',
+              publication_date: proc.last_publication_date || '',
+              clientId: chosenClient !== '__auto__' ? chosenClient : undefined,
+              autoCreateClient:
+                chosenClient === '__auto__'
+                  ? { name: proc.active_parties || proc.passive_parties || 'Cliente DJEN' }
+                  : undefined,
+            }),
+          });
+          const resData = await res.json();
+          if (!res.ok) throw new Error(resData.error || `Erro ao importar ${procNum}`);
+          if (resData.clientCreated) createdClientsCount += 1;
         } else {
-          const selectedClient = clientsList.find(c => c.id === dataNew.client_id);
+          const selectedClient = clientsList.find(c => c.id === chosenClient);
           const mockNew: ProcessoAtivo = {
             id: `processo-mock-${Date.now()}-${Math.random()}`,
-            client_name: selectedClient?.client_name || 'Cliente Geral',
-            ...dataNew
+            client_id: chosenClient,
+            client_name: selectedClient?.client_name || proc.active_parties || 'Cliente Geral',
+            process_number: proc.process_number,
+            court: proc.court,
+            comarca: proc.comarca,
+            lawsuit_class: proc.lawsuit_class,
+            status: proc.status || 'Ativo',
+            active_parties: proc.active_parties || null,
+            passive_parties: proc.passive_parties || null,
           };
           setLawsuitsList(prev => [mockNew, ...prev]);
         }
-      });
+      }
 
-      await Promise.all(importPromises);
-      alert('Processos importados com sucesso!');
+      alert(
+        createdClientsCount > 0
+          ? `${selectedProcessos.length} processo(s) importado(s) e ${createdClientsCount} cliente(s) cadastrado(s) automaticamente!`
+          : `${selectedProcessos.length} processo(s) importado(s) com sucesso!`
+      );
       setShowImportOabModal(false);
       setOabNumber('');
       setFoundProcessos([]);
@@ -1264,7 +1658,7 @@ export default function LawyerDashboard() {
       setProcessoClients({});
       
       if (isSupabaseConfigured) {
-        await fetchLawsuits();
+        await Promise.all([fetchLawsuits(), fetchClients()]);
       }
     } catch (err: any) {
       alert('Erro ao importar processos: ' + err.message);
@@ -1398,14 +1792,53 @@ export default function LawyerDashboard() {
     return d.prioridade === filter;
   });
 
+  // Opções dinâmicas de Clientes e Tribunais na carteira de processos
+  const lawsuitClientOptions = Array.from(
+    lawsuitsList.reduce((acc, l) => {
+      const name = l.client_name || 'Cliente Geral';
+      acc.set(name, (acc.get(name) || 0) + 1);
+      return acc;
+    }, new Map<string, number>()).entries()
+  ).sort((a, b) => a[0].localeCompare(b[0]));
+
+  const lawsuitTribunalOptions = Array.from(
+    lawsuitsList.reduce((acc, l) => {
+      const trib = (l.comarca || 'Geral').trim();
+      acc.set(trib, (acc.get(trib) || 0) + 1);
+      return acc;
+    }, new Map<string, number>()).entries()
+  ).sort((a, b) => b[1] - a[1]);
+
   const filteredLawsuits = lawsuitsList.filter(l => {
-    if (processFilter === 'all') return true;
-    return l.status === processFilter;
+    if (processFilter !== 'all' && l.status !== processFilter) return false;
+    if (processClientFilter !== 'all' && (l.client_name || 'Cliente Geral') !== processClientFilter) return false;
+    if (processTribunalFilter !== 'all' && (l.comarca || 'Geral').trim() !== processTribunalFilter) return false;
+    const q = processSearch.trim().toLowerCase();
+    if (q) {
+      const qDigits = q.replace(/\D/g, '');
+      const procDigits = (l.process_number || '').replace(/\D/g, '');
+      const hay = `${l.process_number} ${l.client_name || ''} ${l.lawsuit_class || ''} ${l.court || ''} ${l.comarca || ''} ${l.active_parties || ''} ${l.passive_parties || ''}`.toLowerCase();
+      const matchText = hay.includes(q);
+      const matchDigits = qDigits.length >= 3 && procDigits.includes(qDigits);
+      if (!matchText && !matchDigits) return false;
+    }
+    return true;
   });
 
+  const hasActiveProcessFilters =
+    processFilter !== 'all' ||
+    processClientFilter !== 'all' ||
+    processTribunalFilter !== 'all' ||
+    processSearch.trim().length > 0;
+
   const filteredClients = clientsList.filter(c => {
-    if (clientFilter === 'all') return true;
-    return c.client_type === clientFilter;
+    if (clientFilter !== 'all' && c.client_type !== clientFilter) return false;
+    const q = clientSearch.trim().toLowerCase();
+    if (q) {
+      const hay = `${c.client_name} ${c.cpf_cnpj} ${c.client_email} ${c.client_phone}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
   });
 
   // KPIs Prazos
@@ -1424,357 +1857,33 @@ export default function LawyerDashboard() {
   const corporateClientsCount = clientsList.filter(c => c.client_type === 'corporate').length;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#070c14] text-slate-800 dark:text-slate-100 font-sans flex">
-      
-      {/* Left Sidebar (Desktop Only) */}
-      <aside className="hidden lg:flex w-64 bg-[#111111] text-slate-300 flex-col border-r border-[#b8975a]/25 shrink-0">
-        <div className="p-5 border-b border-slate-800 flex items-center gap-3">
-          <Logo className="h-10 w-10" showText={false} />
-          <div className="text-left">
-            <span className="text-sm font-serif font-bold tracking-[0.15em] text-[#b8975a] block uppercase">Torres & Silva</span>
-            <span className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold block mt-0.5">Painel do Advogado</span>
-          </div>
-        </div>
-
-        <nav className="flex-1 p-4 space-y-1.5">
-          <span className="text-[10px] uppercase font-bold text-slate-550 tracking-wider px-3 block mb-2">Principal</span>
-          
-          <button 
-            onClick={() => setActiveTab('prazos')}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all cursor-pointer ${
-              activeTab === 'prazos'
-                ? 'bg-slate-800/50 text-[#b8975a] font-semibold border-l-2 border-[#b8975a]'
-                : 'text-slate-400 hover:bg-slate-900/60 hover:text-white'
-            }`}
-          >
-            <Calendar className="h-4 w-4" />
-            <span>Prazos & Audiências</span>
-          </button>
-          
-          <button 
-            onClick={() => setActiveTab('processos')}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all cursor-pointer ${
-              activeTab === 'processos'
-                ? 'bg-slate-800/50 text-[#b8975a] font-semibold border-l-2 border-[#b8975a]'
-                : 'text-slate-400 hover:bg-slate-900/60 hover:text-white'
-            }`}
-          >
-            <Scale className="h-4 w-4" />
-            <span>Processos Ativos</span>
-          </button>
-
-          <button 
-            onClick={() => setActiveTab('clientes')}
-            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all cursor-pointer ${
-              activeTab === 'clientes'
-                ? 'bg-slate-800/50 text-[#b8975a] font-semibold border-l-2 border-[#b8975a]'
-                : 'text-slate-400 hover:bg-slate-900/60 hover:text-white'
-            }`}
-          >
-            <User className="h-4 w-4" />
-            <span>Clientes cadastrados</span>
-          </button>
-          
-          <button className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm hover:bg-slate-900/60 hover:text-white transition-all text-slate-400">
-            <FileText className="h-4 w-4" />
-            <span>Documentação Geral</span>
-          </button>
-        </nav>
-
-        <div className="p-4 border-t border-slate-800">
-          <div className="flex items-center gap-3 mb-3 px-2">
-            <div className="h-9 w-9 rounded-full bg-[#b8975a] text-[#111111] flex items-center justify-center font-bold uppercase shrink-0">
-              {lawyerName.split(' ').map(n => n[0]).join('').substring(0, 2)}
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-semibold text-white block truncate">{lawyerName}</span>
-              <span className="text-[10px] text-slate-400 block truncate">{lawyerEmail}</span>
-            </div>
-          </div>
-          <button
-            onClick={() => router.push('/')}
-            className="w-full flex items-center justify-center gap-2 py-2 text-xs hover:bg-slate-900/60 text-slate-400 hover:text-white border border-slate-800 rounded-lg transition-all cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sair do Painel</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        
-        {/* Top Header */}
-        <header className="bg-white dark:bg-[#1a1a1a] border-b border-slate-200 dark:border-slate-800/80 px-6 py-4 flex items-center justify-between sticky top-0 z-40">
-          <div className="flex items-center gap-3 lg:hidden">
-            <Logo className="h-6 w-6" showText={false} />
-            <span className="text-base font-serif font-bold text-slate-900 dark:text-white">TORRES & SILVA</span>
-          </div>
-
-          <div className="hidden lg:flex items-center gap-2 text-slate-550 dark:text-slate-400 text-sm">
-            <span>Escritório Central</span>
-            <ChevronRight className="h-4 w-4" />
-            <span className="text-slate-900 dark:text-white font-medium">
-              {activeTab === 'prazos' 
-                ? 'Controle Operacional de Prazos' 
-                : activeTab === 'processos'
-                  ? 'Processos Ativos e Acompanhamento'
-                  : 'Clientes Cadastrados no Portal'}
-            </span>
-          </div>
-
-          <button
-            onClick={() => router.push('/')}
-            className="lg:hidden p-2 text-slate-400 hover:text-white hover:bg-slate-850 rounded-lg transition-all cursor-pointer"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-        </header>
-
-        {/* ------------------------------------------------------------- */}
-        {/* TAB 1: PRAZOS & AUDIÊNCIAS */}
-        {/* ------------------------------------------------------------- */}
-        {activeTab === 'prazos' && (
-          <main className="flex-grow p-6 space-y-6 overflow-y-auto">
-            
-            {/* Header */}
-            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                  <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">Gestão Operacional de Prazos</h1>
-                  <span className={`text-[9px] px-2 py-0.5 rounded-full font-semibold border w-fit ${
-                    isSupabaseConfigured
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-600 dark:text-yellow-500'
-                  }`}>
-                    {isSupabaseConfigured ? 'Supabase Ativo' : 'Modo Demo (Mocks)'}
-                  </span>
-                </div>
-                <p className="text-sm text-slate-550 dark:text-slate-400">Monitore os prazos fatais, audiências e responda à documentação dos clientes.</p>
-              </div>
-              <button
-                onClick={() => setShowAddModal(true)}
-                className="flex items-center justify-center gap-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-semibold text-sm px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer hover:shadow-lg"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Novo Prazo Fatal</span>
-              </button>
-            </div>
-
-            {/* Metric Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-                <div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Prazos Ativos</span>
-                  <span className="block text-3xl font-bold text-slate-900 dark:text-white mt-1">
-                    {loading ? '...' : activeDeadlinesCount}
-                  </span>
-                </div>
-                <div className="p-3 bg-amber-500/10 rounded-xl text-amber-500">
-                  <Clock className="h-6 w-6" />
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-                <div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Alerta Crítico (Alta)</span>
-                  <span className="block text-3xl font-bold text-red-500 mt-1">
-                    {loading ? '...' : highPriorityCriticalCount}
-                  </span>
-                </div>
-                <div className="p-3 bg-red-500/10 rounded-xl text-red-500">
-                  <AlertCircle className="h-6 w-6" />
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
-                <div>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Prazos Concluídos</span>
-                  <span className="block text-3xl font-bold text-emerald-500 mt-1">
-                    {loading ? '...' : currentMonthCompletedCount}
-                  </span>
-                </div>
-                <div className="p-3 bg-emerald-500/10 rounded-xl text-emerald-500">
-                  <CheckCircle2 className="h-6 w-6" />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-              
-              {/* Prazos List */}
-              <div className="xl:col-span-2 bg-white dark:bg-[#1a1a1a] rounded-xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Calendar className="h-5 w-5 text-[#b8975a]" />
-                    <span>Agenda de Prazos Fatais</span>
-                  </h2>
-                  
-                  {/* Tabs Filter */}
-                  <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
-                    {(['all', 'ALTA', 'MEDIA', 'BAIXA'] as const).map((opt) => (
-                      <button
-                        key={opt}
-                        onClick={() => setFilter(opt)}
-                        className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
-                          filter === opt
-                            ? 'bg-[#b8975a] text-[#111111]'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {opt === 'all' ? 'Todos' : opt.charAt(0) + opt.slice(1).toLowerCase()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Deadlines List */}
-                <div className="space-y-4">
-                  {loading ? (
-                    <p className="text-center text-sm text-slate-500 py-6">Carregando prazos fatais...</p>
-                  ) : filteredDeadlines.length === 0 ? (
-                    <p className="text-center text-sm text-slate-500 py-6">Nenhum prazo encontrado para este filtro.</p>
-                  ) : (
-                    filteredDeadlines.map((deadline) => (
-                      <div 
-                        key={deadline.id}
-                        className="p-4 bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-[#b8975a]/30 transition-all"
-                      >
-                        <div className="space-y-1.5 bg-transparent">
-                          <div className="flex items-center gap-2">
-                            <span className={`text-[9px] font-bold px-2 py-0.5 rounded border ${
-                              deadline.prioridade === 'ALTA'
-                                ? 'bg-red-500/10 border-red-500/20 text-red-500'
-                                : deadline.prioridade === 'MEDIA'
-                                  ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
-                                  : 'bg-blue-500/10 border-blue-500/20 text-blue-500'
-                            }`}>
-                              PRIORIDADE {deadline.prioridade}
-                            </span>
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-                              Proc: {deadline.processo_numero}
-                            </span>
-                          </div>
-                          <h3 className="text-sm font-semibold text-slate-850 dark:text-slate-200">{deadline.titulo}</h3>
-                          <div className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="flex items-center gap-1.5">
-                              <Calendar className="h-3.5 w-3.5 text-[#b8975a]" />
-                              Data Fatal: {new Date(deadline.data_fatal).toLocaleDateString('pt-BR')}
-                            </span>
-                            {deadline.status === 'PENDENTE' ? (
-                              <span className="flex items-center gap-1 text-amber-500 font-medium">
-                                <Clock className="h-3.5 w-3.5" />
-                                {calculateDaysLeft(deadline.data_fatal)}
-                              </span>
-                            ) : (
-                              <span className="flex items-center gap-1 text-emerald-500 font-medium">
-                                <Check className="h-3.5 w-3.5" />
-                                Concluído
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Action buttons */}
-                        <div className="shrink-0 flex items-center gap-2">
-                          {deadline.status === 'PENDENTE' ? (
-                            <button
-                              onClick={() => {
-                                setSelectedDeadline(deadline);
-                                setShowCompleteModal(true);
-                              }}
-                              className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>Concluir</span>
-                            </button>
-                          ) : (
-                            <span className="text-emerald-500 flex items-center gap-1 text-xs font-semibold px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>Resolvido</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Documentos Recebidos */}
-              <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-                <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Inbox className="h-5 w-5 text-[#b8975a]" />
-                  <span>Documentos Recebidos</span>
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Arquivos anexados por clientes pendentes de validação processual.
-                </p>
-
-                <div className="space-y-3">
-                  {loading ? (
-                    <p className="text-center text-xs text-slate-500 py-4">Carregando documentos...</p>
-                  ) : documents.length === 0 ? (
-                    <p className="text-center text-xs text-slate-500 py-4">Nenhum documento recebido.</p>
-                  ) : (
-                    documents.map((doc) => (
-                      <div 
-                        key={doc.id}
-                        className="p-3 bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800 rounded-lg space-y-2 hover:border-[#b8975a]/30 transition-all"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <FileText className="h-4 w-4 text-[#b8975a] shrink-0" />
-                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate block">
-                              {doc.documento_tipo}
-                            </span>
-                          </div>
-                          {doc.arquivo_url && doc.arquivo_url !== '#' && (
-                            <a 
-                              href={doc.arquivo_url} 
-                              target="_blank" 
-                              rel="noopener noreferrer"
-                              className="text-slate-400 hover:text-white"
-                            >
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between text-[10px] text-slate-550 dark:text-slate-450">
-                          <span>Autor: {doc.cliente_nome}</span>
-                          <span>Tam: {doc.tamanho_kb} KB</span>
-                        </div>
-                        <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 dark:border-slate-800/85">
-                          <span className={`text-[9px] font-bold ${
-                            doc.status_validacao === 'PENDENTE'
-                              ? 'text-amber-500'
-                              : doc.status_validacao === 'VALIDADO'
-                                ? 'text-emerald-500'
-                                : 'text-red-500'
-                          }`}>
-                            {doc.status_validacao}
-                          </span>
-                          
-                          {doc.status_validacao === 'PENDENTE' && (
-                            <button 
-                              onClick={() => {
-                                setSelectedDoc(doc);
-                                setShowValidateModal(true);
-                              }}
-                              className="text-[10px] font-bold text-[#b8975a] hover:underline cursor-pointer"
-                            >
-                              Validar & Vincular
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          </main>
-        )}
+    <div className="flex-1 flex flex-col min-w-0">
+      {/* ------------------------------------------------------------- */}
+      {/* TAB 1: PRAZOS & AUDIÊNCIAS (PAINEL EVOLUÍDO FASE 1)           */}
+      {/* ------------------------------------------------------------- */}
+      {activeTab === 'prazos' && (
+        <PrazosPanel
+          deadlines={deadlines}
+          documents={documents}
+          lawyers={lawyers}
+          lawsuitsList={lawsuitsList}
+          loading={loading}
+          onOpenNewModal={(presetType = 'PRAZO') => {
+            setNewTipoPrazo(presetType);
+            setShowAddModal(true);
+          }}
+          onSelectDeadline={(deadline) => setSelectedDeadlineForDetail(deadline)}
+          onOpenCompleteModal={(deadline) => {
+            setSelectedDeadline(deadline);
+            setShowCompleteModal(true);
+          }}
+          onDeleteDeadline={handleDeleteDeadline}
+          onOpenValidateDocModal={(doc) => {
+            setSelectedDoc(doc);
+            setShowValidateModal(true);
+          }}
+        />
+      )}
 
         {/* ------------------------------------------------------------- */}
         {/* TAB 2: PROCESSOS ATIVOS */}
@@ -1797,13 +1906,29 @@ export default function LawyerDashboard() {
                 </div>
                 <p className="text-sm text-slate-555 dark:text-slate-400">Gerencie a carteira de processos judiciais e vincule-os a clientes cadastrados.</p>
               </div>
-              <button
-                onClick={() => setShowAddProcessModal(true)}
-                className="flex items-center justify-center gap-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-semibold text-sm px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer hover:shadow-lg"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Novo Processo</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/dashboard/advogado/publicacoes"
+                  className="flex items-center justify-center gap-2 bg-white dark:bg-[#1a1a1a] hover:border-[#b8975a] text-slate-800 dark:text-slate-200 font-semibold text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 transition-all"
+                >
+                  <FileText className="h-4 w-4 text-[#b8975a]" />
+                  <span>Recorte Digital (DJEN)</span>
+                </Link>
+                <button
+                  onClick={() => setShowImportOabModal(true)}
+                  className="flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-[#e2c690] font-semibold text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-[#b8975a]/40 shadow-sm transition-all cursor-pointer"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>Puxar pela OAB</span>
+                </button>
+                <button
+                  onClick={() => setShowAddProcessModal(true)}
+                  className="flex items-center justify-center gap-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer hover:shadow-lg"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Novo Processo</span>
+                </button>
+              </div>
             </div>
 
             {/* KPIs Card */}
@@ -1847,27 +1972,103 @@ export default function LawyerDashboard() {
 
             {/* List Table container */}
             <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Scale className="h-5 w-5 text-[#b8975a]" />
-                  <span>Carteira de Processos Judiciais</span>
-                </h2>
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Scale className="h-5 w-5 text-[#b8975a]" />
+                      <span>Carteira de Processos Judiciais</span>
+                    </h2>
+                    <span className="text-xs font-semibold text-slate-400">
+                      ({filteredLawsuits.length} de {lawsuitsList.length})
+                    </span>
+                  </div>
 
-                {/* Filter */}
-                <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
-                  {(['all', 'Ativo', 'Suspenso', 'Arquivado'] as const).map((opt) => (
-                    <button
-                      key={opt}
-                      onClick={() => setProcessFilter(opt)}
-                      className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
-                        processFilter === opt
-                          ? 'bg-[#b8975a] text-[#111111]'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
+                  {/* Filter Status */}
+                  <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                    {(['all', 'Ativo', 'Suspenso', 'Arquivado'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() => setProcessFilter(opt)}
+                        className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
+                          processFilter === opt
+                            ? 'bg-[#b8975a] text-[#111111]'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt === 'all' ? 'Todos' : opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Barra de Busca: Número do Processo, Cliente, Tribunal */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                  <div className="md:col-span-5 relative">
+                    <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={processSearch}
+                      onChange={(e) => setProcessSearch(e.target.value)}
+                      placeholder="Buscar por nº do processo, cliente, parte, vara ou classe..."
+                      className="w-full pl-9 pr-8 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a] text-slate-800 dark:text-slate-100"
+                    />
+                    {processSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setProcessSearch('')}
+                        title="Limpar busca"
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="md:col-span-4">
+                    <select
+                      value={processClientFilter}
+                      onChange={(e) => setProcessClientFilter(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-medium rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a] text-slate-700 dark:text-slate-200"
                     >
-                      {opt === 'all' ? 'Todos' : opt}
-                    </button>
-                  ))}
+                      <option value="all">Cliente: Todos ({lawsuitClientOptions.length})</option>
+                      {lawsuitClientOptions.map(([name, count]) => (
+                        <option key={name} value={name}>
+                          {name} ({count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-3 flex items-center gap-2">
+                    <select
+                      value={processTribunalFilter}
+                      onChange={(e) => setProcessTribunalFilter(e.target.value)}
+                      className="flex-1 px-3 py-2 text-xs font-medium rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a] text-slate-700 dark:text-slate-200"
+                    >
+                      <option value="all">Tribunal: Todos</option>
+                      {lawsuitTribunalOptions.map(([trib, count]) => (
+                        <option key={trib} value={trib}>
+                          {trib} ({count})
+                        </option>
+                      ))}
+                    </select>
+
+                    {hasActiveProcessFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProcessFilter('all');
+                          setProcessClientFilter('all');
+                          setProcessTribunalFilter('all');
+                          setProcessSearch('');
+                        }}
+                        className="shrink-0 text-[11px] font-bold px-2.5 py-2 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1910,7 +2111,28 @@ export default function LawyerDashboard() {
                           className="hover:bg-slate-100/60 dark:hover:bg-slate-900/40 transition-all cursor-pointer select-none"
                         >
                           <td className="px-6 py-4 font-mono font-semibold text-slate-800 dark:text-slate-150">
-                            {lawsuit.process_number}
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>{lawsuit.process_number}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleCopyProcessNumber(e, lawsuit.id, lawsuit.process_number)}
+                                title="Copiar número do processo"
+                                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] font-sans font-semibold transition-all cursor-pointer shrink-0 ${
+                                  copiedProcessKey === lawsuit.id
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-400 hover:text-[#8c6b39] dark:hover:text-[#e2c690] hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {copiedProcessKey === lawsuit.id ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5" />
+                                    <span>Copiado</span>
+                                  </>
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
                           </td>
                           <td className="px-6 py-4 text-slate-700 dark:text-slate-300 font-medium">
                             {lawsuit.client_name}
@@ -2045,27 +2267,55 @@ export default function LawyerDashboard() {
 
             {/* List Table container */}
             <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Users className="h-5 w-5 text-[#b8975a]" />
-                  <span>Base de Clientes Cadastrados</span>
-                </h2>
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Users className="h-5 w-5 text-[#b8975a]" />
+                      <span>Base de Clientes Cadastrados</span>
+                    </h2>
+                    <span className="text-xs font-semibold text-slate-400">
+                      ({filteredClients.length} de {clientsList.length})
+                    </span>
+                  </div>
 
-                {/* Filter */}
-                <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
-                  {(['all', 'individual', 'corporate'] as const).map((opt) => (
+                  {/* Filter */}
+                  <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                    {(['all', 'individual', 'corporate'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        onClick={() => setClientFilter(opt)}
+                        className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
+                          clientFilter === opt
+                            ? 'bg-[#b8975a] text-[#111111]'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt === 'all' ? 'Todos' : opt === 'individual' ? 'Pessoa Física' : 'Pessoa Jurídica'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Busca de Clientes */}
+                <div className="relative max-w-md">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={clientSearch}
+                    onChange={(e) => setClientSearch(e.target.value)}
+                    placeholder="Buscar cliente por nome, CPF/CNPJ, e-mail ou telefone..."
+                    className="w-full pl-9 pr-8 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a] text-slate-800 dark:text-slate-100"
+                  />
+                  {clientSearch && (
                     <button
-                      key={opt}
-                      onClick={() => setClientFilter(opt)}
-                      className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
-                        clientFilter === opt
-                          ? 'bg-[#b8975a] text-[#111111]'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
+                      type="button"
+                      onClick={() => setClientSearch('')}
+                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
                     >
-                      {opt === 'all' ? 'Todos' : opt === 'individual' ? 'Pessoa Física' : 'Pessoa Jurídica'}
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
 
@@ -2080,18 +2330,19 @@ export default function LawyerDashboard() {
                       <th className="px-6 py-4">CONTATO</th>
                       <th className="px-6 py-4">STATUS LGPD</th>
                       <th className="px-6 py-4">CADASTRO</th>
+                      <th className="px-6 py-4">AÇÕES</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-850">
                     {loading ? (
                       <tr>
-                        <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                        <td colSpan={7} className="px-6 py-8 text-center text-slate-500">
                           Carregando clientes cadastrados...
                         </td>
                       </tr>
                     ) : filteredClients.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                        <td colSpan={7} className="px-6 py-8 text-center text-slate-500">
                           Nenhum cliente cadastrado.
                         </td>
                       </tr>
@@ -2134,6 +2385,15 @@ export default function LawyerDashboard() {
                           <td className="px-6 py-4 text-xs">
                             {new Date(client.created_at).toLocaleDateString('pt-BR')}
                           </td>
+                          <td className="px-6 py-4">
+                            <Link
+                              href={`/dashboard/advogado/documentos?clientId=${client.id}`}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] hover:bg-[#b8975a]/25 transition-colors"
+                            >
+                              <FileSignature className="h-3.5 w-3.5" />
+                              <span>Contrato / Proc.</span>
+                            </Link>
+                          </td>
                         </tr>
                       ))
                     )}
@@ -2144,71 +2404,373 @@ export default function LawyerDashboard() {
           </main>
         )}
 
-      </div>
-
-      {/* Modal: Novo Prazo Fatal */}
+      {/* Modal: Novo Prazo / Audiência */}
       {showAddModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[92vh] overflow-y-auto">
             <button 
               onClick={() => setShowAddModal(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white"
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-4">Novo Prazo Fatal</h3>
+            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-4">
+              {newTipoPrazo === 'AUDIENCIA' ? 'Nova Audiência' : 'Novo Prazo Fatal'}
+            </h3>
             
             <form onSubmit={handleCreateDeadline} className="space-y-4">
+              {/* Tipo: Prazo vs Audiência */}
+              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setNewTipoPrazo('PRAZO')}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    newTipoPrazo === 'PRAZO'
+                      ? 'bg-[#b8975a] text-[#111111]'
+                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Prazo Processual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewTipoPrazo('AUDIENCIA')}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    newTipoPrazo === 'AUDIENCIA'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Audiência / Perícia
+                </button>
+              </div>
+
               <div>
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">PROCESSO</label>
-                <div className="relative">
-                  <select
-                    value={newProcesso}
-                    onChange={(e) => setNewProcesso(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  PROCESSO (selecione na carteira ou digite o nº CNJ)
+                </label>
+                <div className="space-y-2">
+                  <div className="relative">
+                    <select
+                      value={
+                        lawsuitsList.some((ls) => ls.process_number === newProcesso)
+                          ? newProcesso
+                          : newProcesso
+                            ? '__MANUAL__'
+                            : ''
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__MANUAL__') {
+                          if (lawsuitsList.some((ls) => ls.process_number === newProcesso)) {
+                            setNewProcesso('');
+                            setNewAutor('');
+                            setNewReu('');
+                          }
+                        } else {
+                          setNewProcesso(val);
+                          const ls = lawsuitsList.find((item) => item.process_number === val);
+                          const nextAutor = cleanPartyNameForDeadline(ls?.active_parties || ls?.client_name || '');
+                          const nextReu = cleanPartyNameForDeadline(ls?.passive_parties || '');
+                          setNewAutor(nextAutor);
+                          setNewReu(nextReu);
+                          const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                          const tipoLabel = preset?.titlePrefix || (newTitulo.trim() ? inferDeadlineTypeLabel(newTitulo, newTipoPrazo) : '');
+                          if (val && tipoLabel) {
+                            setNewTitulo(
+                              buildStandardDeadlineTitle({
+                                autor: nextAutor,
+                                reu: nextReu,
+                                processo: val,
+                                tipoPrazo: tipoLabel,
+                                fallbackTipo: newTipoPrazo,
+                              })
+                            );
+                          }
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-[#b8975a] text-slate-900 dark:text-white appearance-none"
+                    >
+                      <option value="">Selecione um processo da carteira...</option>
+                      {[...lawsuitsList]
+                        .sort((a, b) => (a.client_name || '').localeCompare(b.client_name || '', 'pt-BR'))
+                        .map((ls) => (
+                          <option key={ls.id} value={ls.process_number}>
+                            {ls.client_name} — {ls.process_number}
+                          </option>
+                        ))}
+                      <option value="__MANUAL__">✏️ Digitar número CNJ manualmente...</option>
+                    </select>
+                    <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
+                  </div>
+
+                  <input
+                    type="text"
                     required
-                  >
-                    <option value="">Selecione o processo de destino</option>
-                    {lawsuitsList.map((ls) => (
-                      <option key={ls.id} value={ls.process_number}>{ls.process_number} ({ls.client_name})</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
+                    placeholder="Ou digite / cole o nº CNJ (Ex: 0012345-67.2026.8.26.0100)"
+                    value={newProcesso}
+                    onChange={(e) => {
+                      const nextProc = e.target.value;
+                      setNewProcesso(nextProc);
+                      const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                      if (preset) {
+                        setNewTitulo(
+                          buildStandardDeadlineTitle({
+                            autor: newAutor,
+                            reu: newReu,
+                            processo: nextProc,
+                            tipoPrazo: preset.titlePrefix,
+                            fallbackTipo: preset.tipo,
+                          })
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-xs font-mono outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                  />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">DESCRIÇÃO DA INTIMAÇÃO</label>
-                <textarea 
-                  required
-                  rows={3}
-                  placeholder="Ex: Réplica à Contestação apresentada..."
-                  value={newTitulo}
-                  onChange={(e) => setNewTitulo(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
+              {/* Partes do Processo (Autor e Réu) — compõem o título padrão */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">DATA FATAL</label>
-                  <input 
-                    type="datetime-local" 
-                    required
-                    value={newDataFatal}
-                    onChange={(e) => setNewDataFatal(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    PARTE AUTORA (AUTOR)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Nome da Parte Autora"
+                    value={newAutor}
+                    onChange={(e) => {
+                      const nextAutor = e.target.value;
+                      setNewAutor(nextAutor);
+                      const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                      const tipoLabel = preset?.titlePrefix || (newTitulo.trim() ? inferDeadlineTypeLabel(newTitulo, newTipoPrazo) : '');
+                      if (tipoLabel) {
+                        setNewTitulo(
+                          buildStandardDeadlineTitle({
+                            autor: nextAutor,
+                            reu: newReu,
+                            processo: newProcesso,
+                            tipoPrazo: tipoLabel,
+                            fallbackTipo: newTipoPrazo,
+                          })
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                   />
                 </div>
 
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    PARTE RÉ (RÉU)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Nome do Réu"
+                    value={newReu}
+                    onChange={(e) => {
+                      const nextReu = e.target.value;
+                      setNewReu(nextReu);
+                      const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                      const tipoLabel = preset?.titlePrefix || (newTitulo.trim() ? inferDeadlineTypeLabel(newTitulo, newTipoPrazo) : '');
+                      if (tipoLabel) {
+                        setNewTitulo(
+                          buildStandardDeadlineTitle({
+                            autor: newAutor,
+                            reu: nextReu,
+                            processo: newProcesso,
+                            tipoPrazo: tipoLabel,
+                            fallbackTipo: newTipoPrazo,
+                          })
+                        );
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {newTipoPrazo === 'AUDIENCIA' ? 'NOMENCLATURA DA AUDIÊNCIA' : 'NOMENCLATURA / TÍTULO DO PRAZO'}
+                  </label>
+                  <span className="text-[10px] text-slate-400">Autor - Réu - Processo - Tipo</span>
+                </div>
+                <textarea 
+                  required
+                  rows={2}
+                  placeholder="Ex: CARLOS EDUARDO PEREIRA COSTA - IGOR DO NASCIMENTO - 1001063-79.2025.8.26.0127 - MANIFESTAÇÃO"
+                  value={newTitulo}
+                  onChange={(e) => setNewTitulo(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Tipo de Ato / Prazo Processual (cálculo automático CPC) */}
+              <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
+                    Tipo de Prazo / Ato (calcula dias úteis)
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={considerRecesso}
+                      onChange={(e) => {
+                        const nextRec = e.target.checked;
+                        setConsiderRecesso(nextRec);
+                        const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                        if (preset && preset.days !== null) {
+                          const calc = calculateLegalDeadlineDate({
+                            baseDateIso: newBaseIntimacaoDate,
+                            days: preset.days,
+                            fromDisponibilizacao: true,
+                            considerRecesso: nextRec,
+                          });
+                          setNewDataFatal(calc.fatalDateKey);
+                          setNewCalcSummary(calc.summary);
+                        }
+                      }}
+                      className="accent-[#b8975a]"
+                    />
+                    <span>Recesso Art. 220</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={newPresetId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setNewPresetId(id);
+                      const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === id);
+                      if (!preset) {
+                        setNewCalcSummary('');
+                        return;
+                      }
+                      setNewTipoPrazo(preset.tipo);
+                      const effectiveRec = preset.isCriminal ? false : considerRecesso;
+                      if (preset.isCriminal) setConsiderRecesso(false);
+                      setNewTitulo(
+                        buildStandardDeadlineTitle({
+                          autor: newAutor,
+                          reu: newReu,
+                          processo: newProcesso,
+                          tipoPrazo: preset.titlePrefix,
+                          fallbackTipo: preset.tipo,
+                        })
+                      );
+                      if (preset.days !== null) {
+                        const calc = calculateLegalDeadlineDate({
+                          baseDateIso: newBaseIntimacaoDate,
+                          days: preset.days,
+                          fromDisponibilizacao: true,
+                          considerRecesso: effectiveRec,
+                        });
+                        setNewDataFatal(calc.fatalDateKey);
+                        setNewCalcSummary(calc.summary);
+                      } else {
+                        setNewCalcSummary('Informe a data e o horário designados.');
+                      }
+                    }}
+                    className="sm:col-span-2 px-2.5 py-2 text-xs font-bold rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                  >
+                    <option value="">Selecione o tipo de prazo / ato...</option>
+                    {LEGAL_DEADLINE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div>
+                    <input
+                      type="date"
+                      title="Data da disponibilização/intimação"
+                      value={newBaseIntimacaoDate}
+                      onChange={(e) => {
+                        const nextBase = e.target.value;
+                        setNewBaseIntimacaoDate(nextBase);
+                        const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                        if (preset && preset.days !== null) {
+                          const calc = calculateLegalDeadlineDate({
+                            baseDateIso: nextBase,
+                            days: preset.days,
+                            fromDisponibilizacao: true,
+                            considerRecesso: considerRecesso,
+                          });
+                          setNewDataFatal(calc.fatalDateKey);
+                          setNewCalcSummary(calc.summary);
+                        }
+                      }}
+                      className="w-full px-2 py-2 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                    />
+                  </div>
+                </div>
+
+                {newCalcSummary && (
+                  <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    📅 {newCalcSummary}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {[2, 5, 8, 10, 15, 30].map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => {
+                        const calc = calculateLegalDeadlineDate({
+                          baseDateIso: newBaseIntimacaoDate,
+                          days,
+                          fromDisponibilizacao: true,
+                          considerRecesso: considerRecesso,
+                        });
+                        setNewDataFatal(calc.fatalDateKey);
+                        setNewCalcSummary(calc.summary);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700 hover:border-[#b8975a] text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                    >
+                      +{days} d.ú.
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">DATA FATAL</label>
+                  <input 
+                    type="date" 
+                    required
+                    value={newDataFatal}
+                    onChange={(e) => setNewDataFatal(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">HORÁRIO</label>
+                  <input 
+                    type="time" 
+                    value={newHorario}
+                    onChange={(e) => setNewHorario(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">PRIORIDADE</label>
                   <div className="relative">
                     <select
                       value={newPrioridade}
                       onChange={(e) => setNewPrioridade(e.target.value as any)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
                     >
                       <option value="ALTA">Alta</option>
                       <option value="MEDIA">Média</option>
@@ -2217,30 +2779,35 @@ export default function LawyerDashboard() {
                     <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
                   </div>
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">ADVOGADO RESPONSÁVEL</label>
-                <div className="relative">
-                  <select
-                    value={newResponsavel}
-                    onChange={(e) => setNewResponsavel(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
-                  >
-                    <option value="">Selecione um advogado</option>
-                    {lawyers.map((l) => (
-                      <option key={l.id} value={l.id}>{l.full_name}</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">RESPONSÁVEL</label>
+                  <div className="relative">
+                    <select
+                      value={newResponsavel}
+                      onChange={(e) => setNewResponsavel(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                    >
+                      <option value="">Selecione</option>
+                      {lawyers.map((l) => (
+                        <option key={l.id} value={l.id}>{l.full_name}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
+                  </div>
                 </div>
               </div>
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-sm shadow-lg transition-all"
+                disabled={isSavingDeadline}
+                className="w-full py-2.5 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-sm shadow-lg transition-all cursor-pointer disabled:opacity-50"
               >
-                Cadastrar Prazo Fatal
+                {isSavingDeadline
+                  ? 'Salvando...'
+                  : newTipoPrazo === 'AUDIENCIA'
+                    ? 'Cadastrar Audiência'
+                    : 'Cadastrar Prazo Fatal'}
               </button>
             </form>
           </div>
@@ -2281,7 +2848,69 @@ export default function LawyerDashboard() {
                     {isSearchingCNJ ? 'Carregando...' : 'Autopreencher'}
                   </button>
                 </div>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-medium">Digite os 20 números do CNJ e clique para preencher Classe, Vara e Comarca automaticamente via Datajud (Grátis).</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                    Busca automática via DataJud + DJEN/eproc + e-SAJ TJSP (processos públicos).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowEsajPasteBox((prev) => !prev)}
+                    className="text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                  >
+                    {showEsajPasteBox ? 'Ocultar importador e-SAJ' : 'Colar tela do e-SAJ (segredo/inquérito)'}
+                  </button>
+                </div>
+
+                {showEsajPasteBox && (
+                  <div className="mt-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2">
+                    <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                      <strong>Para processos do e-SAJ logado (Inquérito Policial, Criminal ou Segredo de Justiça):</strong>{' '}
+                      abra o processo no e-SAJ, pressione <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+A</kbd> e{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+C</kbd>, cole abaixo e clique em extrair:
+                    </p>
+                    <textarea
+                      rows={4}
+                      value={esajPasteText}
+                      onChange={(e) => setEsajPasteText(e.target.value)}
+                      placeholder="Cole aqui o texto copiado da tela do e-SAJ..."
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEsajPasteText('');
+                          setShowEsajPasteBox(false);
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                      >
+                        Fechar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!esajPasteText.trim()) return;
+                          const parsed = parseEsajClipboardText(esajPasteText);
+                          if (parsed.process_number) setProcNumber(parsed.process_number);
+                          if (parsed.court) setProcCourt(parsed.court);
+                          if (parsed.comarca) setProcComarca(parsed.comarca);
+                          if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
+                          if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
+                          if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
+                          if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
+                          if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
+                          if (parsed.movements.length > 0) setProcMovements(parsed.movements);
+                          applyAutoMatchedClient(parsed.active_parties, parsed.passive_parties);
+                          setShowEsajPasteBox(false);
+                          setEsajPasteText('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
+                      >
+                        Extrair e Preencher Campos
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -2395,12 +3024,48 @@ export default function LawyerDashboard() {
                     required
                   >
                     <option value="">Selecione o proprietário do processo</option>
-                    {clientsList.map((c) => (
-                      <option key={c.id} value={c.id}>{c.client_name}</option>
-                    ))}
+                    <optgroup label="Cadastro Automático (Autor ou Réu)">
+                      {procActiveParties
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .map((name, idx) => (
+                          <option key={`autor-${idx}`} value={`__AUTO_NAME__:${name}`}>
+                            ✨ Cadastrar Autor: {name}
+                          </option>
+                        ))}
+                      {procPassiveParties
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .map((name, idx) => (
+                          <option key={`reu-${idx}`} value={`__AUTO_NAME__:${name}`}>
+                            ✨ Cadastrar Réu: {name}
+                          </option>
+                        ))}
+                      <option value="__AUTO_CUSTOM__">
+                        ✨ Cadastrar novo cliente (digitar nome manualmente)...
+                      </option>
+                    </optgroup>
+                    <optgroup label="Clientes já cadastrados">
+                      {clientsList.map((c) => (
+                        <option key={c.id} value={c.id}>{c.client_name}</option>
+                      ))}
+                    </optgroup>
                   </select>
                   <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
                 </div>
+
+                {procClientId === '__AUTO_CUSTOM__' && (
+                  <input
+                    type="text"
+                    required
+                    placeholder="Digite o nome completo do cliente (ex: ROSINALDO ...)"
+                    value={procCustomClientName}
+                    onChange={(e) => setProcCustomClientName(e.target.value)}
+                    className="mt-2 w-full px-3 py-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/50 text-sm outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                  />
+                )}
               </div>
 
               <button
@@ -2653,8 +3318,29 @@ export default function LawyerDashboard() {
               <X className="h-5 w-5" />
             </button>
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-2">Importar Processos via OAB</h3>
-            <p className="text-xs text-slate-550 dark:text-slate-400 mb-4">Busque processos cadastrados nos tribunais através do número da OAB do advogado (via Escavador API).</p>
+            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-1">Importar Processos via OAB (DJEN CNJ)</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Consulta oficial gratuita no Diário de Justiça Eletrônico Nacional (CNJ) pelas publicações da OAB.
+            </p>
+
+            {/* Atalhos rápidos das OABs do escritório */}
+            <div className="flex flex-wrap items-center gap-1.5 mb-3">
+              <span className="text-[10px] font-bold uppercase text-slate-400">Atalhos T&S:</span>
+              <button
+                type="button"
+                onClick={() => { setOabUf('SP'); setOabNumber('385787'); }}
+                className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] hover:bg-[#b8975a]/25 cursor-pointer"
+              >
+                OAB/SP 385787 (Dr. Márcio)
+              </button>
+              <button
+                type="button"
+                onClick={() => { setOabUf('SP'); setOabNumber('432030'); }}
+                className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] hover:bg-[#b8975a]/25 cursor-pointer"
+              >
+                OAB/SP 432030 (Dr. Washington)
+              </button>
+            </div>
 
             {/* Busca form */}
             <form onSubmit={handleSearchOab} className="flex gap-3 mb-4 bg-slate-50 dark:bg-slate-900/60 p-3 rounded-lg border border-slate-200/50 dark:border-slate-800/80">
@@ -2698,19 +3384,24 @@ export default function LawyerDashboard() {
             </form>
 
             {/* Resultado da busca */}
-            <div className="flex-grow overflow-y-auto space-y-3 min-h-[200px] max-h-[40vh] pr-1">
+            <div className="flex-grow overflow-y-auto space-y-3 min-h-[200px] max-h-[42vh] pr-1">
               {isSearchingOab ? (
-                <p className="text-center text-xs text-slate-500 py-12">Consultando a API do Escavador...</p>
+                <p className="text-center text-xs text-slate-500 py-12">Consultando API Oficial do DJEN / CNJ...</p>
               ) : foundProcessos.length === 0 ? (
-                <p className="text-center text-xs text-slate-500 py-12">Nenhum processo listado. Insira a OAB acima para buscar.</p>
+                <p className="text-center text-xs text-slate-500 py-12">Nenhum processo listado. Selecione um atalho ou insira a OAB acima para buscar.</p>
               ) : (
-                foundProcessos.map((proc, idx) => (
-                  <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800/80 rounded-lg flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-                    <div className="space-y-1 flex-1 bg-transparent">
-                      <div className="flex items-center gap-2 bg-transparent">
+                foundProcessos.map((proc, idx) => {
+                  const alreadyExists = lawsuitsList.some(
+                    (l) => l.process_number.replace(/\D/g, '') === String(proc.process_number || '').replace(/\D/g, '')
+                  );
+                  return (
+                  <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-900/40 border border-slate-200/70 dark:border-slate-800/80 rounded-lg flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                    <div className="space-y-1 flex-1 bg-transparent min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 bg-transparent">
                         <input
                           type="checkbox"
                           id={`chk-${idx}`}
+                          disabled={alreadyExists}
                           checked={selectedProcessos.includes(proc.process_number)}
                           onChange={(e) => {
                             if (e.target.checked) {
@@ -2719,28 +3410,44 @@ export default function LawyerDashboard() {
                               setSelectedProcessos(prev => prev.filter(n => n !== proc.process_number));
                             }
                           }}
-                          className="h-3.5 w-3.5 accent-[#b8975a]"
+                          className="h-3.5 w-3.5 accent-[#b8975a] disabled:opacity-40"
                         />
                         <label htmlFor={`chk-${idx}`} className="font-mono font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
                           {proc.process_number}
                         </label>
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {proc.comarca}
+                        </span>
+                        {alreadyExists && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                            Já na carteira
+                          </span>
+                        )}
                       </div>
-                      <p className="text-[10px] text-slate-500 font-semibold">{proc.court} • {proc.comarca}</p>
-                      <p className="text-[10px] text-slate-450 truncate max-w-sm">{proc.lawsuit_class}</p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold">{proc.court} • {proc.lawsuit_class}</p>
+                      {(proc.active_parties || proc.passive_parties) && (
+                        <p className="text-[10px] text-slate-500 truncate">
+                          {proc.active_parties || 'Autor'} × {proc.passive_parties || 'Réu'}
+                        </p>
+                      )}
+                      {proc.last_publication_date && (
+                        <p className="text-[10px] text-slate-400">
+                          Última publicação DJEN: {proc.last_publication_date}
+                        </p>
+                      )}
                     </div>
 
                     {/* Vínculo de Cliente */}
-                    {selectedProcessos.includes(proc.process_number) && (
-                      <div className="w-full md:w-48 shrink-0 bg-transparent">
-                        <label className="block text-[9px] font-bold text-[#b8975a] mb-0.5">VINCULAR CLIENTE *</label>
+                    {selectedProcessos.includes(proc.process_number) && !alreadyExists && (
+                      <div className="w-full md:w-52 shrink-0 bg-transparent">
+                        <label className="block text-[9px] font-bold text-[#b8975a] mb-0.5">CLIENTE DO PROCESSO</label>
                         <div className="relative">
                           <select
-                            value={processoClients[proc.process_number] || ''}
+                            value={processoClients[proc.process_number] || '__auto__'}
                             onChange={(e) => setProcessoClients(prev => ({ ...prev, [proc.process_number]: e.target.value }))}
                             className="w-full px-2 py-1 rounded bg-white dark:bg-slate-850 border border-slate-250 dark:border-slate-800 text-[10px] outline-none text-slate-900 dark:text-white appearance-none"
-                            required
                           >
-                            <option value="">Selecione o proprietário</option>
+                            <option value="__auto__">✨ Cadastrar automático ({(proc.active_parties || 'Polo Ativo').split(',')[0].slice(0, 18)})</option>
                             {clientsList.map((c) => (
                               <option key={c.id} value={c.id}>{c.client_name}</option>
                             ))}
@@ -2750,7 +3457,8 @@ export default function LawyerDashboard() {
                       </div>
                     )}
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -2793,7 +3501,32 @@ export default function LawyerDashboard() {
             <div className="p-5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between bg-slate-50 dark:bg-slate-900/40">
               <div>
                 <span className="text-[10px] uppercase font-bold text-[#b8975a] tracking-wider">Detalhamento da Causa</span>
-                <h4 className="text-base font-mono font-bold text-slate-900 dark:text-white mt-0.5">{selectedLawsuitForDetail.process_number}</h4>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <h4 className="text-base font-mono font-bold text-slate-900 dark:text-white">
+                    {selectedLawsuitForDetail.process_number}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      handleCopyProcessNumber(e, `drawer-${selectedLawsuitForDetail.id}`, selectedLawsuitForDetail.process_number)
+                    }
+                    title="Copiar número do processo"
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                      copiedProcessKey === `drawer-${selectedLawsuitForDetail.id}`
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-400 hover:text-[#8c6b39] dark:hover:text-[#e2c690] hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {copiedProcessKey === `drawer-${selectedLawsuitForDetail.id}` ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -2896,29 +3629,126 @@ export default function LawyerDashboard() {
                     </div>
                   )}
 
-                  {/* TAB 2: PRAZOS E INTIMAÇÕES */}
-                  {detailActiveTab === 'prazos' && (
+                  {/* TAB 2: PRAZOS E INTIMAÇÕES (SINCRONIZADA COM PRAZOS & AUDIÊNCIAS) */}
+                  {detailActiveTab === 'prazos' && (() => {
+                    const cleanProc = selectedLawsuitForDetail.process_number.replace(/\D/g, '');
+                    const syncedPrazos = deadlines.filter(
+                      (p) =>
+                        p.processo_numero === selectedLawsuitForDetail.process_number ||
+                        (cleanProc.length === 20 && p.processo_numero.replace(/\D/g, '') === cleanProc)
+                    );
+
+                    // Prazos antigos salvos apenas na tabela `deadlines` que ainda não estão em `prazos_fatais`
+                    const unsyncedLegacy = drawerDeadlines.filter((dl) => {
+                      const dlDate = String(dl.deadline_date || '').slice(0, 10);
+                      const dlTitle = String(dl.description || '').trim().toLowerCase();
+                      return !syncedPrazos.some((sp) => {
+                        const spDate = toDateKey(parseLocalDate(sp.data_fatal));
+                        const spTitle = String(sp.titulo || '').trim().toLowerCase();
+                        return spTitle === dlTitle && spDate === dlDate;
+                      });
+                    });
+
+                    return (
                     <div className="space-y-4 bg-transparent">
-                      {/* Form de adicionar prazo */}
-                      <form onSubmit={handleAddDrawerDeadline} className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Adicionar Novo Prazo</h5>
+                      {/* Form de adicionar prazo (já sincroniza com Prazos & Audiências) */}
+                      <form onSubmit={handleAddDrawerDeadline} className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Adicionar Novo Prazo</h5>
+                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            ✓ Sincroniza com Prazos & Audiências
+                          </span>
+                        </div>
+
                         <div className="space-y-2">
+                          <select
+                            value={newDrawerDeadlinePresetId}
+                            onChange={(e) => {
+                              const pid = e.target.value;
+                              setNewDrawerDeadlinePresetId(pid);
+                              const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === pid);
+                              if (!preset) return;
+                              setNewDrawerDeadlineDesc(
+                                buildStandardDeadlineTitle({
+                                  autor:
+                                    selectedLawsuitForDetail.active_parties ||
+                                    selectedLawsuitForDetail.client_name,
+                                  reu: selectedLawsuitForDetail.passive_parties,
+                                  processo: selectedLawsuitForDetail.process_number,
+                                  tipoPrazo: preset.titlePrefix,
+                                  fallbackTipo: preset.tipo,
+                                })
+                              );
+                              if (preset.days && newDrawerDeadlineBaseDate) {
+                                const calc = calculateLegalDeadlineDate({
+                                  baseDateIso: newDrawerDeadlineBaseDate,
+                                  days: preset.days,
+                                  considerRecesso,
+                                });
+                                setNewDrawerDeadlineDate(calc.fatalDateKey);
+                              }
+                            }}
+                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
+                          >
+                            <option value="">Selecionar tipo de prazo padrão (cálculo automático em d.ú.)...</option>
+                            {LEGAL_DEADLINE_PRESETS.map((preset) => (
+                              <option key={preset.id} value={preset.id}>
+                                {preset.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          {newDrawerDeadlinePresetId && (
+                            <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                              <span className="shrink-0">Data da intimação:</span>
+                              <input
+                                type="date"
+                                value={newDrawerDeadlineBaseDate}
+                                onChange={(e) => {
+                                  const nextBase = e.target.value;
+                                  setNewDrawerDeadlineBaseDate(nextBase);
+                                  const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newDrawerDeadlinePresetId);
+                                  if (preset?.days && nextBase) {
+                                    const calc = calculateLegalDeadlineDate({
+                                      baseDateIso: nextBase,
+                                      days: preset.days,
+                                      considerRecesso,
+                                    });
+                                    setNewDrawerDeadlineDate(calc.fatalDateKey);
+                                  }
+                                }}
+                                className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                              />
+                            </div>
+                          )}
+
                           <input
                             type="text"
                             required
-                            placeholder="Descrição do prazo (ex: Manifestar sobre laudo)"
+                            placeholder="Descrição do prazo (ex: RECURSO INOMINADO)"
                             value={newDrawerDeadlineDesc}
                             onChange={e => setNewDrawerDeadlineDesc(e.target.value)}
                             className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                           />
-                          <div className="flex gap-2">
+
+                          <div className="grid grid-cols-3 gap-2">
                             <input
                               type="date"
                               required
                               value={newDrawerDeadlineDate}
                               onChange={e => setNewDrawerDeadlineDate(e.target.value)}
-                              className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                              className="col-span-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                             />
+                            <input
+                              type="time"
+                              value={newDrawerDeadlineTime}
+                              onChange={e => setNewDrawerDeadlineTime(e.target.value)}
+                              title="Horário (opcional)"
+                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
                             <select
                               value={newDrawerDeadlinePriority}
                               onChange={e => setNewDrawerDeadlinePriority(e.target.value as any)}
@@ -2928,43 +3758,106 @@ export default function LawyerDashboard() {
                               <option value="medium">Média Prioridade</option>
                               <option value="low">Baixa Prioridade</option>
                             </select>
+
+                            <select
+                              value={newDrawerDeadlineLawyer}
+                              onChange={e => setNewDrawerDeadlineLawyer(e.target.value)}
+                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
+                            >
+                              <option value="">Responsável (opcional)</option>
+                              {lawyers.map((l) => (
+                                <option key={l.id} value={l.id}>{l.full_name}</option>
+                              ))}
+                            </select>
                           </div>
+
                           <button
                             type="submit"
-                            className="w-full py-1.5 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-xs transition-all cursor-pointer"
+                            disabled={isSavingDrawerDeadline}
+                            className="w-full py-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-xs transition-all cursor-pointer disabled:opacity-50"
                           >
-                            Salvar Prazo
+                            {isSavingDrawerDeadline ? 'Salvando e sincronizando...' : 'Salvar Prazo na Agenda'}
                           </button>
                         </div>
                       </form>
 
-                      {/* Lista de prazos */}
+                      {/* Lista unificada de prazos do processo */}
                       <div className="space-y-2 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Prazos Agendados</h5>
-                        {drawerDeadlines.length === 0 ? (
+                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">
+                          Prazos Agendados ({syncedPrazos.length + unsyncedLegacy.length})
+                        </h5>
+
+                        {syncedPrazos.length === 0 && unsyncedLegacy.length === 0 ? (
                           <p className="text-xs text-slate-500 py-4 text-center">Nenhum prazo agendado para este processo.</p>
                         ) : (
-                          drawerDeadlines.map(dl => (
-                            <div key={dl.id} className="flex items-center justify-between p-3 rounded-lg border border-slate-100 dark:border-slate-850 bg-slate-50/50 dark:bg-slate-900/20 text-xs">
-                              <div>
-                                <p className="font-semibold text-slate-850 dark:text-slate-150">{dl.description}</p>
-                                <p className="text-[10px] text-slate-450 mt-0.5">Prazo Fatal: {new Date(dl.deadline_date).toLocaleDateString('pt-BR')}</p>
+                          <>
+                            {syncedPrazos.map((pf) => (
+                              <div
+                                key={pf.id}
+                                onClick={() => setSelectedDeadlineForDetail(pf)}
+                                className="flex items-center justify-between gap-2 p-3 rounded-lg border border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/15 hover:shadow-xs text-xs cursor-pointer transition-all"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <p className="font-semibold text-slate-850 dark:text-slate-150">{pf.titulo}</p>
+                                    {pf.status === 'CONCLUIDO' && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                                        Cumprido
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-slate-500 mt-0.5">
+                                    Prazo Fatal: <strong>{parseLocalDate(pf.data_fatal).toLocaleDateString('pt-BR')}</strong>
+                                    {pf.horario ? ` às ${pf.horario}` : ''} •{' '}
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">Na aba Prazos & Audiências</span>
+                                  </p>
+                                </div>
+                                <span className={`text-[9px] font-bold px-2 py-0.5 rounded border shrink-0 ${
+                                  pf.prioridade === 'ALTA'
+                                    ? 'bg-red-500/10 border-red-500/20 text-red-500'
+                                    : pf.prioridade === 'MEDIA'
+                                      ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
+                                      : 'bg-slate-500/10 border-slate-500/20 text-slate-400'
+                                }`}>
+                                  {pf.prioridade === 'ALTA' ? 'Alta' : pf.prioridade === 'MEDIA' ? 'Média' : 'Baixa'}
+                                </span>
                               </div>
-                              <span className={`text-[9px] font-bold px-2 py-0.5 rounded border ${
-                                dl.priority === 'high'
-                                  ? 'bg-red-500/10 border-red-500/20 text-red-500'
-                                  : dl.priority === 'medium'
-                                    ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
-                                    : 'bg-slate-500/10 border-slate-500/20 text-slate-400'
-                              }`}>
-                                {dl.priority === 'high' ? 'Alta' : dl.priority === 'medium' ? 'Média' : 'Baixa'}
-                              </span>
-                            </div>
-                          ))
+                            ))}
+
+                            {unsyncedLegacy.map((dl) => (
+                              <div key={dl.id} className="flex items-center justify-between gap-2 p-3 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/15 text-xs">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-850 dark:text-slate-150">{dl.description}</p>
+                                  <p className="text-[10px] text-slate-500 mt-0.5">
+                                    Prazo Fatal: <strong>{parseLocalDate(dl.deadline_date).toLocaleDateString('pt-BR')}</strong> • ainda não está na Agenda geral
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSyncLegacyDrawerDeadline(dl)}
+                                    className="px-2 py-1 rounded-md bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-[10px] cursor-pointer transition-colors"
+                                  >
+                                    Enviar p/ Agenda
+                                  </button>
+                                  <span className={`text-[9px] font-bold px-2 py-0.5 rounded border ${
+                                    dl.priority === 'high'
+                                      ? 'bg-red-500/10 border-red-500/20 text-red-500'
+                                      : dl.priority === 'medium'
+                                        ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
+                                        : 'bg-slate-500/10 border-slate-500/20 text-slate-400'
+                                  }`}>
+                                    {dl.priority === 'high' ? 'Alta' : dl.priority === 'medium' ? 'Média' : 'Baixa'}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </>
                         )}
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {/* TAB 3: TAREFAS & PENDÊNCIAS */}
                   {detailActiveTab === 'tarefas' && (
@@ -3241,6 +4134,37 @@ export default function LawyerDashboard() {
           </div>
         </div>
       )}
+
+      {/* Drawer Lateral: Dossiê Completo do Prazo / Audiência */}
+      {selectedDeadlineForDetail && (() => {
+        const cleanCnj = selectedDeadlineForDetail.processo_numero.replace(/\D/g, '');
+        const matchedLawsuit = lawsuitsList.find(
+          (l) => l.process_number.replace(/\D/g, '') === cleanCnj || l.process_number === selectedDeadlineForDetail.processo_numero
+        ) || null;
+        const matchedClient = matchedLawsuit
+          ? clientsList.find((c) => c.id === matchedLawsuit.client_id)
+          : clientsList.find(
+              (c) =>
+                selectedDeadlineForDetail.cliente_nome &&
+                c.client_name.toLowerCase() === selectedDeadlineForDetail.cliente_nome.toLowerCase()
+            );
+
+        return (
+          <PrazoDetailDrawer
+            deadline={selectedDeadlineForDetail}
+            lawsuit={matchedLawsuit}
+            lawyers={lawyers}
+            clientWhatsappHint={matchedClient?.client_phone || ''}
+            onClose={() => setSelectedDeadlineForDetail(null)}
+            onSave={handleUpdateDeadlineDossier}
+            onOpenCompleteModal={(dl) => {
+              setSelectedDeadlineForDetail(null);
+              setSelectedDeadline(dl);
+              setShowCompleteModal(true);
+            }}
+          />
+        );
+      })()}
 
     </div>
   );

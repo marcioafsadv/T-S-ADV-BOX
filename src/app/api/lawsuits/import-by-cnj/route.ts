@@ -1,128 +1,369 @@
 import { NextResponse } from 'next/server';
+import { aggregateDjenProcessItems, formatCnjMask, type DjenRawItem } from '@/lib/djenUtils';
+import { parseEsajHtml } from '@/lib/esajTextParser';
 
-// Função para mapear o tribunal correto com base nos dígitos do CNJ
-// Formato CNJ: NNNNNNN-DD.AAAA.J.TR.OOOO (Ex: 0012345-67.2024.8.26.0100)
-// J = segmento da justiça (8 = Estadual, 4 = Federal, 5 = Trabalho)
-// TR = código do tribunal (26 = SP, 19 = RJ, etc.)
+interface DatajudParte {
+  nome?: string;
+  polo?: string;
+  tipoParticipacao?: string;
+}
+
+interface DatajudMovimento {
+  nome?: string;
+  complemento?: string;
+  dataHora?: string;
+}
+
+interface DatajudSource {
+  orgaoJulgador?: { nome?: string };
+  tribunal?: string;
+  classe?: { nome?: string };
+  valorCausa?: number | string;
+  dataHoraDistribuicao?: string;
+  dataAjuizamento?: string;
+  partes?: DatajudParte[];
+  movimentos?: DatajudMovimento[];
+}
+
+interface MovementOut {
+  title: string;
+  description_leiga: string;
+  event_date: string;
+}
+
+interface NormalizedLawsuitLookup {
+  process_number: string;
+  court: string | null;
+  comarca: string | null;
+  lawsuit_class: string | null;
+  value_of_cause: string | null;
+  distribution_date: string | null;
+  active_parties: string | null;
+  passive_parties: string | null;
+  movements: MovementOut[];
+}
+
+// Mapeia o tribunal correto com base nos dígitos do CNJ
+// Formato CNJ: NNNNNNN-DD.AAAA.J.TR.OOOO (Ex: 4066564-76.2026.8.26.0002)
 function getTribunalFromCNJ(processNumber: string): string {
   const clean = processNumber.replace(/\D/g, '');
   if (clean.length !== 20) return 'tjsp';
-  
-  const j = clean.slice(13, 14); // Segmento da Justiça
-  const tr = clean.slice(14, 16); // Tribunal
+
+  const j = clean.slice(13, 14);
+  const tr = clean.slice(14, 16);
 
   if (j === '8') {
-    // Justiça Estadual
     const ufMap: Record<string, string> = {
       '01': 'tjac', '02': 'tjal', '03': 'tjap', '04': 'tjam', '05': 'tjba',
       '06': 'tjce', '07': 'tjdft', '08': 'tjes', '09': 'tjgo', '10': 'tjma',
       '11': 'tjmt', '12': 'tjms', '13': 'tjmg', '14': 'tjpa', '15': 'tjpb',
       '16': 'tjpr', '17': 'tjpe', '18': 'tjpi', '19': 'tjrj', '20': 'tjrn',
       '21': 'tjrs', '22': 'tjro', '23': 'tjrr', '24': 'tjsc', '25': 'tjse',
-      '26': 'tjsp', '27': 'tjto'
+      '26': 'tjsp', '27': 'tjto',
     };
     return ufMap[tr] || 'tjsp';
-  } else if (j === '5') {
-    // Justiça do Trabalho
-    return `trt${parseInt(tr, 10)}`;
-  } else if (j === '4') {
-    // Justiça Federal
-    return `trf${parseInt(tr, 10)}`;
-  } else if (j === '1') {
-    return 'stf';
-  } else if (j === '3') {
-    return 'stj';
   }
+  if (j === '5') return `trt${parseInt(tr, 10)}`;
+  if (j === '4') return `trf${parseInt(tr, 10)}`;
+  if (j === '1') return 'stf';
+  if (j === '3') return 'stj';
   return 'tjsp';
+}
+
+async function fetchFromDatajud(
+  cleanNumber: string,
+  formattedNumber: string,
+  tribunal: string
+): Promise<NormalizedLawsuitLookup | null> {
+  const apiKey =
+    process.env.DATAJUD_API_KEY ||
+    'ApiKey cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==';
+  const url = `https://api-publica.datajud.cnj.jus.br/api_publica_${tribunal}/_search`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: apiKey.startsWith('ApiKey ') ? apiKey : `ApiKey ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      query: { match: { numeroProcesso: cleanNumber } },
+      size: 1,
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!response.ok) return null;
+
+  const searchData = await response.json();
+  const hit = searchData.hits?.hits?.[0];
+  if (!hit) return null;
+
+  const source: DatajudSource = hit._source || {};
+
+  const activeParties =
+    source.partes
+      ?.filter((p) => {
+        const polo = String(p.polo || '').toUpperCase();
+        const tipo = String(p.tipoParticipacao || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase();
+        return (
+          polo === 'ATIVO' ||
+          polo === 'AT' ||
+          tipo.includes('AUTOR') ||
+          tipo.includes('RECLAMANTE') ||
+          tipo.includes('EXEQUENTE') ||
+          tipo.includes('REQUERENTE') ||
+          tipo.includes('ATIVO') ||
+          tipo.includes('IMPETRANTE') ||
+          tipo.includes('MINISTERIO') ||
+          tipo.includes('JUSTICA')
+        );
+      })
+      .map((p) => p.nome)
+      .filter(Boolean)
+      .join(', ') || null;
+
+  const passiveParties =
+    source.partes
+      ?.filter((p) => {
+        const polo = String(p.polo || '').toUpperCase();
+        const tipo = String(p.tipoParticipacao || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase();
+        return (
+          polo === 'PASSIVO' ||
+          polo === 'PA' ||
+          tipo.includes('REU') ||
+          tipo.includes('RECLAMADO') ||
+          tipo.includes('EXECUTADO') ||
+          tipo.includes('REQUERIDO') ||
+          tipo.includes('AVERIGUADO') ||
+          tipo.includes('INDICIADO') ||
+          tipo.includes('INVESTIGADO') ||
+          tipo.includes('ACUSADO') ||
+          tipo.includes('DENUNCIADO') ||
+          tipo.includes('PASSIVO') ||
+          tipo.includes('IMPETRADO')
+        );
+      })
+      .map((p) => p.nome)
+      .filter(Boolean)
+      .join(', ') || null;
+
+  const distributionDate = source.dataHoraDistribuicao
+    ? source.dataHoraDistribuicao.slice(0, 10)
+    : source.dataAjuizamento && source.dataAjuizamento.length >= 8
+      ? `${source.dataAjuizamento.slice(0, 4)}-${source.dataAjuizamento.slice(4, 6)}-${source.dataAjuizamento.slice(6, 8)}`
+      : null;
+
+  return {
+    process_number: formattedNumber,
+    court: source.orgaoJulgador?.nome || null,
+    comarca: source.tribunal || tribunal.toUpperCase(),
+    lawsuit_class: source.classe?.nome || null,
+    value_of_cause: source.valorCausa
+      ? `R$ ${Number(source.valorCausa).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+      : null,
+    distribution_date: distributionDate,
+    active_parties: activeParties,
+    passive_parties: passiveParties,
+    movements:
+      source.movimentos?.map((m) => ({
+        title: m.nome || 'Movimentação Processual',
+        description_leiga: m.complemento || 'Movimentação registrada no tribunal.',
+        event_date: m.dataHora
+          ? new Date(m.dataHora).toLocaleDateString('pt-BR', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            })
+          : new Date().toLocaleDateString('pt-BR'),
+      })) || [],
+  };
+}
+
+async function fetchFromDjen(
+  cleanNumber: string,
+  formattedNumber: string
+): Promise<NormalizedLawsuitLookup | null> {
+  const url = `https://comunicaapi.pje.jus.br/api/v1/comunicacao?numeroProcesso=${encodeURIComponent(cleanNumber)}&itensPorPagina=30`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'TorresSilvaAdvocacia/1.0',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!response.ok) return null;
+
+  const payload = await response.json();
+  const items: DjenRawItem[] = Array.isArray(payload?.items) ? payload.items : [];
+  if (items.length === 0) return null;
+
+  const aggregated = aggregateDjenProcessItems(items, formattedNumber);
+  if (!aggregated) return null;
+
+  return {
+    process_number: aggregated.process_number || formattedNumber,
+    court: aggregated.court,
+    comarca: aggregated.comarca,
+    lawsuit_class: aggregated.lawsuit_class,
+    value_of_cause: null,
+    distribution_date: aggregated.distribution_date,
+    active_parties: aggregated.active_parties,
+    passive_parties: aggregated.passive_parties,
+    movements: aggregated.movements,
+  };
+}
+
+/**
+ * Consulta pública do e-SAJ TJSP (1º Grau) para processos não sigilosos.
+ * Nunca tenta contornar login, segredo de justiça ou CAPTCHA.
+ */
+async function fetchFromEsajTjsp(
+  cleanNumber: string,
+  formattedNumber: string
+): Promise<{ restricted: boolean; data: NormalizedLawsuitLookup | null }> {
+  // NNNNNNN-DD.AAAA.8.26.OOOO
+  const numeroDigitoAno = `${cleanNumber.slice(0, 7)}-${cleanNumber.slice(7, 9)}.${cleanNumber.slice(9, 13)}`;
+  const foroNumero = cleanNumber.slice(16, 20);
+  const url =
+    `https://esaj.tjsp.jus.br/cpopg/search.do?conversationId=&cbPesquisa=NUMPROC` +
+    `&numeroDigitoAnoUnificado=${encodeURIComponent(numeroDigitoAno)}` +
+    `&foroNumeroUnificado=${encodeURIComponent(foroNumero)}` +
+    `&dadosConsulta.valorConsultaNuUnificado=${encodeURIComponent(formattedNumber)}` +
+    `&dadosConsulta.valorConsulta=&dadosConsulta.tipoNuProcesso=UNIFICADO`;
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'pt-BR,pt;q=0.9',
+      'User-Agent': 'TorresSilvaAdvocacia/1.0',
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!response.ok) {
+    return { restricted: false, data: null };
+  }
+
+  const html = await response.text();
+  const parsed = parseEsajHtml(html, formattedNumber);
+  if (parsed.restricted || !parsed.data) {
+    return { restricted: parsed.restricted, data: null };
+  }
+
+  return {
+    restricted: false,
+    data: {
+      process_number: parsed.data.process_number || formattedNumber,
+      court: parsed.data.court,
+      comarca: parsed.data.comarca,
+      lawsuit_class: parsed.data.lawsuit_class,
+      value_of_cause: parsed.data.value_of_cause,
+      distribution_date: parsed.data.distribution_date,
+      active_parties: parsed.data.active_parties,
+      passive_parties: parsed.data.passive_parties,
+      movements: parsed.data.movements,
+    },
+  };
+}
+
+function mergeMovements(primary: MovementOut[], secondary: MovementOut[]): MovementOut[] {
+  const seen = new Set<string>();
+  const result: MovementOut[] = [];
+  for (const mov of [...primary, ...secondary]) {
+    const key = `${mov.title.trim().toLowerCase()}|${mov.event_date.trim().toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(mov);
+  }
+  return result;
 }
 
 export async function POST(request: Request) {
   try {
     const { processNumber } = await request.json();
-    const cleanNumber = processNumber.replace(/\D/g, '');
+    const cleanNumber = String(processNumber || '').replace(/\D/g, '');
 
     if (cleanNumber.length !== 20) {
-      throw new Error('O número do processo deve possuir exatamente 20 dígitos (Padrão CNJ).');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'O número do processo deve possuir exatamente 20 dígitos (Padrão CNJ).',
+        },
+        { status: 400 }
+      );
     }
 
+    const formattedNumber = formatCnjMask(cleanNumber);
     const tribunal = getTribunalFromCNJ(cleanNumber);
-    // Usamos a chave pública validada da Wiki do CNJ que retorna 200 OK
-    const apiKey = process.env.DATAJUD_API_KEY || 'ApiKey cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==';
-    const url = `https://api-publica.datajud.cnj.jus.br/api_publica_${tribunal}/_search`;
 
-    const queryPayload = {
-      query: {
-        match: {
-          numeroProcesso: cleanNumber
-        }
-      },
-      size: 1
-    };
+    // Consulta DataJud, DJEN e e-SAJ TJSP (público) em paralelo para máxima cobertura
+    const [datajudRes, djenRes, esajRes] = await Promise.allSettled([
+      fetchFromDatajud(cleanNumber, formattedNumber, tribunal),
+      fetchFromDjen(cleanNumber, formattedNumber),
+      tribunal === 'tjsp'
+        ? fetchFromEsajTjsp(cleanNumber, formattedNumber)
+        : Promise.resolve({ restricted: false, data: null }),
+    ]);
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Authorization': apiKey.startsWith('ApiKey ') ? apiKey : `ApiKey ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(queryPayload),
-      signal: AbortSignal.timeout(25000) // Aumentado para 25 segundos para evitar timeouts em APIs do governo lentas
-    });
+    const datajudData = datajudRes.status === 'fulfilled' ? datajudRes.value : null;
+    const djenData = djenRes.status === 'fulfilled' ? djenRes.value : null;
+    const esajPayload = esajRes.status === 'fulfilled' ? esajRes.value : { restricted: false, data: null };
+    const esajData = esajPayload.data;
+    const esajRestricted = esajPayload.restricted;
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Erro na API do Datajud: ${response.status} - ${errorText}`);
-    }
-
-    const searchData = await response.json();
-    const hit = searchData.hits?.hits?.[0];
-
-    if (!hit) {
-      return NextResponse.json({ 
-        success: false, 
-        message: 'Nenhum processo encontrado com este número na base pública do Datajud.' 
+    if (!datajudData && !djenData && !esajData) {
+      return NextResponse.json({
+        success: false,
+        notFound: true,
+        esajRestricted,
+        message: esajRestricted
+          ? 'Este processo exige login ou está sob segredo/restrição no e-SAJ TJSP (ex.: Inquérito Policial, Criminal ou Família) e ainda não aparece no DataJud/DJEN. Use o botão "Colar tela do e-SAJ" abaixo (Ctrl+A → Ctrl+C na página do e-SAJ) para preencher tudo automaticamente!'
+          : 'Processo não localizado nas bases públicas (DataJud, DJEN e e-SAJ público). Se ele estiver aberto no seu e-SAJ logado (como Inquérito Policial ou segredo de justiça), use o botão "Colar tela do e-SAJ" logo abaixo para preencher todos os campos em 1 clique.',
       });
     }
 
-    const source = hit._source || {};
+    const sources: string[] = [];
+    if (esajData) sources.push('e-SAJ TJSP');
+    if (datajudData) sources.push('DataJud (CNJ)');
+    if (djenData) sources.push('DJEN / eproc');
+    const sourceLabel = sources.join(' + ');
+
+    const merged = {
+      process_number: formattedNumber,
+      court: esajData?.court || datajudData?.court || djenData?.court || 'Vara Judicial',
+      comarca: esajData?.comarca || datajudData?.comarca || djenData?.comarca || tribunal.toUpperCase(),
+      lawsuit_class:
+        esajData?.lawsuit_class || datajudData?.lawsuit_class || djenData?.lawsuit_class || 'Procedimento Comum Cível',
+      value_of_cause: esajData?.value_of_cause || datajudData?.value_of_cause || null,
+      distribution_date:
+        esajData?.distribution_date || datajudData?.distribution_date || djenData?.distribution_date || null,
+      active_parties:
+        esajData?.active_parties || datajudData?.active_parties || djenData?.active_parties || null,
+      passive_parties:
+        esajData?.passive_parties || datajudData?.passive_parties || djenData?.passive_parties || null,
+      movements: mergeMovements(
+        esajData?.movements || [],
+        mergeMovements(djenData?.movements || [], datajudData?.movements || [])
+      ),
+    };
+
     return NextResponse.json({
       success: true,
-      data: {
-        process_number: processNumber,
-        court: source.orgaoJulgador?.nome || 'Vara Cível',
-        comarca: source.tribunal || tribunal.toUpperCase(),
-        lawsuit_class: source.classe?.nome || 'Procedimento Comum Cível',
-        value_of_cause: source.valorCausa ? `R$ ${Number(source.valorCausa).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : null,
-        distribution_date: source.dataHoraDistribuicao 
-          ? source.dataHoraDistribuicao.slice(0, 10) 
-          : (source.dataAjuizamento && source.dataAjuizamento.length >= 8)
-            ? `${source.dataAjuizamento.slice(0, 4)}-${source.dataAjuizamento.slice(4, 6)}-${source.dataAjuizamento.slice(6, 8)}`
-            : null,
-        active_parties: source.partes
-          ?.filter((p: any) => {
-            const polo = String(p.polo || '').toUpperCase();
-            const tipo = String(p.tipoParticipacao || '').toUpperCase();
-            return polo === 'ATIVO' || polo === 'AT' || tipo.includes('AUTOR') || tipo.includes('RECLAMANTE') || tipo.includes('ATIVO') || tipo.includes('IMPETRANTE');
-          })
-          .map((p: any) => p.nome)
-          .join(', ') || null,
-        passive_parties: source.partes
-          ?.filter((p: any) => {
-            const polo = String(p.polo || '').toUpperCase();
-            const tipo = String(p.tipoParticipacao || '').toUpperCase();
-            return polo === 'PASSIVO' || polo === 'PA' || tipo.includes('REU') || tipo.includes('RECLAMADO') || tipo.includes('PASSIVO') || tipo.includes('IMPETRADO');
-          })
-          .map((p: any) => p.nome)
-          .join(', ') || null,
-        movements: source.movimentos?.map((m: any) => ({
-          title: m.nome || 'Movimentação Processual',
-          description_leiga: m.complemento || 'Movimentação registrada no tribunal.',
-          event_date: m.dataHora ? new Date(m.dataHora).toLocaleDateString('pt-BR', { day: 'numeric', month: 'short', year: 'numeric' }) : new Date().toLocaleDateString('pt-BR')
-        })) || []
-      }
+      source: sourceLabel,
+      data: merged,
     });
-
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Erro interno ao consultar CNJ.';
+    return NextResponse.json({ success: false, error: message }, { status: 400 });
   }
 }
