@@ -198,6 +198,7 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [lawyerName, setLawyerName] = useState('Dr. Advogado');
   const [lawyerEmail, setLawyerEmail] = useState('advogado@torressilvaadvocacia.com.br');
+  const [lawyerAvatarUrl, setLawyerAvatarUrl] = useState('');
   const [officeLogoUrl, setOfficeLogoUrl] = useState('/logo-torres-silva.jpg');
   const [officeName, setOfficeName] = useState('Torres & Silva');
   const [appearance, setAppearance] = useState<AppearanceSettings>(DEFAULT_APPEARANCE);
@@ -263,6 +264,9 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) return;
 
+        const metaAvatar = String(user.user_metadata?.avatar_url || '');
+        if (metaAvatar) setLawyerAvatarUrl(metaAvatar);
+
         const { data: dbUser } = await supabase
           .from('users')
           .select('full_name, email')
@@ -281,6 +285,20 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
       }
     };
     loadProfile();
+
+    const onUserProfileUpdated = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ fullName?: string; email?: string; avatarUrl?: string }>
+      ).detail;
+      if (!detail) return;
+      if (detail.fullName !== undefined) setLawyerName(detail.fullName || 'Dr. Advogado');
+      if (detail.email !== undefined) setLawyerEmail(detail.email || '');
+      if (detail.avatarUrl !== undefined) setLawyerAvatarUrl(detail.avatarUrl);
+    };
+    window.addEventListener('ts-user-profile-updated', onUserProfileUpdated);
+    return () => {
+      window.removeEventListener('ts-user-profile-updated', onUserProfileUpdated);
+    };
   }, []);
 
   const handleSignOut = async () => {
@@ -409,16 +427,26 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
       </nav>
 
       <div className={`${collapsed ? 'p-2.5' : 'p-4'} border-t ts-sidebar-divider`}>
-        <div className={`flex items-center ${collapsed ? 'justify-center mb-2' : 'gap-3 mb-3 px-2'}`}>
-          <div
-            title={lawyerName}
-            className="h-9 w-9 rounded-full bg-[#b8975a] text-[#111111] flex items-center justify-center font-bold uppercase shrink-0 text-xs"
-          >
-            {initials || 'TS'}
-          </div>
+        <Link
+          href="/dashboard/advogado/configuracoes"
+          onClick={() => closeOnClick && setMobileOpen(false)}
+          title={`${lawyerName} — Clique para editar foto, perfil e senha`}
+          className={`flex items-center ${collapsed ? 'justify-center mb-2' : 'gap-3 mb-3 px-2 py-1.5'} rounded-xl hover:bg-white/5 transition-colors group`}
+        >
+          {lawyerAvatarUrl ? (
+            <img
+              src={lawyerAvatarUrl}
+              alt={lawyerName}
+              className="h-9 w-9 rounded-full object-cover ring-2 ring-[#b8975a]/70 shrink-0 shadow-sm"
+            />
+          ) : (
+            <div className="h-9 w-9 rounded-full bg-[#b8975a] text-[#111111] flex items-center justify-center font-bold uppercase shrink-0 text-xs">
+              {initials || 'TS'}
+            </div>
+          )}
           {!collapsed && (
             <div className="min-w-0">
-              <span className="text-xs font-semibold block truncate" style={{ color: 'var(--ts-sb-text)' }}>
+              <span className="text-xs font-semibold block truncate group-hover:underline" style={{ color: 'var(--ts-sb-text)' }}>
                 {lawyerName}
               </span>
               <span className="text-[10px] block truncate" style={{ color: 'var(--ts-sb-muted)' }}>
@@ -426,7 +454,7 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
               </span>
             </div>
           )}
-        </div>
+        </Link>
         <button
           onClick={handleSignOut}
           title="Sair do Painel"

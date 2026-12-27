@@ -16,6 +16,14 @@ const VALID_OFFICE_ROLES: TeamOfficeRole[] = [
   'financeiro',
 ];
 
+function sanitizeAvatarUrl(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('data:image/') && s.length <= 180000) return s;
+  if (/^https?:\/\//i.test(s) && s.length <= 1024) return s;
+  return '';
+}
+
 function getSupabaseClients() {
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jeupiqasngjfdurrdbjs.supabase.co';
@@ -114,6 +122,7 @@ export async function GET(request: Request) {
           email: u.email || dbU?.email || '',
           phone: dbU?.phone || String(u.user_metadata?.phone || ''),
           oab: String(u.user_metadata?.oab || ''),
+          avatar_url: sanitizeAvatarUrl(u.user_metadata?.avatar_url),
           office_role: officeRole,
           active: !isBanned,
           is_current_user: u.id === caller.id,
@@ -158,6 +167,7 @@ export async function POST(request: Request) {
     const password = String(body.password || '');
     const phone = String(body.phone || '').trim();
     const oab = String(body.oab || '').trim();
+    const avatarUrl = sanitizeAvatarUrl(body.avatar_url);
     const rawRole = String(body.office_role || 'advogado');
     const officeRole: TeamOfficeRole = VALID_OFFICE_ROLES.includes(rawRole as TeamOfficeRole)
       ? (rawRole as TeamOfficeRole)
@@ -180,6 +190,7 @@ export async function POST(request: Request) {
         office_role: officeRole,
         oab,
         phone,
+        avatar_url: avatarUrl,
       },
     });
 
@@ -209,6 +220,7 @@ export async function POST(request: Request) {
         email,
         phone,
         oab,
+        avatar_url: avatarUrl,
         office_role: officeRole,
         active: true,
         is_current_user: false,
@@ -253,6 +265,10 @@ export async function PATCH(request: Request) {
       body.phone !== undefined ? String(body.phone).trim() : String(currentMeta.phone || '');
     const nextOab =
       body.oab !== undefined ? String(body.oab).trim() : String(currentMeta.oab || '');
+    const nextAvatarUrl =
+      body.avatar_url !== undefined
+        ? sanitizeAvatarUrl(body.avatar_url)
+        : sanitizeAvatarUrl(currentMeta.avatar_url);
     const nextOfficeRole =
       body.office_role !== undefined && VALID_OFFICE_ROLES.includes(body.office_role)
         ? body.office_role
@@ -272,6 +288,7 @@ export async function PATCH(request: Request) {
         office_role: nextOfficeRole,
         oab: nextOab,
         phone: nextPhone,
+        avatar_url: nextAvatarUrl,
       },
     };
 
