@@ -73,6 +73,7 @@ export default function AiDocumentExtractorCard<T extends CalculatorExtractedPay
   const [lastFileName, setLastFileName] = useState('');
   const [resultInfo, setResultInfo] = useState<{
     engine: 'gemini' | 'local';
+    model?: string;
     fieldsFilled: number;
     resumo?: string;
     warning?: string;
@@ -116,6 +117,7 @@ export default function AiDocumentExtractorCard<T extends CalculatorExtractedPay
       onExtracted(json.data as T);
       setResultInfo({
         engine: json.engine,
+        model: json.model,
         fieldsFilled: json.fieldsFilled || 0,
         resumo: (json.data as { resumoIA?: string }).resumoIA,
         warning: json.warning,
@@ -274,7 +276,10 @@ export default function AiDocumentExtractorCard<T extends CalculatorExtractedPay
               </span>
               <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-emerald-300/60 text-emerald-700 dark:text-emerald-300">
                 <FileText className="h-3 w-3" />
-                {lastFileName} • {resultInfo.engine === 'gemini' ? 'IA Gemini 2.5 Flash' : 'Leitor Rápido Local'}
+                {lastFileName} •{' '}
+                {resultInfo.engine === 'gemini'
+                  ? `IA ${resultInfo.model || 'Gemini'}`
+                  : 'Leitor Rápido Local'}
               </span>
             </div>
             <button

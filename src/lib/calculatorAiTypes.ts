@@ -94,6 +94,7 @@ export type CalculatorExtractedPayload =
 export interface CalculatorAiResponse {
   success: boolean;
   engine: 'gemini' | 'local';
+  model?: string;
   area: CalculatorAiArea;
   data?: CalculatorExtractedPayload;
   fieldsFilled?: number;
