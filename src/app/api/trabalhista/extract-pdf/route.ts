@@ -1,0 +1,561 @@
+import { NextResponse } from 'next/server';
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import zlib from 'zlib';
+import {
+  TRABALHISTA_PROMPT_VERSION,
+  TrabalhistaPdfAutofillPayloadSchema,
+  type ExtractionAuditLog,
+  type TrabalhistaPdfAutofillPayload,
+} from '@/lib/trabalhista/schema';
+
+export const runtime = 'nodejs';
+
+const AUDIT_LOG_FILE = path.join(os.tmpdir(), 'ts_advbox_clt_extraction_audit.jsonl');
+
+function appendAuditLog(entry: ExtractionAuditLog) {
+  try {
+    fs.appendFileSync(AUDIT_LOG_FILE, `${JSON.stringify(entry)}\n`, 'utf8');
+  } catch {
+    // ambiente serverless read-only ou disco temporário indisponível
+  }
+}
+
+function extractTextFromDocxBuffer(buf: Buffer): string {
+  try {
+    let eocdOffset = -1;
+    const minOffset = Math.max(0, buf.length - 65557);
+    for (let i = buf.length - 22; i >= minOffset; i--) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset < 0) return '';
+
+    const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+    let cursor = buf.readUInt32LE(eocdOffset + 16);
+
+    for (let i = 0; i < totalEntries; i++) {
+      if (buf.readUInt32LE(cursor) !== 0x02014b50) break;
+      const compressionMethod = buf.readUInt16LE(cursor + 10);
+      const compressedSize = buf.readUInt32LE(cursor + 20);
+      const nameLen = buf.readUInt16LE(cursor + 28);
+      const extraLen = buf.readUInt32LE(cursor + 30);
+      const commentLen = buf.readUInt16LE(cursor + 32);
+      const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+      const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+
+      if (name === 'word/document.xml') {
+        const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+        const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+        const comp = buf.subarray(dataStart, dataStart + compressedSize);
+        const xmlBuf =
+          compressionMethod === 0
+            ? comp
+            : compressionMethod === 8
+              ? zlib.inflateRawSync(comp)
+              : Buffer.alloc(0);
+        return xmlBuf
+          .toString('utf8')
+          .replace(/<\/w:p>/g, '\n')
+          .replace(/<w:br[^>]*\/>/g, '\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/[ \t]+/g, ' ')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
+      cursor += 46 + nameLen + extraLen + commentLen;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function buildStrictCltExtractionPrompt(): string {
+  return `Você é um perito contador trabalhista e advogado especialista em CLT e liquidação de sentenças no Brasil (Prompt ${TRABALHISTA_PROMPT_VERSION}).
+
+TAREFA:
+Extraia dados objetivos do documento trabalhista enviado (Sentença, Acórdão TRT/TST, TRCT, CTPS, Contracheque ou Petição Inicial) para preencher os 5 leques da Calculadora Trabalhista.
+
+REGRAS ABSOLUTAS (INVIOLÁVEIS):
+1. NUNCA INVENTE, PRESUMA OU ESTIME VALORES AUSENTES NO DOCUMENTO.
+   - Se um campo NÃO constar explicitamente no texto/PDF, retorne: { "value": null, "confidence": 0, "source_quote": null, "needs_review": true }.
+   - Para flags booleanas (ex.: multaArt477, multaArt467, seguroDesempregoIndenizado, acumuloDesvioAtivo): se o documento não mencionar deferimento/ocorrência, retorne { "value": false, "confidence": 0, "source_quote": null, "needs_review": false }.
+2. Para CADA campo encontrado, preencha obrigatoriamente:
+   - "value": valor tipado (datas em "YYYY-MM-DD", valores monetários como number puro sem R$, ex: 3250.50).
+   - "confidence": número de 0 a 1 refletindo sua certeza objetiva.
+   - "source_quote": trecho literal curto (máx. 140 caracteres) + página se visível (ex: "Pág. 3: 'salário base de R$ 3.500,00'").
+   - "needs_review": true se houver qualquer ambiguidade, confiança < 0.80, cálculo implícito ou divergência.
+   - "conflict": true SE o documento apresentar dois ou mais valores divergentes para o mesmo campo (ex: salário no TRCT vs. sentença).
+   - "conflict_note": breve explicação da divergência quando conflict = true (ou null).
+3. Responda EXCLUSIVAMENTE com um objeto JSON válido aderente ao schema abaixo (sem markdown):
+
+{
+  "contratoRescisao": {
+    "identificacao": { "value": "string|null (Reclamante x Reclamada - nº processo se constar)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "dataAdmissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "dataDemissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "motivoDesligamento": { "value": "sem_justa_causa|rescisao_indireta|acordo_484a|pedido_demissao|justa_causa|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "salarioBase": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true, "conflict": false, "conflict_note": null },
+    "avisoPrevioIndenizado": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "projetarAvisoPrevio": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "feriasVencidasPeriodos": { "value": "0|1|2|3|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "saldoFgtsInformado": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true }
+  },
+  "jornadaAdicionais": {
+    "mesesApuracao": { "value": "number(1..60)|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "divisorMensal": { "value": "220|200|180|150|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "horasExtras50Mensais": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "horasExtras100Mensais": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "adicionalNoturnoHorasMensais": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "adicionalNoturnoPercentual": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "aplicarHoraNoturnaReduzida": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "incluirReflexosDsr": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "adicionalRisco": { "value": "nenhum|insalubridade_10|insalubridade_20|insalubridade_40|periculosidade_30|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "acumuloDesvioAtivo": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+    "acumuloDesvioPercentual": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "acumuloDesvioMeses": { "value": "number(0..60)|null", "confidence": 0, "source_quote": null, "needs_review": true }
+  },
+  "diferencasAbatimentos": {
+    "itens": [
+      {
+        "competencia": "YYYY-MM",
+        "descricao": "string",
+        "valorDevido": 0,
+        "valorAbatido": 0,
+        "incideFgts": true,
+        "confidence": 0.85,
+        "source_quote": "trecho da tabela/holerite",
+        "needs_review": true
+      }
+    ]
+  },
+  "indenizacoesMultas": {
+    "seguroDesempregoIndenizado": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+    "seguroDesempregoParcelas": { "value": "number(0..5)|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "seguroDesempregoValorParcela": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "multaArt477": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+    "multaArt467": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+    "baseIncontroversaArt467": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "danosMorais": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "outrasIndenizacoes": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "outrasIndenizacoesDescricao": { "value": "string|null", "confidence": 0, "source_quote": null, "needs_review": true }
+  },
+  "liquidacaoHonorarios": {
+    "dataBaseLiquidacao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "indiceCorrecao": { "value": "IPCA-E|SELIC|INPC|TR|MANUAL|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "honorariosSucumbenciaPct": { "value": "number(5..15)|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "incluirHonorariosSucumbencia": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true }
+  },
+  "resumoDocumento": "Resumo técnico objetivo em 2-3 frases do que foi deferido ou encontrado no documento",
+  "conflitosDetectados": ["Lista de eventuais divergências encontradas no documento (vazia se não houver)"]
+}`;
+}
+
+/** Normaliza pequenos deslizes comuns de LLMs (ex: string numérica ou divisor fora do literal) antes do Zod */
+function sanitizeRawGeminiJson(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+
+  const validDivisors = new Set([220, 200, 180, 150]);
+  const j = obj.jornadaAdicionais as Record<string, Record<string, unknown>> | undefined;
+  if (j?.divisorMensal && j.divisorMensal.value !== null && j.divisorMensal.value !== undefined) {
+    const num = Number(j.divisorMensal.value);
+    j.divisorMensal.value = validDivisors.has(num) ? num : null;
+  }
+
+  const l = obj.liquidacaoHonorarios as Record<string, Record<string, unknown>> | undefined;
+  if (
+    l?.honorariosSucumbenciaPct &&
+    l.honorariosSucumbenciaPct.value !== null &&
+    l.honorariosSucumbenciaPct.value !== undefined
+  ) {
+    const pct = Number(l.honorariosSucumbenciaPct.value);
+    if (!Number.isFinite(pct) || pct < 5 || pct > 15) {
+      l.honorariosSucumbenciaPct.value = null;
+      l.honorariosSucumbenciaPct.needs_review = true;
+    }
+  }
+
+  // Filtra competências inválidas no Leque C
+  const d = obj.diferencasAbatimentos as { itens?: unknown[] } | undefined;
+  if (d && Array.isArray(d.itens)) {
+    d.itens = d.itens.filter((it) => {
+      if (!it || typeof it !== 'object') return false;
+      const rec = it as Record<string, unknown>;
+      return typeof rec.competencia === 'string' && /^\d{4}-\d{2}$/.test(rec.competencia);
+    });
+  }
+
+  return obj;
+}
+
+function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload {
+  const parsePt = (raw: string) => {
+    const n = Number(raw.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const cnj = text.match(/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/)?.[0] || null;
+  const admMatch = text.match(/admiss[ãa]o[^0-9]{0,25}(\d{2}\/\d{2}\/\d{4})/i);
+  const demMatch = text.match(/(?:demiss[ãa]o|dispensa|sa[íi]da)[^0-9]{0,25}(\d{2}\/\d{2}\/\d{4})/i);
+  const salMatches = Array.from(
+    text.matchAll(/(?:sal[áa]rio|remunera[çc][ãa]o)[^R$]{0,30}R\$\s*([\d.]+,\d{2})/gi)
+  );
+  const moralMatch = text.match(/danos?\s*morais?[^R$]{0,40}R\$\s*([\d.]+,\d{2})/i);
+
+  const brToIso = (m: RegExpMatchArray | null) => {
+    if (!m?.[1]) return null;
+    const [dd, mm, yyyy] = m[1].split('/');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const uniqueSalaries = Array.from(
+    new Set(salMatches.map((m) => parsePt(m[1])).filter((v): v is number => v !== null && v > 0))
+  );
+  const hasSalaryConflict = uniqueSalaries.length > 1;
+
+  return {
+    contratoRescisao: {
+      identificacao: {
+        value: cnj ? `Processo ${cnj}` : null,
+        confidence: cnj ? 0.9 : 0,
+        source_quote: cnj,
+        needs_review: !cnj,
+        conflict: false,
+        conflict_note: null,
+      },
+      dataAdmissao: {
+        value: brToIso(admMatch),
+        confidence: admMatch ? 0.8 : 0,
+        source_quote: admMatch ? admMatch[0].slice(0, 120) : null,
+        needs_review: true,
+        conflict: false,
+        conflict_note: null,
+      },
+      dataDemissao: {
+        value: brToIso(demMatch),
+        confidence: demMatch ? 0.8 : 0,
+        source_quote: demMatch ? demMatch[0].slice(0, 120) : null,
+        needs_review: true,
+        conflict: false,
+        conflict_note: null,
+      },
+      salarioBase: {
+        value: uniqueSalaries[0] ?? null,
+        confidence: uniqueSalaries[0] ? (hasSalaryConflict ? 0.45 : 0.78) : 0,
+        source_quote: salMatches[0] ? salMatches[0][0].slice(0, 120) : null,
+        needs_review: true,
+        conflict: hasSalaryConflict,
+        conflict_note: hasSalaryConflict
+          ? `Múltiplos valores de salário detectados no texto: ${uniqueSalaries.map((s) => `R$ ${s.toFixed(2)}`).join(' vs. ')}`
+          : null,
+      },
+      motivoDesligamento: {
+        value: /rescis[ãa]o indireta/i.test(text)
+          ? 'rescisao_indireta'
+          : /justa causa/i.test(text) && !/sem justa causa/i.test(text)
+            ? 'justa_causa'
+            : /pedido de demiss[ãa]o/i.test(text)
+              ? 'pedido_demissao'
+              : /sem justa causa/i.test(text)
+                ? 'sem_justa_causa'
+                : null,
+        confidence: /justa causa|rescis[ãa]o indireta|pedido de demiss/i.test(text) ? 0.75 : 0,
+        source_quote: null,
+        needs_review: true,
+        conflict: false,
+        conflict_note: null,
+      },
+    },
+    indenizacoesMultas: {
+      multaArt477: {
+        value: /477/i.test(text),
+        confidence: /477/i.test(text) ? 0.75 : 0,
+        source_quote: /477/i.test(text) ? 'Menção ao art. 477 da CLT no texto' : null,
+        needs_review: /477/i.test(text),
+        conflict: false,
+        conflict_note: null,
+      },
+      multaArt467: {
+        value: /467/i.test(text),
+        confidence: /467/i.test(text) ? 0.75 : 0,
+        source_quote: /467/i.test(text) ? 'Menção ao art. 467 da CLT no texto' : null,
+        needs_review: /467/i.test(text),
+        conflict: false,
+        conflict_note: null,
+      },
+      danosMorais: {
+        value: moralMatch ? parsePt(moralMatch[1]) : null,
+        confidence: moralMatch ? 0.75 : 0,
+        source_quote: moralMatch ? moralMatch[0].slice(0, 120) : null,
+        needs_review: true,
+        conflict: false,
+        conflict_note: null,
+      },
+    },
+    resumoDocumento:
+      'Extração heurística local realizada sobre o texto (sem GEMINI_API_KEY). Campos ausentes foram mantidos nulos para revisão manual.',
+    conflitosDetectados: hasSalaryConflict
+      ? [`Salários divergentes no texto: ${uniqueSalaries.join(' vs ')}`]
+      : [],
+  };
+}
+
+function summarizePayloadCounts(payload: TrabalhistaPdfAutofillPayload) {
+  let extracted = 0;
+  let needsReview = 0;
+  let conflicts = payload.conflitosDetectados?.length || 0;
+
+  const walk = (sec?: Record<string, unknown>) => {
+    if (!sec) return;
+    for (const val of Object.values(sec)) {
+      if (val && typeof val === 'object' && 'value' in val) {
+        const f = val as { value: unknown; needs_review?: boolean; conflict?: boolean };
+        if (f.value !== null && f.value !== undefined) extracted += 1;
+        if (f.needs_review) needsReview += 1;
+        if (f.conflict) conflicts += 1;
+      }
+    }
+  };
+
+  walk(payload.contratoRescisao as Record<string, unknown> | undefined);
+  walk(payload.jornadaAdicionais as Record<string, unknown> | undefined);
+  walk(payload.indenizacoesMultas as Record<string, unknown> | undefined);
+  walk(payload.liquidacaoHonorarios as Record<string, unknown> | undefined);
+  if (payload.diferencasAbatimentos?.itens?.length) {
+    extracted += payload.diferencasAbatimentos.itens.length;
+  }
+
+  return { extracted, needsReview, conflicts };
+}
+
+export async function POST(request: Request) {
+  try {
+    const formData = await request.formData();
+    const file = formData.get('file') as File | null;
+    const rawTextInput = String(formData.get('rawText') || '').trim();
+
+    if (!file && !rawTextInput) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Envie um arquivo PDF/DOCX/imagem ou cole o texto da sentença/acórdão/TRCT.',
+        },
+        { status: 400 }
+      );
+    }
+
+    let extractedText = rawTextInput;
+    let inlineBinaryPart: { mimeType: string; data: string } | null = null;
+    let fileName = 'texto-colado.txt';
+    let fileSizeBytes = Buffer.byteLength(rawTextInput, 'utf8');
+    let fileHashSha256 = crypto.createHash('sha256').update(rawTextInput, 'utf8').digest('hex');
+
+    if (file) {
+      fileName = file.name;
+      const lower = file.name.toLowerCase();
+      const mime = (file.type || '').toLowerCase();
+      const arrBuf = await file.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      fileSizeBytes = buf.length;
+      fileHashSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+
+      if (buf.length > 4_300_000) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              'Arquivo acima de 4 MB. Envie apenas as páginas relevantes (dispositivo/TRCT/planilha) ou cole o texto.',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (lower.endsWith('.docx') || mime.includes('wordprocessingml')) {
+        extractedText = [extractedText, extractTextFromDocxBuffer(buf)].filter(Boolean).join('\n\n');
+      } else if (lower.endsWith('.txt') || mime.startsWith('text/')) {
+        extractedText = [extractedText, buf.toString('utf8')].filter(Boolean).join('\n\n');
+      } else if (lower.endsWith('.pdf') || mime === 'application/pdf' || mime.startsWith('image/')) {
+        inlineBinaryPart = {
+          mimeType: mime || (lower.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+          data: buf.toString('base64'),
+        };
+      } else {
+        return NextResponse.json(
+          { success: false, error: 'Formato não suportado. Use PDF, DOCX, PNG, JPG, WEBP ou TXT.' },
+          { status: 400 }
+        );
+      }
+    }
+
+    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    let validatedPayload: TrabalhistaPdfAutofillPayload;
+    let engine: 'gemini' | 'local' = 'local';
+    let modelUsed = 'local-heuristic-v1';
+
+    if (geminiKey) {
+      const prompt = buildStrictCltExtractionPrompt();
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+        { text: prompt },
+      ];
+      if (inlineBinaryPart) parts.push({ inlineData: inlineBinaryPart });
+      if (extractedText) {
+        parts.push({ text: `TEXTO DO DOCUMENTO:\n${extractedText.slice(0, 70000)}` });
+      }
+
+      const preferredModels = [
+        process.env.GEMINI_MODEL?.trim(),
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-3.0-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.5-flash',
+      ].filter((m): m is string => Boolean(m));
+
+      const callModel = (modelId: string) =>
+        fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId.replace(/^models\//, ''))}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts }],
+              generationConfig: {
+                temperature: 0.0,
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: AbortSignal.timeout(45000),
+          }
+        );
+
+      let geminiRes: Response | null = null;
+      let lastErr = '';
+      for (const candidate of preferredModels) {
+        modelUsed = candidate;
+        const attempt = await callModel(candidate);
+        if (attempt.ok) {
+          geminiRes = attempt;
+          break;
+        }
+        lastErr = await attempt.text().catch(() => '');
+        if (attempt.status !== 404) {
+          return NextResponse.json(
+            { success: false, error: `Erro Gemini (${attempt.status}): ${lastErr.slice(0, 220)}` },
+            { status: 502 }
+          );
+        }
+      }
+
+      if (!geminiRes) {
+        const listRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+          headers: { 'x-goog-api-key': geminiKey },
+          signal: AbortSignal.timeout(10000),
+        }).catch(() => null);
+        if (listRes?.ok) {
+          const listJson = (await listRes.json()) as {
+            models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+          };
+          const picked = (listJson.models || []).find(
+            (m) =>
+              m.name &&
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent') &&
+              /gemini.*flash/i.test(m.name)
+          );
+          if (picked?.name) {
+            modelUsed = picked.name.replace(/^models\//, '');
+            const retry = await callModel(modelUsed);
+            if (retry.ok) geminiRes = retry;
+          }
+        }
+      }
+
+      if (!geminiRes) {
+        return NextResponse.json(
+          { success: false, error: `Nenhum modelo Gemini disponível na conta. ${lastErr.slice(0, 220)}` },
+          { status: 502 }
+        );
+      }
+
+      const geminiJson = await geminiRes.json();
+      const rawTextOut = String(geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '')
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+
+      const rawParsed = sanitizeRawGeminiJson(JSON.parse(rawTextOut));
+      const zodRes = TrabalhistaPdfAutofillPayloadSchema.safeParse(rawParsed);
+      if (!zodRes.success) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Resposta da IA fora do contrato Zod: ${zodRes.error.issues
+              .slice(0, 3)
+              .map((i) => `${i.path.join('.')}: ${i.message}`)
+              .join('; ')}`,
+          },
+          { status: 422 }
+        );
+      }
+
+      validatedPayload = zodRes.data;
+      engine = 'gemini';
+    } else {
+      if (inlineBinaryPart && !extractedText) {
+        return NextResponse.json({
+          success: false,
+          needsApiKey: true,
+          error:
+            'GEMINI_API_KEY não configurada no servidor para leitura de PDF/imagem. Adicione a chave na Vercel/.env.local ou cole o texto do documento.',
+        });
+      }
+      validatedPayload = TrabalhistaPdfAutofillPayloadSchema.parse(
+        buildLocalFallbackPayload(extractedText)
+      );
+      engine = 'local';
+    }
+
+    const counts = summarizePayloadCounts(validatedPayload);
+    const auditLog: ExtractionAuditLog = {
+      id: `audit-${Date.now()}-${fileHashSha256.slice(0, 8)}`,
+      fileHashSha256,
+      fileName,
+      fileSizeBytes,
+      promptVersion: TRABALHISTA_PROMPT_VERSION,
+      engine,
+      modelUsed,
+      extractedAt: new Date().toISOString(),
+      fieldsExtractedCount: counts.extracted,
+      fieldsNeedsReviewCount: counts.needsReview,
+      conflictsCount: counts.conflicts,
+      manualOverrides: [],
+    };
+
+    appendAuditLog(auditLog);
+
+    return NextResponse.json({
+      success: true,
+      payload: validatedPayload,
+      auditLog,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Erro interno ao processar documento trabalhista.';
+    return NextResponse.json({ success: false, error: msg }, { status: 400 });
+  }
+}

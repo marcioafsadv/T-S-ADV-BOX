@@ -1,532 +1,541 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import {
   Briefcase,
-  Copy,
+  Clock,
+  Table2,
+  ShieldAlert,
+  Sliders,
+  Sparkles,
+  Upload,
+  ClipboardPaste,
   Check,
+  CheckCheck,
+  RotateCcw,
+  Copy,
   Printer,
-  Scale,
+  FileSearch,
   AlertTriangle,
-  PlusCircle,
+  Plus,
+  Trash2,
+  Loader2,
+  X,
+  Scale,
 } from 'lucide-react';
+import {
+  MOTIVO_DESLIGAMENTO_LABELS,
+  buildDefaultTrabalhistaForm,
+  type AdicionalRisco,
+  type CompetenciaDiferenca,
+  type DivisorMensal,
+  type ExtractionAuditLog,
+  type IndiceCorrecaoClt,
+  type MotivoDesligamento,
+  type TrabalhistaFormValues,
+} from '@/lib/trabalhista/schema';
+import {
+  acceptAllAiFields,
+  acceptSingleAiField,
+  applyPdfAutofillToSections,
+  clearAiAutofill,
+  getPendingCriticalReviewFields,
+  recordManualFieldOverride,
+  type AiAppliedFieldState,
+} from '@/lib/trabalhista/autofillAdapter';
+import {
+  LIQUIDATION_GROUP_LABELS,
+  calculateTrabalhistaLiquidation,
+  formatCentsBRL,
+  formatIsoBr,
+  formatLiquidationForPetition,
+  type LiquidationGroup,
+} from '@/lib/trabalhista/calculatorEngine';
 import { parseMoneyInput } from '@/lib/retainerPlans';
-import { parseLocalDate, toDateKey } from '@/lib/businessDays';
-import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
-import type { TrabalhistaExtractedData } from '@/lib/calculatorAiTypes';
 
-type TerminationType =
-  | 'sem_justa_causa'
-  | 'rescisao_indireta'
-  | 'acordo_484a'
-  | 'pedido_demissao'
-  | 'justa_causa';
+type LequeId = 'A' | 'B' | 'C' | 'D' | 'E';
 
-const TERMINATION_LABELS: Record<TerminationType, string> = {
-  sem_justa_causa: 'Dispensa sem Justa Causa',
-  rescisao_indireta: 'Rescisão Indireta (Art. 483 CLT)',
-  acordo_484a: 'Acordo Mútuo (Art. 484-A CLT)',
-  pedido_demissao: 'Pedido de Demissão',
-  justa_causa: 'Dispensa por Justa Causa (Art. 482 CLT)',
+const LEQUES: Array<{
+  id: LequeId;
+  sectionKey: keyof TrabalhistaFormValues;
+  short: string;
+  title: string;
+  icon: typeof Briefcase;
+}> = [
+  { id: 'A', sectionKey: 'contratoRescisao', short: 'A. Contrato', title: 'Contrato e Rescisão', icon: Briefcase },
+  { id: 'B', sectionKey: 'jornadaAdicionais', short: 'B. Jornada', title: 'Jornada e Adicionais', icon: Clock },
+  { id: 'C', sectionKey: 'diferencasAbatimentos', short: 'C. Diferenças', title: 'Diferenças e Abatimentos', icon: Table2 },
+  { id: 'D', sectionKey: 'indenizacoesMultas', short: 'D. Multas', title: 'Indenizações e Multas', icon: ShieldAlert },
+  { id: 'E', sectionKey: 'liquidacaoHonorarios', short: 'E. Liquidação', title: 'Liquidação e Honorários', icon: Sliders },
+];
+
+const GROUP_BADGE_STYLES: Record<LiquidationGroup, string> = {
+  rescisoria: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  fgts_multas: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  merito: 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]',
+  encargos: 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300',
+  honorarios: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
 };
 
-function formatCurrency(val: number): string {
-  return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-}
+function AiFieldMetaBadge({
+  state,
+  onAccept,
+}: {
+  state?: AiAppliedFieldState;
+  onAccept: (path: string) => void;
+}) {
+  if (!state) return null;
 
-function addDaysToIso(iso: string, days: number): string {
-  const d = parseLocalDate(iso);
-  d.setDate(d.getDate() + days);
-  return toDateKey(d);
-}
+  const pct = Math.round((state.confidence || 0) * 100);
+  const tone =
+    state.status === 'needs_review'
+      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+      : state.status === 'manual_override'
+        ? 'bg-sky-50 dark:bg-sky-950/30 border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-200'
+        : 'bg-emerald-50 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200';
 
-/** Estimativa de INSS progressivo sobre base salarial */
-function estimateProgressiveInss(base: number): number {
-  const val = Math.max(0, base);
-  if (val === 0) return 0;
-  const brackets = [
-    { limit: 1518.0, rate: 0.075 },
-    { limit: 2793.88, rate: 0.09 },
-    { limit: 4190.83, rate: 0.12 },
-    { limit: 8157.41, rate: 0.14 },
-  ];
-  let prev = 0;
-  let total = 0;
-  for (const b of brackets) {
-    if (val <= prev) break;
-    const slice = Math.min(val, b.limit) - prev;
-    if (slice > 0) total += slice * b.rate;
-    prev = b.limit;
-  }
-  return total;
-}
-
-/** Conta avos de 13º no ano da saída (fração >= 15 dias = +1/12) */
-function count13thAvos(admissionIso: string, effectiveEndIso: string): number {
-  const adm = parseLocalDate(admissionIso);
-  const end = parseLocalDate(effectiveEndIso);
-  if (end < adm) return 0;
-
-  const yearStart = new Date(end.getFullYear(), 0, 1);
-  const start = adm > yearStart ? adm : yearStart;
-
-  let avos = 0;
-  for (let m = start.getMonth(); m <= end.getMonth(); m++) {
-    const firstDay = m === start.getMonth() ? start.getDate() : 1;
-    const lastDayOfMonth = new Date(end.getFullYear(), m + 1, 0).getDate();
-    const lastDay = m === end.getMonth() ? end.getDate() : lastDayOfMonth;
-    const daysWorkedInMonth = lastDay - firstDay + 1;
-    if (daysWorkedInMonth >= 15) avos += 1;
-  }
-  return Math.min(12, avos);
-}
-
-/** Conta avos de férias proporcionais do período aquisitivo atual (fração >= 15 dias = +1/12) */
-function countProportionalVacationAvos(admissionIso: string, effectiveEndIso: string): number {
-  const adm = parseLocalDate(admissionIso);
-  const end = parseLocalDate(effectiveEndIso);
-  if (end < adm) return 0;
-
-  // Encontra o início do último período aquisitivo
-  let periodStart = new Date(adm.getFullYear(), adm.getMonth(), adm.getDate());
-  while (true) {
-    const nextYear = new Date(
-      periodStart.getFullYear() + 1,
-      periodStart.getMonth(),
-      periodStart.getDate()
-    );
-    if (nextYear <= end) {
-      periodStart = nextYear;
-    } else {
-      break;
-    }
-  }
-
-  let months =
-    (end.getFullYear() - periodStart.getFullYear()) * 12 +
-    (end.getMonth() - periodStart.getMonth());
-  let dayDiff = end.getDate() - periodStart.getDate() + 1;
-  if (dayDiff < 0) {
-    months -= 1;
-    dayDiff += 30;
-  }
-  if (dayDiff >= 15) months += 1;
-  return Math.max(0, Math.min(12, months));
-}
-
-function countFullYears(admissionIso: string, dismissalIso: string): number {
-  const adm = parseLocalDate(admissionIso);
-  const dis = parseLocalDate(dismissalIso);
-  if (dis <= adm) return 0;
-  let years = dis.getFullYear() - adm.getFullYear();
-  const anniversaryThisYear = new Date(dis.getFullYear(), adm.getMonth(), adm.getDate());
-  if (dis < anniversaryThisYear) years -= 1;
-  return Math.max(0, years);
-}
-
-function countTotalMonths(admissionIso: string, dismissalIso: string): number {
-  const adm = parseLocalDate(admissionIso);
-  const dis = parseLocalDate(dismissalIso);
-  if (dis <= adm) return 0;
-  const diffDays = Math.round((dis.getTime() - adm.getTime()) / (1000 * 60 * 60 * 24));
-  return Math.max(1, Math.round(diffDays / 30));
-}
-
-interface ClaimLineItem {
-  category: 'rescisoria' | 'reclamacao';
-  label: string;
-  detail: string;
-  amount: number;
+  return (
+    <div className={`mt-1 px-2 py-1 rounded-lg border text-[10px] space-y-0.5 ${tone}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-bold">
+          {state.conflict
+            ? `Conflito IA (${pct}%)`
+            : state.status === 'needs_review'
+              ? `Revisar IA (${pct}%)`
+              : state.status === 'manual_override'
+                ? 'Ajustado manualmente'
+                : state.status === 'accepted'
+                  ? `Confirmado IA (${pct}%)`
+                  : `Preenchido IA (${pct}%)`}
+        </span>
+        {(state.status === 'needs_review' || state.status === 'ai_applied') && (
+          <button
+            type="button"
+            onClick={() => onAccept(state.fieldPath)}
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white cursor-pointer"
+          >
+            <Check className="h-2.5 w-2.5" />
+            <span>Aceitar</span>
+          </button>
+        )}
+      </div>
+      {state.conflict_note && (
+        <p className="font-semibold text-red-700 dark:text-red-300">{state.conflict_note}</p>
+      )}
+      {state.source_quote && (
+        <p className="italic opacity-85 truncate" title={state.source_quote}>
+          &ldquo;{state.source_quote}&rdquo;
+        </p>
+      )}
+    </div>
+  );
 }
 
 export default function CalculadoraTrabalhista() {
-  const [caseLabel, setCaseLabel] = useState('');
+  const [form, setForm] = useState<TrabalhistaFormValues>(() => buildDefaultTrabalhistaForm());
+  const [baselineBeforeAi, setBaselineBeforeAi] = useState<TrabalhistaFormValues | null>(null);
+  const [activeLeque, setActiveLeque] = useState<LequeId>('A');
+  const [groupFilter, setGroupFilter] = useState<'todos' | LiquidationGroup>('todos');
+
+  // Estado da pipeline PDF -> Autofill + Auditoria
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [extracting, setExtracting] = useState(false);
+  const [extractError, setExtractError] = useState('');
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pastedText, setPastedText] = useState('');
+  const [aiFieldStates, setAiFieldStates] = useState<Record<string, AiAppliedFieldState>>({});
+  const [aiResumo, setAiResumo] = useState<string | null>(null);
+  const [aiConflicts, setAiConflicts] = useState<string[]>([]);
+  const [auditLog, setAuditLog] = useState<ExtractionAuditLog | null>(null);
+  const [showAuditModal, setShowAuditModal] = useState(false);
+
+  // Bloqueio / aviso de exportação quando houver campos críticos pendentes
+  const [pendingExportAction, setPendingExportAction] = useState<'copy' | 'print' | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Dados contratuais básicos
-  const [salaryInput, setSalaryInput] = useState('3200');
-  const [admissionDate, setAdmissionDate] = useState(() => {
-    const d = new Date();
-    d.setFullYear(d.getFullYear() - 2);
-    d.setMonth(d.getMonth() - 3);
-    return toDateKey(d);
-  });
-  const [dismissalDate, setDismissalDate] = useState(() => toDateKey(new Date()));
-  const [terminationType, setTerminationType] = useState<TerminationType>('sem_justa_causa');
-  const [noticeIndemnified, setNoticeIndemnified] = useState(true);
-  const [expiredVacations, setExpiredVacations] = useState('0'); // 0, 1 ou 2 períodos vencidos
-  const [fgtsBalanceOverride, setFgtsBalanceOverride] = useState(''); // opcional se tiver extrato analítico
+  // Motor determinístico puro (centavos inteiros)
+  const result = useMemo(() => calculateTrabalhistaLiquidation(form), [form]);
 
-  // Pedidos adicionais de Reclamação Trabalhista (Art. 840 §1º CLT)
-  const [includeClaimExtras, setIncludeClaimExtras] = useState(true);
-  const [claimMonthsInput, setClaimMonthsInput] = useState('24');
-  const [divisorInput, setDivisorInput] = useState('220');
-  const [he50MonthlyInput, setHe50MonthlyInput] = useState('20');
-  const [he100MonthlyInput, setHe100MonthlyInput] = useState('4');
-  const [nightHoursMonthlyInput, setNightHoursMonthlyInput] = useState('0');
-  const [hazardMode, setHazardMode] = useState<'none' | 'insal_10' | 'insal_20' | 'insal_40' | 'peric_30'>('none');
-  const [minWageInput, setMinWageInput] = useState('1621');
-  const [applyArt477, setApplyArt477] = useState(true);
-  const [applyArt467, setApplyArt467] = useState(false);
-  const [moralDamagesInput, setMoralDamagesInput] = useState('10000');
-  const [sucumbenciaPctInput, setSucumbenciaPctInput] = useState('15');
+  const pendingCriticalFields = useMemo(
+    () => getPendingCriticalReviewFields(aiFieldStates),
+    [aiFieldStates]
+  );
 
-  const calc = useMemo(() => {
-    const salary = Math.max(0, parseMoneyInput(salaryInput));
-    const minWage = Math.max(0, parseMoneyInput(minWageInput));
-    const fullYears = countFullYears(admissionDate, dismissalDate);
-    const totalContractMonths = countTotalMonths(admissionDate, dismissalDate);
-    const dismissalDay = parseLocalDate(dismissalDate).getDate();
-
-    const isJustaCausa = terminationType === 'justa_causa';
-    const isPedidoDemissao = terminationType === 'pedido_demissao';
-    const isAcordo = terminationType === 'acordo_484a';
-    const isSemJustaOuIndireta =
-      terminationType === 'sem_justa_causa' || terminationType === 'rescisao_indireta';
-
-    // 1. Saldo de salário
-    const salaryBalance = (salary / 30) * Math.min(30, dismissalDay);
-
-    // 2. Aviso Prévio Proporcional (Lei 12.506/2011: 30d + 3d por ano completo, máx. 90d)
-    const noticeDaysTotal = Math.min(90, 30 + fullYears * 3);
-    let noticeAmount = 0;
-    let projectedEndIso = dismissalDate;
-
-    if (noticeIndemnified && (isSemJustaOuIndireta || isAcordo)) {
-      const fullNoticeVal = (salary / 30) * noticeDaysTotal;
-      noticeAmount = isAcordo ? fullNoticeVal * 0.5 : fullNoticeVal;
-      projectedEndIso = addDaysToIso(dismissalDate, noticeDaysTotal);
-    }
-
-    // 3. 13º Salário Proporcional (não devido na justa causa)
-    const avos13 = isJustaCausa ? 0 : count13thAvos(admissionDate, projectedEndIso);
-    const thirteenthAmount = (salary / 12) * avos13;
-
-    // 4. Férias Vencidas + 1/3
-    const expCount = Math.max(0, Math.min(3, parseInt(expiredVacations, 10) || 0));
-    const expiredVacBase = salary * expCount;
-    const expiredVacThird = expiredVacBase / 3;
-
-    // 5. Férias Proporcionais + 1/3 (não devidas na justa causa — Súmula 171 TST)
-    const avosVac = isJustaCausa ? 0 : countProportionalVacationAvos(admissionDate, projectedEndIso);
-    const propVacBase = (salary / 12) * avosVac;
-    const propVacThird = propVacBase / 3;
-
-    // 6. FGTS (8% estimado sobre contrato + verbas salariais rescisórias) e Multa (40% / 20%)
-    const fgtsOnRescisory = (salaryBalance + noticeAmount + thirteenthAmount) * 0.08;
-    const estimatedContractFgts =
-      fgtsBalanceOverride.trim() !== ''
-        ? Math.max(0, parseMoneyInput(fgtsBalanceOverride))
-        : salary * 0.08 * totalContractMonths;
-    const totalFgtsBase = estimatedContractFgts + fgtsOnRescisory;
-    const fgtsFineRate = isSemJustaOuIndireta ? 0.4 : isAcordo ? 0.2 : 0;
-    const fgtsFineAmount = totalFgtsBase * fgtsFineRate;
-
-    // Desconto INSS estimado (sobre saldo de salário + 13º)
-    const inssDiscount = estimateProgressiveInss(salaryBalance) + estimateProgressiveInss(thirteenthAmount);
-
-    const items: ClaimLineItem[] = [];
-    items.push({
-      category: 'rescisoria',
-      label: `Saldo de Salário (${Math.min(30, dismissalDay)} dias)`,
-      detail: `${formatCurrency(salary)} ÷ 30 × ${Math.min(30, dismissalDay)}d`,
-      amount: salaryBalance,
-    });
-    if (noticeAmount > 0) {
-      items.push({
-        category: 'rescisoria',
-        label: isAcordo
-          ? `Aviso Prévio Indenizado — 50% (Art. 484-A CLT • ${noticeDaysTotal}d)`
-          : `Aviso Prévio Proporcional Indenizado (${noticeDaysTotal} dias — Lei 12.506/11)`,
-        detail: `${fullYears} ano(s) completo(s) → ${noticeDaysTotal} dias`,
-        amount: noticeAmount,
-      });
-    }
-    if (thirteenthAmount > 0) {
-      items.push({
-        category: 'rescisoria',
-        label: `13º Salário Proporcional (${avos13}/12 avos)`,
-        detail: noticeAmount > 0 ? 'Com projeção do aviso prévio (OJ 82 SDI-1)' : 'Sem projeção de aviso',
-        amount: thirteenthAmount,
-      });
-    }
-    if (expiredVacBase > 0) {
-      items.push({
-        category: 'rescisoria',
-        label: `Férias Vencidas (${expCount} período${expCount > 1 ? 's' : ''}) + 1/3 Constitucional`,
-        detail: `${formatCurrency(expiredVacBase)} + ${formatCurrency(expiredVacThird)} (1/3)`,
-        amount: expiredVacBase + expiredVacThird,
-      });
-    }
-    if (propVacBase > 0) {
-      items.push({
-        category: 'rescisoria',
-        label: `Férias Proporcionais (${avosVac}/12 avos) + 1/3 Constitucional`,
-        detail: `${formatCurrency(propVacBase)} + ${formatCurrency(propVacThird)} (1/3)`,
-        amount: propVacBase + propVacThird,
-      });
-    }
-    if (!isJustaCausa && !isPedidoDemissao) {
-      items.push({
-        category: 'rescisoria',
-        label: 'FGTS sobre Verbas Rescisórias (8%)',
-        detail: 'Incidência sobre saldo, aviso e 13º',
-        amount: fgtsOnRescisory,
-      });
-    }
-    if (fgtsFineAmount > 0) {
-      items.push({
-        category: 'rescisoria',
-        label: `Multa do FGTS (${Math.round(fgtsFineRate * 100)}%)`,
-        detail: `Base FGTS ${fgtsBalanceOverride.trim() ? 'informada' : `estimada (${totalContractMonths} meses)`}: ${formatCurrency(totalFgtsBase)}`,
-        amount: fgtsFineAmount,
-      });
-    }
-
-    const totalRescisoryGross = items.reduce((s, it) => s + it.amount, 0);
-    const totalRescisoryNet = Math.max(0, totalRescisoryGross - inssDiscount);
-
-    // ---------------- PEDIDOS DE RECLAMAÇÃO TRABALHISTA ----------------
-    let totalExtras = 0;
-    if (includeClaimExtras) {
-      const claimMonths = Math.max(1, Math.min(60, parseInt(claimMonthsInput, 10) || 1));
-      const divisor = Math.max(100, parseInt(divisorInput, 10) || 220);
-      const hourlyRate = salary / divisor;
-      const fgtsReflexMult = isSemJustaOuIndireta ? 0.112 : isAcordo ? 0.096 : 0.08;
-
-      // Horas Extras 50% e 100%
-      const he50 = Math.max(0, parseMoneyInput(he50MonthlyInput));
-      const he100 = Math.max(0, parseMoneyInput(he100MonthlyInput));
-      const hePrincipal =
-        (he50 * hourlyRate * 1.5 + he100 * hourlyRate * 2.0) * claimMonths;
-
-      if (hePrincipal > 0) {
-        const heDsr = hePrincipal / 6; // DSR ~16,67% (1 dia de descanso / 6 úteis)
-        const heBaseWithDsr = hePrincipal + heDsr;
-        const he13 = heBaseWithDsr / 12;
-        const heVac = (heBaseWithDsr / 12) * (4 / 3);
-        const heFgts = (heBaseWithDsr + he13) * fgtsReflexMult;
-        const heTotal = hePrincipal + heDsr + he13 + heVac + heFgts;
-        items.push({
-          category: 'reclamacao',
-          label: `Horas Extras (${he50}h a 50% + ${he100}h a 100% / mês × ${claimMonths}m) + Reflexos`,
-          detail: `Principal ${formatCurrency(hePrincipal)} + DSR ${formatCurrency(heDsr)} + 13º/Férias+1/3/FGTS ${formatCurrency(he13 + heVac + heFgts)}`,
-          amount: heTotal,
-        });
-        totalExtras += heTotal;
-      }
-
-      // Adicional Noturno (20% + redução ficta 60/52,5)
-      const nightH = Math.max(0, parseMoneyInput(nightHoursMonthlyInput));
-      if (nightH > 0) {
-        const reducedHours = nightH * (60 / 52.5);
-        const nightPrincipal = reducedHours * hourlyRate * 0.2 * claimMonths;
-        const nightReflex = nightPrincipal * (1 / 6 + 1 / 12 + (1 / 12) * (4 / 3) + fgtsReflexMult);
-        const nightTotal = nightPrincipal + nightReflex;
-        items.push({
-          category: 'reclamacao',
-          label: `Adicional Noturno 20% (${nightH}h/mês × ${claimMonths}m, hora reduzida) + Reflexos`,
-          detail: `Principal ${formatCurrency(nightPrincipal)} + Reflexos ${formatCurrency(nightReflex)}`,
-          amount: nightTotal,
-        });
-        totalExtras += nightTotal;
-      }
-
-      // Insalubridade / Periculosidade
-      let hazardMonthly = 0;
-      let hazardLabel = '';
-      if (hazardMode === 'insal_10') {
-        hazardMonthly = minWage * 0.1;
-        hazardLabel = 'Adicional de Insalubridade — Grau Mínimo (10% s/ Sal. Mín.)';
-      } else if (hazardMode === 'insal_20') {
-        hazardMonthly = minWage * 0.2;
-        hazardLabel = 'Adicional de Insalubridade — Grau Médio (20% s/ Sal. Mín.)';
-      } else if (hazardMode === 'insal_40') {
-        hazardMonthly = minWage * 0.4;
-        hazardLabel = 'Adicional de Insalubridade — Grau Máximo (40% s/ Sal. Mín.)';
-      } else if (hazardMode === 'peric_30') {
-        hazardMonthly = salary * 0.3;
-        hazardLabel = 'Adicional de Periculosidade (30% s/ Salário Base)';
-      }
-
-      if (hazardMonthly > 0) {
-        const hazardPrincipal = hazardMonthly * claimMonths;
-        const hazardReflex = hazardPrincipal * (1 / 12 + (1 / 12) * (4 / 3) + fgtsReflexMult);
-        const hazardTotal = hazardPrincipal + hazardReflex;
-        items.push({
-          category: 'reclamacao',
-          label: `${hazardLabel} × ${claimMonths}m + Reflexos`,
-          detail: `${formatCurrency(hazardMonthly)}/mês • Principal ${formatCurrency(hazardPrincipal)} + Reflexos ${formatCurrency(hazardReflex)}`,
-          amount: hazardTotal,
-        });
-        totalExtras += hazardTotal;
-      }
-
-      // Multa Art. 477 §8º CLT
-      if (applyArt477 && salary > 0) {
-        items.push({
-          category: 'reclamacao',
-          label: 'Multa do Art. 477, §8º, da CLT (atraso na quitação)',
-          detail: 'Equivalente a 1 remuneração mensal',
-          amount: salary,
-        });
-        totalExtras += salary;
-      }
-
-      // Multa Art. 467 CLT (50% verbas rescisórias incontroversas)
-      if (applyArt467 && totalRescisoryGross > 0) {
-        const fine467 = totalRescisoryGross * 0.5;
-        items.push({
-          category: 'reclamacao',
-          label: 'Multa do Art. 467 da CLT (50% verbas incontroversas)',
-          detail: `50% sobre ${formatCurrency(totalRescisoryGross)}`,
-          amount: fine467,
-        });
-        totalExtras += fine467;
-      }
-
-      // Danos Morais / Indenizações
-      const moral = Math.max(0, parseMoneyInput(moralDamagesInput));
-      if (moral > 0) {
-        items.push({
-          category: 'reclamacao',
-          label: 'Indenização por Danos Morais / Extrapatrimoniais',
-          detail: 'Art. 223-G da CLT',
-          amount: moral,
-        });
-        totalExtras += moral;
-      }
-    }
-
-    const totalCauseValue = totalRescisoryGross + totalExtras;
-    const sucumbenciaPct = Math.max(0, Math.min(15, parseMoneyInput(sucumbenciaPctInput)));
-    const sucumbenciaFees = totalCauseValue * (sucumbenciaPct / 100);
-
+  const aiSummaryCounts = useMemo(() => {
+    const vals = Object.values(aiFieldStates);
     return {
-      salary,
-      fullYears,
-      totalContractMonths,
-      noticeDaysTotal,
-      inssDiscount,
-      totalRescisoryGross,
-      totalRescisoryNet,
-      totalExtras,
-      totalCauseValue,
-      sucumbenciaPct,
-      sucumbenciaFees,
-      items,
+      total: vals.length,
+      needsReview: vals.filter((v) => v.status === 'needs_review').length,
+      accepted: vals.filter((v) => v.status === 'accepted').length,
+      overrides: vals.filter((v) => v.status === 'manual_override').length,
     };
-  }, [
-    salaryInput,
-    minWageInput,
-    admissionDate,
-    dismissalDate,
-    terminationType,
-    noticeIndemnified,
-    expiredVacations,
-    fgtsBalanceOverride,
-    includeClaimExtras,
-    claimMonthsInput,
-    divisorInput,
-    he50MonthlyInput,
-    he100MonthlyInput,
-    nightHoursMonthlyInput,
-    hazardMode,
-    applyArt477,
-    applyArt467,
-    moralDamagesInput,
-    sucumbenciaPctInput,
-  ]);
+  }, [aiFieldStates]);
 
-  const plainSummary = useMemo(() => {
-    const lines = [
-      'CÁLCULO TRABALHISTA (CLT) — TORRES & SILVA ADVOGADOS',
-      caseLabel ? `Reclamante / Reclamada: ${caseLabel}` : null,
-      `Modalidade: ${TERMINATION_LABELS[terminationType]}`,
-      `Período: ${admissionDate.split('-').reverse().join('/')} a ${dismissalDate.split('-').reverse().join('/')} (${calc.fullYears} ano(s) completo(s))`,
-      `Remuneração base: ${formatCurrency(calc.salary)}`,
-      '',
-      '=== DISCRIMINAÇÃO DOS PEDIDOS LÍQUIDOS (ART. 840, §1º, CLT) ===',
-      ...calc.items.map((it, idx) => `${idx + 1}. ${it.label}: ${formatCurrency(it.amount)}`),
-      '',
-      `Subtotal Verbas Rescisórias (bruto): ${formatCurrency(calc.totalRescisoryGross)} (INSS est.: -${formatCurrency(calc.inssDiscount)})`,
-      includeClaimExtras ? `Subtotal Pedidos da Reclamação: ${formatCurrency(calc.totalExtras)}` : null,
-      `VALOR TOTAL DA CAUSA: ${formatCurrency(calc.totalCauseValue)}`,
-      `Honorários de Sucumbência (${calc.sucumbenciaPct}% — Art. 791-A CLT): ${formatCurrency(calc.sucumbenciaFees)}`,
-    ];
-    return lines.filter((x) => x !== null).join('\n');
-  }, [caseLabel, terminationType, admissionDate, dismissalDate, calc, includeClaimExtras]);
+  const pendingBySection = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const st of Object.values(aiFieldStates)) {
+      if (st.status === 'needs_review') {
+        const sec = st.fieldPath.split('.')[0];
+        map[sec] = (map[sec] || 0) + 1;
+      }
+    }
+    return map;
+  }, [aiFieldStates]);
+
+  // Atualizador genérico com rastreio automático de override manual no log de auditoria
+  const updateField = <
+    S extends keyof TrabalhistaFormValues,
+    K extends keyof TrabalhistaFormValues[S],
+  >(
+    section: S,
+    key: K,
+    nextValue: TrabalhistaFormValues[S][K]
+  ) => {
+    const prevValue = form[section][key];
+    setForm((prev) => ({
+      ...prev,
+      [section]: {
+        ...prev[section],
+        [key]: nextValue,
+      },
+    }));
+
+    const fieldPath = `${String(section)}.${String(key)}`;
+    if (auditLog || aiFieldStates[fieldPath]) {
+      const tracked = recordManualFieldOverride({
+        fieldStates: aiFieldStates,
+        auditLog,
+        fieldPath,
+        previousValue: prevValue,
+        newValue: nextValue,
+      });
+      setAiFieldStates(tracked.fieldStates);
+      setAuditLog(tracked.auditLog);
+    }
+  };
+
+  const getInputRingClass = (fieldPath: string) => {
+    const st = aiFieldStates[fieldPath];
+    if (!st) return 'border-slate-200 dark:border-slate-800 focus:border-[#b8975a]';
+    if (st.status === 'needs_review') {
+      return 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-400/40';
+    }
+    if (st.status === 'manual_override') {
+      return 'border-sky-400 dark:border-sky-600';
+    }
+    return 'border-emerald-400 dark:border-emerald-700';
+  };
+
+  // Pipeline de extração PDF -> Autofill
+  const handleRunPdfExtraction = async (params: { file?: File; rawText?: string }) => {
+    setExtracting(true);
+    setExtractError('');
+    try {
+      const fd = new FormData();
+      if (params.file) fd.append('file', params.file);
+      if (params.rawText) fd.append('rawText', params.rawText);
+
+      const res = await fetch('/api/trabalhista/extract-pdf', {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.payload) {
+        throw new Error(data.error || 'Não foi possível extrair os dados do PDF.');
+      }
+
+      if (!baselineBeforeAi) {
+        setBaselineBeforeAi(form);
+      }
+
+      const applied = applyPdfAutofillToSections(form, data.payload);
+      if (!applied.valid) {
+        throw new Error(`Validação Zod falhou: ${applied.validationErrors.join('; ')}`);
+      }
+
+      setForm(applied.nextForm);
+      setAiFieldStates(applied.fieldStates);
+      setAiResumo(applied.resumoDocumento);
+      setAiConflicts(applied.conflitosDetectados);
+      setAuditLog(data.auditLog as ExtractionAuditLog);
+      setShowPasteBox(false);
+      setPastedText('');
+    } catch (err: unknown) {
+      setExtractError(err instanceof Error ? err.message : 'Erro ao processar arquivo.');
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleClearAi = () => {
+    if (baselineBeforeAi) {
+      const restored = clearAiAutofill(baselineBeforeAi);
+      setForm(restored.nextForm);
+      setAiFieldStates(restored.fieldStates);
+    } else {
+      setAiFieldStates({});
+    }
+    setBaselineBeforeAi(null);
+    setAiResumo(null);
+    setAiConflicts([]);
+    setAuditLog(null);
+  };
+
+  // Leque C — Gestão de competências (Diferenças e Abatimentos)
+  const handleAddCompetencia = () => {
+    const defaultComp = form.contratoRescisao.dataDemissao.slice(0, 7) || '2026-01';
+    const nextItem: CompetenciaDiferenca = {
+      id: `comp-${Date.now()}`,
+      competencia: defaultComp,
+      descricao: 'Diferença salarial / verba mensal',
+      valorDevido: 0,
+      valorAbatido: 0,
+      incideFgts: true,
+    };
+    updateField('diferencasAbatimentos', 'itens', [...form.diferencasAbatimentos.itens, nextItem]);
+  };
+
+  const handleUpdateCompetencia = (id: string, patch: Partial<CompetenciaDiferenca>) => {
+    const nextList = form.diferencasAbatimentos.itens.map((it) =>
+      it.id === id ? { ...it, ...patch } : it
+    );
+    updateField('diferencasAbatimentos', 'itens', nextList);
+  };
+
+  const handleRemoveCompetencia = (id: string) => {
+    updateField(
+      'diferencasAbatimentos',
+      'itens',
+      form.diferencasAbatimentos.itens.filter((it) => it.id !== id)
+    );
+  };
+
+  // Exportação protegida por revisão de campos críticos
+  const executeExport = (action: 'copy' | 'print') => {
+    if (action === 'copy') {
+      const text = formatLiquidationForPetition(form, result, auditLog);
+      navigator.clipboard?.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } else {
+      window.print();
+    }
+    setPendingExportAction(null);
+  };
+
+  const handleRequestExport = (action: 'copy' | 'print') => {
+    if (pendingCriticalFields.length > 0) {
+      setPendingExportAction(action);
+      return;
+    }
+    executeExport(action);
+  };
+
+  const visibleLines = useMemo(() => {
+    if (groupFilter === 'todos') return result.linhas;
+    return result.linhas.filter((l) => l.grupo === groupFilter);
+  }, [result.linhas, groupFilter]);
 
   return (
     <div className="space-y-5">
-      {/* Card de Leitura Automática de Sentença / Acórdão Trabalhista ou TRCT com IA */}
-      <AiDocumentExtractorCard<TrabalhistaExtractedData>
-        area="trabalhista"
-        title="Ler Sentença, Acórdão Trabalhista ou TRCT com IA"
-        subtitle="Anexe o PDF, DOCX ou foto da sentença/acórdão (ou TRCT) para preencher automaticamente admissão, demissão, salário, horas extras, adicionais, multas Arts. 477/467 e danos morais."
-        placeholderText="Cole aqui o dispositivo da sentença/acórdão trabalhista ou dados do TRCT (ex.: Admissão 10/02/2023, dispensa sem justa causa em 15/11/2025, salário R$ 3.500,00, deferidas horas extras 50%, insalubridade 20%, multa art. 477 e danos morais de R$ 8.000,00...)"
-        onExtracted={(ai) => {
-          if (ai.caseLabel) setCaseLabel(ai.caseLabel);
-          if (ai.terminationType) setTerminationType(ai.terminationType);
-          if (typeof ai.salary === 'number' && ai.salary > 0) setSalaryInput(String(ai.salary));
-          if (ai.admissionDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.admissionDate)) {
-            setAdmissionDate(ai.admissionDate);
-          }
-          if (ai.dismissalDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.dismissalDate)) {
-            setDismissalDate(ai.dismissalDate);
-          }
-          if (typeof ai.noticeIndemnified === 'boolean') setNoticeIndemnified(ai.noticeIndemnified);
-          if (typeof ai.expiredVacations === 'number') {
-            setExpiredVacations(String(Math.max(0, Math.min(2, Math.round(ai.expiredVacations)))));
-          }
-          if (typeof ai.claimMonths === 'number' && ai.claimMonths > 0) {
-            setClaimMonthsInput(String(ai.claimMonths));
-          }
-          if (typeof ai.divisor === 'number' && ai.divisor > 0) {
-            setDivisorInput(String(ai.divisor));
-          }
-          if (typeof ai.he50Monthly === 'number') setHe50MonthlyInput(String(ai.he50Monthly));
-          if (typeof ai.he100Monthly === 'number') setHe100MonthlyInput(String(ai.he100Monthly));
-          if (typeof ai.nightHoursMonthly === 'number') {
-            setNightHoursMonthlyInput(String(ai.nightHoursMonthly));
-          }
-          if (ai.hazardMode) setHazardMode(ai.hazardMode);
-          if (typeof ai.applyArt477 === 'boolean') setApplyArt477(ai.applyArt477);
-          if (typeof ai.applyArt467 === 'boolean') setApplyArt467(ai.applyArt467);
-          if (typeof ai.moralDamages === 'number') setMoralDamagesInput(String(ai.moralDamages));
-          if (typeof ai.sucumbenciaPct === 'number') {
-            setSucumbenciaPctInput(String(ai.sucumbenciaPct));
-          }
-        }}
-      />
+      {/* ==================== 1. PIPELINE PDF -> AUTOFILL (GEMINI + AUDITORIA) ==================== */}
+      <div className="no-print rounded-2xl p-4 border border-[#b8975a]/40 bg-gradient-to-r from-[#b8975a]/10 via-white to-white dark:from-[#b8975a]/15 dark:via-[#1a1a1a] dark:to-[#1a1a1a] space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="h-10 w-10 rounded-xl bg-slate-900 dark:bg-[#b8975a] text-[#e2c690] dark:text-[#111111] flex items-center justify-center shrink-0">
+              {extracting ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Sparkles className="h-5 w-5" />
+              )}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-slate-900 dark:text-white">
+                  Autopreenchimento CLT via PDF (Sentença, Acórdão, TRCT ou Planilha)
+                </span>
+                <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-900 text-[#e2c690]">
+                  Zod + Gemini + Auditoria SHA-256
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                Preenche os 5 leques com nível de confiança e citação do trecho. Campos ausentes no PDF nunca são inventados — ficam marcados para revisão manual.
+              </p>
+            </div>
+          </div>
 
-      {/* Barra de ações */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-          <span className="px-2.5 py-1 rounded-lg bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-bold">
-            Art. 840, §1º, CLT — Pedidos Líquidos
-          </span>
-          <span className="hidden sm:inline text-slate-500">
-            Rescisão (Lei 12.506/11) + Horas Extras, Adicionais, Reflexos e Multas CLT.
-          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.docx,.txt,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleRunPdfExtraction({ file: f });
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={extracting}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#b8975a] dark:hover:bg-[#e2c690] text-[#e2c690] dark:text-[#111111] text-xs font-bold cursor-pointer disabled:opacity-60"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>{extracting ? 'Extraindo com IA...' : 'Subir PDF / DOCX / Foto'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={extracting}
+              onClick={() => setShowPasteBox((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#b8975a] text-xs font-semibold cursor-pointer"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5 text-[#b8975a]" />
+              <span>Colar Texto</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        {showPasteBox && (
+          <div className="pt-2 border-t border-[#b8975a]/25 space-y-2">
+            <textarea
+              rows={4}
+              value={pastedText}
+              onChange={(e) => setPastedText(e.target.value)}
+              placeholder="Cole aqui o dispositivo da sentença/acórdão trabalhista ou dados do TRCT..."
+              className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPasteBox(false)}
+                className="px-3 py-1.5 text-xs text-slate-500 cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                disabled={extracting || !pastedText.trim()}
+                onClick={() => handleRunPdfExtraction({ rawText: pastedText })}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#b8975a] text-[#111111] text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Extrair para os 5 Leques</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {extractError && (
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 flex items-start justify-between gap-2 text-xs text-red-700 dark:text-red-300">
+            <span className="flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{extractError}</span>
+            </span>
+            <button type="button" onClick={() => setExtractError('')} className="cursor-pointer">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Barra de Revisão e Governança da Extração IA */}
+        {auditLog && (
+          <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-900 dark:text-white">
+                  Extração IA ({auditLog.modelUsed})
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                  {aiSummaryCounts.total} campo(s) mapeado(s)
+                </span>
+                {pendingCriticalFields.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                    ⚠ {pendingCriticalFields.length} crítico(s) pendente(s) de revisão
+                  </span>
+                )}
+                {auditLog.manualOverrides.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                    {auditLog.manualOverrides.length} ajuste(s) manual(is)
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAiFieldStates((prev) => acceptAllAiFields(prev))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  <span>Aceitar tudo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAi}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-red-500/15 hover:text-red-600 text-slate-700 dark:text-slate-300 text-[11px] font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Limpar IA</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAuditModal(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] text-[11px] font-semibold cursor-pointer"
+                >
+                  <FileSearch className="h-3.5 w-3.5" />
+                  <span>Auditoria</span>
+                </button>
+              </div>
+            </div>
+
+            {aiResumo && (
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                <strong>Resumo técnico:</strong> {aiResumo}
+              </p>
+            )}
+            {aiConflicts.length > 0 && (
+              <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-[11px] text-red-700 dark:text-red-300">
+                <strong>Conflitos detectados no PDF:</strong> {aiConflicts.join(' • ')}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* ==================== 2. BARRA DE AÇÕES + 5 BLOCOS TOTAIS ==================== */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-slate-500">
+          Motor determinístico em <strong>centavos inteiros</strong> • Vínculo: {result.anosCompletos} ano(s) completo(s) • Aviso proporcional: {result.diasAvisoPrevio} dias (projeção até {formatIsoBr(result.dataFinalProjetada)})
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard?.writeText(plainSummary);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
+              setForm(buildDefaultTrabalhistaForm());
+              setAiFieldStates({});
+              setBaselineBeforeAi(null);
+              setAuditLog(null);
+              setAiResumo(null);
+              setAiConflicts([]);
             }}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? 'Copiado!' : 'Copiar Pedidos p/ Inicial'}</span>
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Novo Cálculo</span>
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => handleRequestExport('copy')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copied ? 'Memória Copiada!' : 'Copiar p/ Peça'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleRequestExport('print')}
             className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-sm cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />
@@ -535,204 +544,314 @@ export default function CalculadoraTrabalhista() {
         </div>
       </div>
 
-      {/* 4 KPIs Trabalhistas */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-slate-900 dark:border-t-[#b8975a] border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+      {/* 5 Blocos Totais Obrigatórios */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-3.5 border-t-4 border-t-emerald-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Valor Total da Causa
+            1. Verbas Rescisórias (Bruto)
           </span>
-          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">
-            {formatCurrency(calc.totalCauseValue)}
+          <span className="block text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {formatCentsBRL(result.verbasRescisoriasBrutoCents)}
           </span>
-          <span className="text-xs text-slate-400">{calc.items.length} verba(s) liquidada(s)</span>
-        </div>
-
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-emerald-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Verbas Rescisórias (Bruto)
-          </span>
-          <span className="block text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-            {formatCurrency(calc.totalRescisoryGross)}
-          </span>
-          <span className="text-xs text-slate-400">
-            Líquido est.: {formatCurrency(calc.totalRescisoryNet)} (INSS −{formatCurrency(calc.inssDiscount)})
+          <span className="text-[10px] text-slate-400">
+            13º: {result.avos13}/12 • Férias: {result.avosFeriasProporcionais}/12
           </span>
         </div>
 
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-[#b8975a] border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-3.5 border-t-4 border-t-amber-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Verbas da Reclamação
+            2. FGTS &amp; Multas CLT
           </span>
-          <span className="block text-2xl sm:text-3xl font-bold text-[#8c6b39] dark:text-[#e2c690] mt-1">
-            {formatCurrency(calc.totalExtras)}
+          <span className="block text-xl font-bold text-amber-600 dark:text-amber-400 mt-1">
+            {formatCentsBRL(result.fgtsEMultasCents)}
           </span>
-          <span className="text-xs text-slate-400">HE, adicionais, reflexos, multas e danos</span>
+          <span className="text-[10px] text-slate-400">FGTS 8%, Multa 40%/20%, 477/467</span>
         </div>
 
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-sky-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-3.5 border-t-4 border-t-[#b8975a] border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Sucumbência (Art. 791-A CLT)
+            3. Mérito / Reclamação
           </span>
-          <span className="block text-2xl sm:text-3xl font-bold text-sky-600 dark:text-sky-400 mt-1">
-            {formatCurrency(calc.sucumbenciaFees)}
+          <span className="block text-xl font-bold text-[#8c6b39] dark:text-[#e2c690] mt-1">
+            {formatCentsBRL(result.verbasMeritoReclamacaoCents)}
           </span>
-          <span className="text-xs text-slate-400">{calc.sucumbenciaPct}% sobre o proveito econômico</span>
+          <span className="text-[10px] text-slate-400">HE, adicionais, diferenças e danos</span>
+        </div>
+
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-3.5 border-t-4 border-t-sky-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            4. Encargos &amp; Honorários
+          </span>
+          <span className="block text-xl font-bold text-sky-600 dark:text-sky-400 mt-1">
+            {formatCentsBRL(result.honorariosSucumbenciaCents)}
+          </span>
+          <span className="text-[10px] text-slate-400">
+            Sucumb. {form.liquidacaoHonorarios.honorariosSucumbenciaPct}% • Encargos: {formatCentsBRL(result.encargosTotaisCents)}
+          </span>
+        </div>
+
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-3.5 border-t-4 border-t-slate-900 dark:border-t-white border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            5. Total Geral Liquidado
+          </span>
+          <span className="block text-xl font-bold text-slate-900 dark:text-white mt-1">
+            {formatCentsBRL(result.totalGeralLiquidadoCents)}
+          </span>
+          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+            Líquido reclamante: {formatCentsBRL(result.creditoLiquidoReclamanteCents)}
+          </span>
         </div>
       </div>
 
-      {/* Formulário + Memória de Verbas */}
+      {/* ==================== 3. FORMULÁRIO EM 5 LEQUES + MEMÓRIA AUDITÁVEL ==================== */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Esquerda: Parâmetros */}
-        <div className="xl:col-span-5 space-y-4">
-          {/* Bloco 1: Contrato e Rescisão */}
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
-            <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-              <Briefcase className="h-4 w-4 text-[#b8975a]" />
-              <span>1. Dados do Contrato &amp; Rescisão</span>
-            </h2>
-
-            <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                Reclamante / Empresa (opcional)
-              </label>
-              <input
-                type="text"
-                value={caseLabel}
-                onChange={(e) => setCaseLabel(e.target.value)}
-                placeholder="Ex: Kassiane Guedes x Empresa X"
-                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                Motivo do Desligamento
-              </label>
-              <select
-                value={terminationType}
-                onChange={(e) => setTerminationType(e.target.value as TerminationType)}
-                className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-              >
-                {Object.entries(TERMINATION_LABELS).map(([k, lbl]) => (
-                  <option key={k} value={k}>
-                    {lbl}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Salário Base (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={salaryInput}
-                  onChange={(e) => setSalaryInput(e.target.value)}
-                  className="w-full px-2.5 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Admissão
-                </label>
-                <input
-                  type="date"
-                  value={admissionDate}
-                  onChange={(e) => setAdmissionDate(e.target.value)}
-                  className="w-full px-2 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Demissão
-                </label>
-                <input
-                  type="date"
-                  value={dismissalDate}
-                  onChange={(e) => setDismissalDate(e.target.value)}
-                  className="w-full px-2 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Férias Vencidas (períodos)
-                </label>
-                <select
-                  value={expiredVacations}
-                  onChange={(e) => setExpiredVacations(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+        {/* Esquerda: 5 Leques */}
+        <div className="xl:col-span-5 bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          {/* Navegação dos 5 Leques */}
+          <div className="no-print grid grid-cols-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60">
+            {LEQUES.map((lq) => {
+              const Icon = lq.icon;
+              const active = activeLeque === lq.id;
+              const pendingCount = pendingBySection[lq.sectionKey] || 0;
+              return (
+                <button
+                  key={lq.id}
+                  type="button"
+                  onClick={() => setActiveLeque(lq.id)}
+                  className={`relative px-2 py-2.5 text-center transition-colors cursor-pointer border-b-2 ${
+                    active
+                      ? 'border-[#b8975a] bg-white dark:bg-[#1a1a1a] text-slate-900 dark:text-white font-bold'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
                 >
-                  <option value="0">Nenhuma vencida</option>
-                  <option value="1">1 período vencido (+1/3)</option>
-                  <option value="2">2 períodos vencidos (+1/3)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Saldo FGTS (opcional)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={fgtsBalanceOverride}
-                  onChange={(e) => setFgtsBalanceOverride(e.target.value)}
-                  placeholder="Automático (8%/mês)"
-                  className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                />
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                checked={noticeIndemnified}
-                onChange={(e) => setNoticeIndemnified(e.target.checked)}
-                className="accent-[#b8975a] h-4 w-4"
-              />
-              <span>
-                Aviso prévio <strong>indenizado</strong> ({calc.noticeDaysTotal} dias — Lei 12.506/11 com projeção no 13º e férias)
-              </span>
-            </label>
+                  <Icon className="h-3.5 w-3.5 mx-auto mb-1 text-[#b8975a]" />
+                  <span className="block text-[10px] truncate">{lq.short}</span>
+                  {pendingCount > 0 && (
+                    <span className="absolute top-1 right-1 h-4 min-w-[16px] px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center">
+                      {pendingCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
-          {/* Bloco 2: Pedidos da Reclamação Trabalhista */}
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-              <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <PlusCircle className="h-4 w-4 text-[#b8975a]" />
-                <span>2. Verbas de Reclamação Trabalhista</span>
-              </h2>
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeClaimExtras}
-                  onChange={(e) => setIncludeClaimExtras(e.target.checked)}
-                  className="accent-[#b8975a] h-4 w-4"
-                />
-                <span>Incluir</span>
-              </label>
-            </div>
+          <div className="p-5 space-y-4">
+            {/* ---------- LEQUE A: CONTRATO E RESCISÃO ---------- */}
+            {activeLeque === 'A' && (
+              <div className="space-y-3.5">
+                <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                  Leque A — Contrato e Rescisão
+                </h2>
 
-            {includeClaimExtras && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Referência / Identificação (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.contratoRescisao.identificacao}
+                    onChange={(e) => updateField('contratoRescisao', 'identificacao', e.target.value)}
+                    placeholder="Ex: Reclamante x Reclamada (livre, sem vínculo obrigatório)"
+                    className={`w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.identificacao')}`}
+                  />
+                  <AiFieldMetaBadge
+                    state={aiFieldStates['contratoRescisao.identificacao']}
+                    onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Motivo do Desligamento
+                  </label>
+                  <select
+                    value={form.contratoRescisao.motivoDesligamento}
+                    onChange={(e) =>
+                      updateField(
+                        'contratoRescisao',
+                        'motivoDesligamento',
+                        e.target.value as MotivoDesligamento
+                      )
+                    }
+                    className={`w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.motivoDesligamento')}`}
+                  >
+                    {Object.entries(MOTIVO_DESLIGAMENTO_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                  <AiFieldMetaBadge
+                    state={aiFieldStates['contratoRescisao.motivoDesligamento']}
+                    onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Meses Reclamados
+                      Data de Admissão
+                    </label>
+                    <input
+                      type="date"
+                      value={form.contratoRescisao.dataAdmissao}
+                      onChange={(e) => updateField('contratoRescisao', 'dataAdmissao', e.target.value)}
+                      className={`w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.dataAdmissao')}`}
+                    />
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['contratoRescisao.dataAdmissao']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Data de Demissão
+                    </label>
+                    <input
+                      type="date"
+                      value={form.contratoRescisao.dataDemissao}
+                      onChange={(e) => updateField('contratoRescisao', 'dataDemissao', e.target.value)}
+                      className={`w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.dataDemissao')}`}
+                    />
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['contratoRescisao.dataDemissao']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Salário-Base (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.contratoRescisao.salarioBase}
+                      onChange={(e) =>
+                        updateField('contratoRescisao', 'salarioBase', parseMoneyInput(e.target.value))
+                      }
+                      className={`w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.salarioBase')}`}
+                    />
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['contratoRescisao.salarioBase']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Saldo FGTS (opcional R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.contratoRescisao.saldoFgtsInformado ?? ''}
+                      onChange={(e) =>
+                        updateField(
+                          'contratoRescisao',
+                          'saldoFgtsInformado',
+                          e.target.value.trim() === '' ? null : parseMoneyInput(e.target.value)
+                        )
+                      }
+                      placeholder="Automático (8%/mês)"
+                      className={`w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.saldoFgtsInformado')}`}
+                    />
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['contratoRescisao.saldoFgtsInformado']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                    Férias Vencidas (períodos + 1/3)
+                  </label>
+                  <select
+                    value={form.contratoRescisao.feriasVencidasPeriodos}
+                    onChange={(e) =>
+                      updateField('contratoRescisao', 'feriasVencidasPeriodos', Number(e.target.value))
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  >
+                    <option value={0}>Nenhuma vencida</option>
+                    <option value={1}>1 período vencido (+1/3)</option>
+                    <option value={2}>2 períodos vencidos (+1/3)</option>
+                    <option value={3}>3 períodos vencidos (+1/3)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.contratoRescisao.avisoPrevioIndenizado}
+                      onChange={(e) =>
+                        updateField('contratoRescisao', 'avisoPrevioIndenizado', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>
+                      Aviso prévio <strong>indenizado</strong> ({result.diasAvisoPrevio} dias — Lei 12.506/11)
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer pl-6 text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={form.contratoRescisao.projetarAvisoPrevio}
+                      onChange={(e) =>
+                        updateField('contratoRescisao', 'projetarAvisoPrevio', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Projetar aviso prévio no 13º e férias proporcionais (OJ 82 SDI-1)</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* ---------- LEQUE B: JORNADA E ADICIONAIS ---------- */}
+            {activeLeque === 'B' && (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                    Leque B — Jornada e Adicionais
+                  </h2>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.jornadaAdicionais.incluirVerbasMerito}
+                      onChange={(e) =>
+                        updateField('jornadaAdicionais', 'incluirVerbasMerito', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Ativar</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Meses de Apuração (máx. 60)
                     </label>
                     <input
                       type="number"
                       min="1"
                       max="60"
-                      value={claimMonthsInput}
-                      onChange={(e) => setClaimMonthsInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      value={form.jornadaAdicionais.mesesApuracao}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'mesesApuracao',
+                          Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 1))
+                        )
+                      }
+                      className={`w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.mesesApuracao')}`}
                     />
                   </div>
                   <div>
@@ -740,89 +859,166 @@ export default function CalculadoraTrabalhista() {
                       Divisor Mensal
                     </label>
                     <select
-                      value={divisorInput}
-                      onChange={(e) => setDivisorInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      value={form.jornadaAdicionais.divisorMensal}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'divisorMensal',
+                          Number(e.target.value) as DivisorMensal
+                        )
+                      }
+                      className={`w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.divisorMensal')}`}
                     >
-                      <option value="220">220h (44h/sem)</option>
-                      <option value="200">200h (40h/sem)</option>
-                      <option value="180">180h (36h/sem)</option>
-                      <option value="150">150h (30h/sem)</option>
+                      <option value={220}>220h (44h/sem)</option>
+                      <option value={200}>200h (40h/sem)</option>
+                      <option value={180}>180h (36h/sem)</option>
+                      <option value={150}>150h (30h/sem)</option>
                     </select>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Sucumbência (%)
+                      Horas Extras 50% (h/mês)
                     </label>
                     <input
                       type="number"
+                      step="0.5"
                       min="0"
-                      max="15"
-                      value={sucumbenciaPctInput}
-                      onChange={(e) => setSucumbenciaPctInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      value={form.jornadaAdicionais.horasExtras50Mensais}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'horasExtras50Mensais',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className={`w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.horasExtras50Mensais')}`}
+                    />
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['jornadaAdicionais.horasExtras50Mensais']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Horas Extras 100% (h/mês)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={form.jornadaAdicionais.horasExtras100Mensais}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'horasExtras100Mensais',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className={`w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.horasExtras100Mensais')}`}
+                    />
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['jornadaAdicionais.horasExtras100Mensais']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      HE 50% (h/mês)
+                      Horas Noturnas (h/mês)
                     </label>
                     <input
                       type="number"
                       step="0.5"
                       min="0"
-                      value={he50MonthlyInput}
-                      onChange={(e) => setHe50MonthlyInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      value={form.jornadaAdicionais.adicionalNoturnoHorasMensais}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'adicionalNoturnoHorasMensais',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      HE 100% (h/mês)
+                      Adicional Noturno (%)
                     </label>
                     <input
                       type="number"
-                      step="0.5"
+                      step="1"
                       min="0"
-                      value={he100MonthlyInput}
-                      onChange={(e) => setHe100MonthlyInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Noturnas (h/mês)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      value={nightHoursMonthlyInput}
-                      onChange={(e) => setNightHoursMonthlyInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      max="100"
+                      value={form.jornadaAdicionais.adicionalNoturnoPercentual}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'adicionalNoturnoPercentual',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.jornadaAdicionais.aplicarHoraNoturnaReduzida}
+                      onChange={(e) =>
+                        updateField('jornadaAdicionais', 'aplicarHoraNoturnaReduzida', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Hora noturna reduzida (52m30s urbana)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.jornadaAdicionais.incluirReflexosDsr}
+                      onChange={(e) =>
+                        updateField('jornadaAdicionais', 'incluirReflexosDsr', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Reflexos em DSR ({form.jornadaAdicionais.dsrPercentual}%)</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                       Insalubridade / Periculosidade
                     </label>
                     <select
-                      value={hazardMode}
-                      onChange={(e) => setHazardMode(e.target.value as typeof hazardMode)}
-                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      value={form.jornadaAdicionais.adicionalRisco}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'adicionalRisco',
+                          e.target.value as AdicionalRisco
+                        )
+                      }
+                      className={`w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.adicionalRisco')}`}
                     >
-                      <option value="none">Nenhum</option>
-                      <option value="insal_10">Insalubridade 10% (Grau Mín.)</option>
-                      <option value="insal_20">Insalubridade 20% (Grau Méd.)</option>
-                      <option value="insal_40">Insalubridade 40% (Grau Máx.)</option>
-                      <option value="peric_30">Periculosidade 30% (s/ Salário)</option>
+                      <option value="nenhum">Nenhum</option>
+                      <option value="insalubridade_10">Insalubridade 10% (Mín.)</option>
+                      <option value="insalubridade_20">Insalubridade 20% (Méd.)</option>
+                      <option value="insalubridade_40">Insalubridade 40% (Máx.)</option>
+                      <option value="periculosidade_30">Periculosidade 30% (s/ Sal.)</option>
                     </select>
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['jornadaAdicionais.adicionalRisco']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
@@ -831,45 +1027,561 @@ export default function CalculadoraTrabalhista() {
                     <input
                       type="number"
                       step="0.01"
-                      value={minWageInput}
-                      onChange={(e) => setMinWageInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      value={form.jornadaAdicionais.salarioMinimoReferencia}
+                      onChange={(e) =>
+                        updateField(
+                          'jornadaAdicionais',
+                          'salarioMinimoReferencia',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                     />
                   </div>
                 </div>
 
+                {/* Acúmulo / Desvio de Função */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.jornadaAdicionais.acumuloDesvioAtivo}
+                      onChange={(e) =>
+                        updateField('jornadaAdicionais', 'acumuloDesvioAtivo', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Acúmulo / Desvio de Função (Plus Salarial)</span>
+                  </label>
+                  {form.jornadaAdicionais.acumuloDesvioAtivo && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Percentual (%)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={form.jornadaAdicionais.acumuloDesvioPercentual}
+                          onChange={(e) =>
+                            updateField(
+                              'jornadaAdicionais',
+                              'acumuloDesvioPercentual',
+                              parseMoneyInput(e.target.value)
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Meses</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="60"
+                          value={form.jornadaAdicionais.acumuloDesvioMeses}
+                          onChange={(e) =>
+                            updateField(
+                              'jornadaAdicionais',
+                              'acumuloDesvioMeses',
+                              Math.max(0, Math.min(60, parseInt(e.target.value, 10) || 0))
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ---------- LEQUE C: DIFERENÇAS E ABATIMENTOS ---------- */}
+            {activeLeque === 'C' && (
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                      Leque C — Diferenças e Abatimentos
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      Lance por competência (mês/ano) o valor devido e eventuais pagamentos comprovados a abater (OJ 415 SDI-1).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddCompetencia}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#b8975a] text-[#111111] text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Competência</span>
+                  </button>
+                </div>
+
+                <AiFieldMetaBadge
+                  state={aiFieldStates['diferencasAbatimentos.itens']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+
+                {form.diferencasAbatimentos.itens.length === 0 ? (
+                  <div className="p-6 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-400">
+                    Nenhuma competência adicionada. Clique em <strong>+ Competência</strong> ou suba um PDF com planilhas/holerites.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                    {form.diferencasAbatimentos.itens.map((it) => {
+                      const diffNet = Math.max(0, it.valorDevido - it.valorAbatido);
+                      return (
+                        <div
+                          key={it.id}
+                          className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="month"
+                              value={it.competencia}
+                              onChange={(e) =>
+                                handleUpdateCompetencia(it.id, { competencia: e.target.value })
+                              }
+                              className="px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                            />
+                            <input
+                              type="text"
+                              value={it.descricao}
+                              onChange={(e) =>
+                                handleUpdateCompetencia(it.id, { descricao: e.target.value })
+                              }
+                              placeholder="Descrição da verba"
+                              className="flex-1 px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCompetencia(it.id)}
+                              className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 items-end">
+                            <div>
+                              <label className="block text-[9px] font-bold uppercase text-slate-500">
+                                Devido (R$)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={it.valorDevido}
+                                onChange={(e) =>
+                                  handleUpdateCompetencia(it.id, {
+                                    valorDevido: parseMoneyInput(e.target.value),
+                                  })
+                                }
+                                className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[9px] font-bold uppercase text-slate-500">
+                                Abatido (R$)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={it.valorAbatido}
+                                onChange={(e) =>
+                                  handleUpdateCompetencia(it.id, {
+                                    valorAbatido: parseMoneyInput(e.target.value),
+                                  })
+                                }
+                                className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                              />
+                            </div>
+                            <div className="text-right">
+                              <span className="block text-[9px] text-slate-400">Líquido</span>
+                              <strong className="text-emerald-600 dark:text-emerald-400">
+                                {formatCentsBRL(Math.round(diffNet * 100))}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ---------- LEQUE D: INDENIZAÇÕES E MULTAS ---------- */}
+            {activeLeque === 'D' && (
+              <div className="space-y-3.5">
+                <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                  Leque D — Indenizações e Multas
+                </h2>
+
+                {/* Seguro-Desemprego */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.indenizacoesMultas.seguroDesempregoIndenizado}
+                      onChange={(e) =>
+                        updateField(
+                          'indenizacoesMultas',
+                          'seguroDesempregoIndenizado',
+                          e.target.checked
+                        )
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Seguro-Desemprego Indenizado (Súmula 389 TST)</span>
+                  </label>
+                  {form.indenizacoesMultas.seguroDesempregoIndenizado && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">
+                          Qtd. Parcelas (3 a 5)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="5"
+                          value={form.indenizacoesMultas.seguroDesempregoParcelas}
+                          onChange={(e) =>
+                            updateField(
+                              'indenizacoesMultas',
+                              'seguroDesempregoParcelas',
+                              Math.max(0, Math.min(5, parseInt(e.target.value, 10) || 0))
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">
+                          Valor Parcela (R$)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={form.indenizacoesMultas.seguroDesempregoValorParcela}
+                          onChange={(e) =>
+                            updateField(
+                              'indenizacoesMultas',
+                              'seguroDesempregoValorParcela',
+                              parseMoneyInput(e.target.value)
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Multas Arts. 477 e 467 */}
+                <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                  <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.indenizacoesMultas.multaArt477}
+                      onChange={(e) =>
+                        updateField('indenizacoesMultas', 'multaArt477', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Multa Art. 477, §8º, CLT (1 salário-base)</span>
+                  </label>
+                  <AiFieldMetaBadge
+                    state={aiFieldStates['indenizacoesMultas.multaArt477']}
+                    onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                  />
+
+                  <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.indenizacoesMultas.multaArt467}
+                      onChange={(e) =>
+                        updateField('indenizacoesMultas', 'multaArt467', e.target.checked)
+                      }
+                      className="accent-[#b8975a] h-4 w-4"
+                    />
+                    <span>Multa Art. 467 CLT (50% verbas incontroversas)</span>
+                  </label>
+                  <AiFieldMetaBadge
+                    state={aiFieldStates['indenizacoesMultas.multaArt467']}
+                    onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                  />
+
+                  {form.indenizacoesMultas.multaArt467 && (
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Base Incontroversa Art. 467 (vazio = bruto rescisório)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={form.indenizacoesMultas.baseIncontroversaArt467 ?? ''}
+                        onChange={(e) =>
+                          updateField(
+                            'indenizacoesMultas',
+                            'baseIncontroversaArt467',
+                            e.target.value.trim() === '' ? null : parseMoneyInput(e.target.value)
+                          )
+                        }
+                        placeholder={formatCentsBRL(result.verbasRescisoriasBrutoCents)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    Danos Morais / Outras Indenizações (R$)
+                    Danos Morais / Extrapatrimoniais (R$)
                   </label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
-                    value={moralDamagesInput}
-                    onChange={(e) => setMoralDamagesInput(e.target.value)}
-                    className="w-full px-3 py-1.5 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    value={form.indenizacoesMultas.danosMorais}
+                    onChange={(e) =>
+                      updateField(
+                        'indenizacoesMultas',
+                        'danosMorais',
+                        parseMoneyInput(e.target.value)
+                      )
+                    }
+                    className={`w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('indenizacoesMultas.danosMorais')}`}
+                  />
+                  <AiFieldMetaBadge
+                    state={aiFieldStates['indenizacoesMultas.danosMorais']}
+                    onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
                   />
                 </div>
 
-                <div className="flex flex-wrap gap-4 pt-1">
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Outras Indenizações (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.indenizacoesMultas.outrasIndenizacoes}
+                      onChange={(e) =>
+                        updateField(
+                          'indenizacoesMultas',
+                          'outrasIndenizacoes',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Descrição
+                    </label>
+                    <input
+                      type="text"
+                      value={form.indenizacoesMultas.outrasIndenizacoesDescricao}
+                      onChange={(e) =>
+                        updateField(
+                          'indenizacoesMultas',
+                          'outrasIndenizacoesDescricao',
+                          e.target.value
+                        )
+                      }
+                      className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ---------- LEQUE E: LIQUIDAÇÃO E HONORÁRIOS ---------- */}
+            {activeLeque === 'E' && (
+              <div className="space-y-3.5">
+                <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                  Leque E — Parâmetros de Liquidação e Honorários
+                </h2>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Data-Base Liquidação
+                    </label>
+                    <input
+                      type="date"
+                      value={form.liquidacaoHonorarios.dataBaseLiquidacao}
+                      onChange={(e) =>
+                        updateField('liquidacaoHonorarios', 'dataBaseLiquidacao', e.target.value)
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Índice de Correção
+                    </label>
+                    <select
+                      value={form.liquidacaoHonorarios.indiceCorrecao}
+                      onChange={(e) =>
+                        updateField(
+                          'liquidacaoHonorarios',
+                          'indiceCorrecao',
+                          e.target.value as IndiceCorrecaoClt
+                        )
+                      }
+                      className="w-full px-2.5 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    >
+                      <option value="IPCA-E">IPCA-E (ADC 58 STF — pré-judicial)</option>
+                      <option value="SELIC">Taxa SELIC (ADC 58 STF — judicial)</option>
+                      <option value="INPC">INPC</option>
+                      <option value="TR">TR</option>
+                      <option value="MANUAL">Manual</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Correção Acum. (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.liquidacaoHonorarios.correcaoAcumuladaPct}
+                      onChange={(e) =>
+                        updateField(
+                          'liquidacaoHonorarios',
+                          'correcaoAcumuladaPct',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className="w-full px-2.5 py-2 text-xs font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Juros (% a.m.)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.liquidacaoHonorarios.jurosMoraMensalPct}
+                      onChange={(e) =>
+                        updateField(
+                          'liquidacaoHonorarios',
+                          'jurosMoraMensalPct',
+                          parseMoneyInput(e.target.value)
+                        )
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Meses Juros
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="240"
+                      value={form.liquidacaoHonorarios.mesesJurosMora}
+                      onChange={(e) =>
+                        updateField(
+                          'liquidacaoHonorarios',
+                          'mesesJurosMora',
+                          Math.max(0, parseInt(e.target.value, 10) || 0)
+                        )
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                </div>
+
+                {/* Honorários Art. 791-A CLT (5% a 15%) */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.liquidacaoHonorarios.incluirHonorariosSucumbencia}
+                        onChange={(e) =>
+                          updateField(
+                            'liquidacaoHonorarios',
+                            'incluirHonorariosSucumbencia',
+                            e.target.checked
+                          )
+                        }
+                        className="accent-[#b8975a] h-4 w-4"
+                      />
+                      <span>Honorários Sucumbenciais (Art. 791-A CLT)</span>
+                    </label>
+                    <span className="text-xs font-extrabold text-sky-600 dark:text-sky-400">
+                      {form.liquidacaoHonorarios.honorariosSucumbenciaPct}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={15}
+                    step={1}
+                    disabled={!form.liquidacaoHonorarios.incluirHonorariosSucumbencia}
+                    value={form.liquidacaoHonorarios.honorariosSucumbenciaPct}
+                    onChange={(e) =>
+                      updateField(
+                        'liquidacaoHonorarios',
+                        'honorariosSucumbenciaPct',
+                        Number(e.target.value)
+                      )
+                    }
+                    className="w-full accent-[#b8975a]"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span>5% (mínimo legal)</span>
+                    <span>10%</span>
+                    <span>15% (máximo legal)</span>
+                  </div>
+                  <AiFieldMetaBadge
+                    state={aiFieldStates['liquidacaoHonorarios.honorariosSucumbenciaPct']}
+                    onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                  />
+                </div>
+
+                {/* Flags para isolar encargos */}
+                <div className="space-y-2 pt-1 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={applyArt477}
-                      onChange={(e) => setApplyArt477(e.target.checked)}
+                      checked={form.liquidacaoHonorarios.isolarInssPatronal}
+                      onChange={(e) =>
+                        updateField('liquidacaoHonorarios', 'isolarInssPatronal', e.target.checked)
+                      }
                       className="accent-[#b8975a] h-4 w-4"
                     />
-                    <span>Multa Art. 477, §8º CLT (1 sal.)</span>
+                    <span>
+                      Isolar <strong>INSS Patronal (20%)</strong> no bloco de encargos (não soma no crédito do autor)
+                    </span>
                   </label>
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={applyArt467}
-                      onChange={(e) => setApplyArt467(e.target.checked)}
+                      checked={form.liquidacaoHonorarios.isolarFgtsDepositado}
+                      onChange={(e) =>
+                        updateField('liquidacaoHonorarios', 'isolarFgtsDepositado', e.target.checked)
+                      }
                       className="accent-[#b8975a] h-4 w-4"
                     />
-                    <span>Multa Art. 467 CLT (+50%)</span>
+                    <span>
+                      Isolar <strong>FGTS depositado/vinculado</strong> do líquido direto do reclamante
+                    </span>
                   </label>
                 </div>
               </div>
@@ -877,80 +1589,245 @@ export default function CalculadoraTrabalhista() {
           </div>
         </div>
 
-        {/* Direita: Planilha Liquidada dos Pedidos */}
+        {/* Direita: Memória de Cálculo Auditável por Linha */}
         <div className="xl:col-span-7 bg-white dark:bg-[#1a1a1a] rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
             <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Scale className="h-4 w-4 text-[#b8975a]" />
-              <span>Planilha de Liquidação de Pedidos (Art. 840, §1º, CLT)</span>
+              <span>Memória de Cálculo Auditável ({visibleLines.length} linha(s))</span>
             </h3>
-            <span className="text-[11px] font-semibold text-slate-500">
-              {calc.fullYears} ano(s) • {calc.totalContractMonths} meses
-            </span>
+
+            <div className="no-print flex flex-wrap gap-1">
+              {(
+                [
+                  ['todos', 'Todos'],
+                  ['rescisoria', 'Rescisórias'],
+                  ['fgts_multas', 'FGTS/Multas'],
+                  ['merito', 'Mérito'],
+                  ['encargos', 'Encargos'],
+                  ['honorarios', 'Honorários'],
+                ] as const
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setGroupFilter(id)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer ${
+                    groupFilter === id
+                      ? 'bg-slate-900 text-[#e2c690] dark:bg-[#b8975a] dark:text-[#111111]'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="py-2 pr-3">Verba / Pedido</th>
-                  <th className="py-2 pr-3">Grupo</th>
-                  <th className="py-2 text-right">Valor Liquidado</th>
+                  <th className="py-2 pr-2">Verba / Fórmula</th>
+                  <th className="py-2 pr-2">Comp. / Avos</th>
+                  <th className="py-2 pr-2 text-right">Base</th>
+                  <th className="py-2 pr-2 text-right">Abat.</th>
+                  <th className="py-2 text-right">Subtotal</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {calc.items.map((it, idx) => (
-                  <tr key={idx}>
-                    <td className="py-2.5 pr-3">
-                      <span className="block font-bold text-slate-900 dark:text-white">{it.label}</span>
-                      <span className="block text-[10px] text-slate-500">{it.detail}</span>
-                    </td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                          it.category === 'rescisoria'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]'
-                        }`}
-                      >
-                        {it.category === 'rescisoria' ? 'Rescisória' : 'Reclamação'}
+                {visibleLines.map((l) => (
+                  <tr key={l.id}>
+                    <td className="py-2.5 pr-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-slate-900 dark:text-white">{l.verba}</span>
+                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${GROUP_BADGE_STYLES[l.grupo]}`}>
+                          {LIQUIDATION_GROUP_LABELS[l.grupo]}
+                        </span>
+                      </div>
+                      <span className="block text-[10px] text-slate-500 mt-0.5">
+                        {l.formula} • <em>{l.fundamentoLegal}</em>
                       </span>
                     </td>
-                    <td className="py-2.5 text-right font-bold whitespace-nowrap text-slate-900 dark:text-white">
-                      {formatCurrency(it.amount)}
+                    <td className="py-2.5 pr-2 whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                      {l.competenciaOuAvos}
+                    </td>
+                    <td className="py-2.5 pr-2 text-right whitespace-nowrap text-slate-500">
+                      {formatCentsBRL(l.baseCents)}
+                    </td>
+                    <td className="py-2.5 pr-2 text-right whitespace-nowrap text-red-500">
+                      {l.abatimentoCents > 0 ? `−${formatCentsBRL(l.abatimentoCents)}` : '—'}
+                    </td>
+                    <td className="py-2.5 text-right whitespace-nowrap font-bold text-slate-900 dark:text-white">
+                      {formatCentsBRL(l.subtotalCents)}
                     </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot className="border-t-2 border-slate-200 dark:border-slate-700 text-xs">
+                {result.correcaoMonetariaCents > 0 && (
+                  <tr className="text-slate-600 dark:text-slate-300">
+                    <td colSpan={4} className="pt-2.5">
+                      Correção Monetária ({form.liquidacaoHonorarios.indiceCorrecao} • {form.liquidacaoHonorarios.correcaoAcumuladaPct}%)
+                    </td>
+                    <td className="pt-2.5 text-right font-semibold">
+                      +{formatCentsBRL(result.correcaoMonetariaCents)}
+                    </td>
+                  </tr>
+                )}
+                {result.jurosMoraCents > 0 && (
+                  <tr className="text-slate-600 dark:text-slate-300">
+                    <td colSpan={4} className="pt-1">
+                      Juros de Mora ({form.liquidacaoHonorarios.jurosMoraMensalPct}% a.m. × {form.liquidacaoHonorarios.mesesJurosMora}m)
+                    </td>
+                    <td className="pt-1 text-right font-semibold">
+                      +{formatCentsBRL(result.jurosMoraCents)}
+                    </td>
+                  </tr>
+                )}
                 <tr>
-                  <td colSpan={2} className="py-3 font-bold text-slate-900 dark:text-white">
-                    VALOR TOTAL DA CAUSA (LÍQUIDO P/ INICIAL)
+                  <td colSpan={4} className="py-3 font-extrabold text-slate-900 dark:text-white">
+                    TOTAL GERAL LIQUIDADO / VALOR DA CAUSA
                   </td>
-                  <td className="py-3 text-right text-base font-extrabold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                    {formatCurrency(calc.totalCauseValue)}
+                  <td className="py-3 text-right text-base font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatCentsBRL(result.totalGeralLiquidadoCents)}
                   </td>
                 </tr>
-                <tr className="text-slate-500">
-                  <td colSpan={2} className="pb-2">
-                    Honorários Sucumbenciais Estimados ({calc.sucumbenciaPct}% — Art. 791-A CLT)
+                <tr>
+                  <td colSpan={4} className="pb-2 font-bold text-emerald-700 dark:text-emerald-400">
+                    CRÉDITO LÍQUIDO ESTIMADO DO RECLAMANTE
                   </td>
-                  <td className="pb-2 text-right font-bold text-sky-600 dark:text-sky-400">
-                    {formatCurrency(calc.sucumbenciaFees)}
+                  <td className="pb-2 text-right font-extrabold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                    {formatCentsBRL(result.creditoLiquidoReclamanteCents)}
                   </td>
                 </tr>
               </tfoot>
             </table>
           </div>
-
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50 flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
-            <span>
-              Estimativa preliminar para liquidação de petição inicial (Art. 840, §1º, CLT) e acordos. Para liquidação definitiva de sentença no PJe-Calc, confira cartões de ponto, convenções coletivas (CCT) e evolução salarial.
-            </span>
-          </div>
         </div>
       </div>
+
+      {/* ==================== MODAL: TRAVA DE REVISÃO ANTES DE EXPORTAR ==================== */}
+      {pendingExportAction && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full border border-amber-300 dark:border-amber-800 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="h-5 w-5" />
+                <h3 className="text-base font-serif font-bold text-slate-900 dark:text-white">
+                  Campos Críticos Pendentes de Revisão Humana
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingExportAction(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Antes de exportar a memória de cálculo para peça/PDF, confira os seguintes campos preenchidos ou sinalizados pela IA:
+            </p>
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {pendingCriticalFields.map((f) => (
+                <div
+                  key={f.fieldPath}
+                  className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <span className="font-bold text-slate-900 dark:text-white block">{f.label}</span>
+                    <span className="text-[10px] text-amber-800 dark:text-amber-300">
+                      {f.conflict_note || `Confiança ${Math.round(f.confidence * 100)}% — revisão recomendada`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAiFieldStates((prev) => acceptSingleAiField(prev, f.fieldPath))}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                  >
+                    ✓ Confirmar
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPendingExportAction(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold cursor-pointer"
+              >
+                Voltar e Revisar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiFieldStates((prev) => acceptAllAiFields(prev));
+                  executeExport(pendingExportAction);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold cursor-pointer"
+              >
+                Confirmar Todos e Exportar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: LOG DE AUDITORIA DA EXTRAÇÃO ==================== */}
+      {showAuditModal && auditLog && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileSearch className="h-4 w-4 text-[#b8975a]" />
+                <span>Log de Auditoria da Extração IA</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAuditModal(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 text-xs bg-slate-50 dark:bg-slate-900/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 font-mono">
+              <div><strong>Arquivo:</strong> {auditLog.fileName} ({Math.round(auditLog.fileSizeBytes / 1024)} KB)</div>
+              <div className="break-all"><strong>SHA-256:</strong> {auditLog.fileHashSha256}</div>
+              <div><strong>Prompt:</strong> {auditLog.promptVersion}</div>
+              <div><strong>Motor / Modelo:</strong> {auditLog.engine} ({auditLog.modelUsed})</div>
+              <div><strong>Data/Hora:</strong> {new Date(auditLog.extractedAt).toLocaleString('pt-BR')}</div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase text-slate-500">
+                Campos Alterados Manualmente pelo Advogado ({auditLog.manualOverrides.length})
+              </h4>
+              {auditLog.manualOverrides.length === 0 ? (
+                <p className="text-xs text-slate-400">Nenhuma alteração manual registrada após a extração.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {auditLog.manualOverrides.map((ov, i) => (
+                    <div
+                      key={i}
+                      className="p-2.5 rounded-lg bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-900/60 text-[11px]"
+                    >
+                      <span className="font-bold text-slate-900 dark:text-white">{ov.fieldLabel}</span>{' '}
+                      <span className="text-slate-500">
+                        ({new Date(ov.changedAt).toLocaleTimeString('pt-BR')})
+                      </span>
+                      <div className="font-mono text-[10px] mt-0.5 text-slate-600 dark:text-slate-300">
+                        {String(ov.previousValue)} → <strong>{String(ov.newValue)}</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
