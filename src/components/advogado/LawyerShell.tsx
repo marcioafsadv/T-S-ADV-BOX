@@ -14,7 +14,6 @@ import {
   Menu,
   X,
   Wallet,
-  FolderCheck,
   Mic,
   Calculator,
   TrendingUp,
@@ -77,10 +76,10 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         match: (p, tab) => p === '/dashboard/advogado' && tab === 'processos',
       },
       {
-        label: 'Pasta do Cliente',
+        label: 'Clientes & Pastas',
         href: '/dashboard/advogado/pastas',
-        icon: FolderCheck,
-        match: (p) => p.startsWith('/dashboard/advogado/pastas'),
+        icon: Users,
+        match: (p, tab) => p.startsWith('/dashboard/advogado/pastas') || (p === '/dashboard/advogado' && tab === 'clientes'),
       },
       {
         label: 'Contrato & Procuração',
@@ -124,12 +123,6 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         href: '/dashboard/advogado/consulta',
         icon: Mic,
         match: (p) => p.startsWith('/dashboard/advogado/consulta'),
-      },
-      {
-        label: 'Clientes Cadastrados',
-        href: '/dashboard/advogado?tab=clientes',
-        icon: Users,
-        match: (p, tab) => p === '/dashboard/advogado' && tab === 'clientes',
       },
     ],
   },
@@ -177,7 +170,7 @@ function getBreadcrumbTitle(pathname: string, tab: string | null): string {
   if (pathname.startsWith('/dashboard/advogado/assinador')) return 'Assinador Eletrônico Jurídico (MP 2.200-2)';
   if (pathname.startsWith('/dashboard/advogado/ged')) return 'Banco de Peças & GED Jurídico';
   if (pathname.startsWith('/dashboard/advogado/honorarios')) return 'Controle de Honorários & Despesas';
-  if (pathname.startsWith('/dashboard/advogado/pastas')) return 'Organizador da Pasta do Cliente';
+  if (pathname.startsWith('/dashboard/advogado/pastas')) return 'Clientes & Pastas — Visão 360º';
   if (pathname.startsWith('/dashboard/advogado/consulta')) return 'Ata da Primeira Consulta';
   if (pathname.startsWith('/dashboard/advogado/calculadora')) return 'Central de Calculadoras Jurídicas (Cível, Penal, Bancária & Trabalhista)';
   if (pathname.startsWith('/dashboard/advogado/publicacoes')) return 'Recorte Digital OAB — Diário Oficial (DJEN CNJ)';

@@ -70,12 +70,16 @@ export default function LawyerDashboard() {
   });
 
   useEffect(() => {
-    if (tabParam === 'processos' || tabParam === 'clientes') {
-      setActiveTab(tabParam);
+    if (tabParam === 'clientes') {
+      router.replace('/dashboard/advogado/pastas');
+      return;
+    }
+    if (tabParam === 'processos') {
+      setActiveTab('processos');
     } else {
       setActiveTab('prazos');
     }
-  }, [tabParam]);
+  }, [tabParam, router]);
 
   // Estados de Dados
   const [deadlines, setDeadlines] = useState<PrazoFatal[]>([]);

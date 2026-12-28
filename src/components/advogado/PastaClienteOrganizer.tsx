@@ -15,20 +15,27 @@ import {
   Download,
   X,
   Database,
-  Sparkles,
   Camera,
   Save,
   FileSignature,
   UserRound,
   Building2,
-  ChevronDown,
-  ChevronUp,
   Calculator,
   Printer,
   ExternalLink,
+  Search,
+  Scale,
+  Calendar,
+  Wallet,
+  ShieldCheck,
+  ShieldAlert,
+  FolderPlus,
+  Users,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
-import { formatWhatsAppUrl } from '@/lib/businessDays';
+import { formatWhatsAppUrl, parseLocalDate } from '@/lib/businessDays';
 import {
   compressClientAvatar,
   countFilledProfileFields,
@@ -37,6 +44,7 @@ import {
   serializeFolderProfile,
   type ClientFolderProfile,
 } from '@/lib/clientFolderProfile';
+import { cleanFieldValue, normalizeClientName } from '@/lib/unifiedClientDirectory';
 import {
   deleteSavedCalculation,
   extractCalculationsFromFolder,
@@ -45,7 +53,15 @@ import {
 } from '@/lib/trabalhista/calculationHistory';
 import { calculateTrabalhistaLiquidation, formatCentsBRL } from '@/lib/trabalhista/calculatorEngine';
 import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
-import type { ClientFolder, ClienteCadastrado, FolderChecklistItem, FolderFileItem } from '@/lib/types';
+import type {
+  ClientFolder,
+  ClienteCadastrado,
+  FinancialEntry,
+  FolderChecklistItem,
+  FolderFileItem,
+  PrazoFatal,
+  ProcessoAtivo,
+} from '@/lib/types';
 
 const STORAGE_KEY = 'ts_advbox_client_folders_v1';
 
@@ -199,17 +215,75 @@ function computeStandardName(
   return `${num} - ${safeDoc} - ${safeClient}${ext}`;
 }
 
+function formatMoneyBRL(val: number): string {
+  return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+function buildFallbackProfileFromClient(client: ClienteCadastrado): ClientFolderProfile {
+  const cpfClean = cleanFieldValue(client.cpf_cnpj);
+  const isCorp = detectIsCorporate(client.client_name, cpfClean, client.client_type);
+  return {
+    clientType: isCorp ? 'corporate' : 'individual',
+    fullName: client.client_name || '',
+    rg: '',
+    cpfCnpj: cpfClean,
+    nationality: 'brasileiro(a)',
+    maritalStatus: 'casado(a)',
+    profession: '',
+    email: cleanFieldValue(client.client_email),
+    phone: cleanFieldValue(client.client_phone),
+    address: cleanFieldValue(client.address),
+    opposingParty: '',
+    avatarUrl: '',
+    legalRepName: '',
+    legalRepRole: 'sócio(a) administrador(a)',
+    legalRepCpf: '',
+    legalRepRg: '',
+    stateRegistration: '',
+    linkedClientId: client.id,
+    freeNotes: '',
+  };
+}
+
+interface UnifiedClientItem {
+  key: string;
+  displayName: string;
+  normName: string;
+  client: ClienteCadastrado | null;
+  folder: ClientFolder | null;
+  baseProfile: ClientFolderProfile;
+  clientType: 'individual' | 'corporate';
+  lawsuits: ProcessoAtivo[];
+  deadlines: PrazoFatal[];
+  pendingDeadlinesCount: number;
+  financials: FinancialEntry[];
+  folderPct: number;
+  folderDone: number;
+  folderTotal: number;
+}
+
+type DetailTab = 'ficha' | 'processos' | 'pasta' | 'financeiro';
+type ListFilter = 'all' | 'individual' | 'corporate' | 'com_pasta' | 'com_processos';
+
 export default function PastaClienteOrganizer() {
   const router = useRouter();
   const [folders, setFolders] = useState<ClientFolder[]>([]);
   const [clients, setClients] = useState<ClienteCadastrado[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [lawsuits, setLawsuits] = useState<ProcessoAtivo[]>([]);
+  const [deadlines, setDeadlines] = useState<PrazoFatal[]>([]);
+  const [financialEntries, setFinancialEntries] = useState<FinancialEntry[]>([]);
+
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTab>('ficha');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [listFilter, setListFilter] = useState<ListFilter>('all');
+  const [activateCaseType, setActivateCaseType] = useState('Cível Geral');
+
   const [loading, setLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
   const [pjePreviewHtml, setPjePreviewHtml] = useState<string | null>(null);
   const [calcRefreshTick, setCalcRefreshTick] = useState(0);
 
-  // Guardamos objetos File reais em memória durante a sessão para permitir download renomeado!
   const fileBlobsRef = useRef<Map<string, File>>(new Map());
   const clientUserIdsRef = useRef<Map<string, string>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -219,21 +293,25 @@ export default function PastaClienteOrganizer() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
   const [copiedNames, setCopiedNames] = useState(false);
+  const [copiedCnj, setCopiedCnj] = useState<string | null>(null);
 
-  // Ficha Cadastral Completa do Cliente (por pasta)
+  // Rascunhos de ficha cadastral por key do cliente unificado
   const [profileDrafts, setProfileDrafts] = useState<Record<string, ClientFolderProfile>>({});
-  const [showDossierFields, setShowDossierFields] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savedProfileFeedback, setSavedProfileFeedback] = useState(false);
-  const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
+  const [activatingFolder, setActivatingFolder] = useState(false);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
-  // Modal Nova Pasta
+  // Modal: Novo Cliente / Pasta Unificado
   const [showNewModal, setShowNewModal] = useState(false);
   const [newClientType, setNewClientType] = useState<'individual' | 'corporate'>('individual');
   const [newClientName, setNewClientName] = useState('');
+  const [newClientCpfCnpj, setNewClientCpfCnpj] = useState('');
+  const [newClientEmail, setNewClientEmail] = useState('');
   const [newClientWa, setNewClientWa] = useState('');
   const [newCaseType, setNewCaseType] = useState('Trabalhista');
-  const [newLinkedClientId, setNewLinkedClientId] = useState('');
+  const [newAlsoPortalAccount, setNewAlsoPortalAccount] = useState(true);
+  const [creatingNew, setCreatingNew] = useState(false);
 
   const saveLocal = (next: ClientFolder[]) => {
     try {
@@ -246,42 +324,89 @@ export default function PastaClienteOrganizer() {
   useEffect(() => {
     const loadAll = async () => {
       setLoading(true);
+      let loadedFolders: ClientFolder[] = [];
+      let loadedClients: ClienteCadastrado[] = [];
+
       if (isSupabaseConfigured) {
+        // 1. Clientes cadastrados
         try {
           const { data: dbClients } = await supabase
             .from('clients')
-            .select('id, user_id, cpf_cnpj, address, client_type, created_at, users(id, full_name, email, phone, lgpd_consent)');
+            .select(
+              'id, user_id, cpf_cnpj, address, client_type, created_at, users(id, full_name, email, phone, lgpd_consent)'
+            )
+            .order('created_at', { ascending: false });
           if (dbClients) {
             const uidMap = new Map<string, string>();
-            setClients(
-              dbClients.map((c: Record<string, unknown>) => {
-                const rawU = c.users as
-                  | { id?: string; full_name?: string; email?: string; phone?: string; lgpd_consent?: boolean }
-                  | { id?: string; full_name?: string; email?: string; phone?: string; lgpd_consent?: boolean }[]
-                  | null;
-                const u = Array.isArray(rawU) ? rawU[0] : rawU;
-                const cid = String(c.id);
-                const uid = u?.id ? String(u.id) : c.user_id ? String(c.user_id) : '';
-                if (uid) uidMap.set(cid, uid);
-                return {
-                  id: cid,
-                  client_name: u?.full_name || 'Cliente',
-                  client_email: u?.email || '',
-                  client_phone: u?.phone || '',
-                  cpf_cnpj: String(c.cpf_cnpj || ''),
-                  address: c.address ? String(c.address) : '',
-                  client_type: c.client_type === 'corporate' ? 'corporate' : 'individual',
-                  lgpd_consent: !!u?.lgpd_consent,
-                  created_at: String(c.created_at || ''),
-                };
-              })
-            );
+            loadedClients = dbClients.map((c: Record<string, unknown>) => {
+              const rawU = c.users as
+                | { id?: string; full_name?: string; email?: string; phone?: string; lgpd_consent?: boolean }
+                | { id?: string; full_name?: string; email?: string; phone?: string; lgpd_consent?: boolean }[]
+                | null;
+              const u = Array.isArray(rawU) ? rawU[0] : rawU;
+              const cid = String(c.id);
+              const uid = u?.id ? String(u.id) : c.user_id ? String(c.user_id) : '';
+              if (uid) uidMap.set(cid, uid);
+              return {
+                id: cid,
+                client_name: u?.full_name || 'Cliente',
+                client_email: u?.email || '',
+                client_phone: u?.phone || '',
+                cpf_cnpj: String(c.cpf_cnpj || ''),
+                address: c.address ? String(c.address) : '',
+                client_type: c.client_type === 'corporate' ? 'corporate' : 'individual',
+                lgpd_consent: !!u?.lgpd_consent,
+                created_at: String(c.created_at || ''),
+              };
+            });
             clientUserIdsRef.current = uidMap;
+            setClients(loadedClients);
           }
         } catch {
           // ignora
         }
 
+        // 2. Processos ativos
+        try {
+          const { data: dbLawsuits } = await supabase
+            .from('lawsuits')
+            .select(
+              'id, process_number, court, comarca, lawsuit_class, status, client_id, value_of_cause, distribution_date, active_parties, passive_parties'
+            );
+          if (dbLawsuits) {
+            setLawsuits(dbLawsuits as ProcessoAtivo[]);
+          }
+        } catch {
+          // ignora
+        }
+
+        // 3. Prazos & Audiências
+        try {
+          const { data: dbPrazos } = await supabase
+            .from('prazos_fatais')
+            .select('*')
+            .order('data_fatal', { ascending: true });
+          if (dbPrazos) {
+            setDeadlines(dbPrazos as PrazoFatal[]);
+          }
+        } catch {
+          // ignora
+        }
+
+        // 4. Honorários / Lançamentos financeiros
+        try {
+          const { data: dbFin } = await supabase
+            .from('financial_entries')
+            .select('*')
+            .order('due_date', { ascending: false });
+          if (dbFin) {
+            setFinancialEntries(dbFin as FinancialEntry[]);
+          }
+        } catch {
+          // fallback local abaixo se não existir
+        }
+
+        // 5. Pastas de Clientes
         try {
           const { data, error } = await supabase
             .from('client_folders')
@@ -289,27 +414,39 @@ export default function PastaClienteOrganizer() {
             .order('updated_at', { ascending: false });
           if (error) throw error;
           setStorageMode('supabase');
-          const mapped = (data || []) as ClientFolder[];
-          setFolders(mapped);
-          if (mapped[0]) setSelectedId(mapped[0].id);
-          setLoading(false);
-          return;
+          loadedFolders = (data || []) as ClientFolder[];
+          setFolders(loadedFolders);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           console.warn('Tabela client_folders indisponível, usando modo local:', msg);
+          setStorageMode('local');
+          try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+              loadedFolders = JSON.parse(raw) as ClientFolder[];
+              setFolders(loadedFolders);
+            }
+          } catch {
+            loadedFolders = [];
+          }
+        }
+      } else {
+        setStorageMode('local');
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            loadedFolders = JSON.parse(raw) as ClientFolder[];
+            setFolders(loadedFolders);
+          }
+        } catch {
+          loadedFolders = [];
         }
       }
 
-      setStorageMode('local');
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed: ClientFolder[] = JSON.parse(raw);
-          setFolders(parsed);
-          if (parsed[0]) setSelectedId(parsed[0].id);
-        }
-      } catch {
-        setFolders([]);
+      if (loadedFolders[0]) {
+        setSelectedKey(`folder:${loadedFolders[0].id}`);
+      } else if (loadedClients[0]) {
+        setSelectedKey(`client:${loadedClients[0].id}`);
       }
       setLoading(false);
     };
@@ -317,100 +454,223 @@ export default function PastaClienteOrganizer() {
     loadAll();
   }, []);
 
-  const selectedFolder = useMemo(
-    () => folders.find((f) => f.id === selectedId) || folders[0] || null,
-    [folders, selectedId]
+  // Lista unificada (todos os clientes cadastrados + todas as pastas, sem duplicidade)
+  const unifiedClients = useMemo<UnifiedClientItem[]>(() => {
+    const matchedClientIds = new Set<string>();
+    const items: UnifiedClientItem[] = [];
+
+    const buildLinkedData = (
+      client: ClienteCadastrado | null,
+      displayName: string
+    ): {
+      linkedLawsuits: ProcessoAtivo[];
+      linkedDeadlines: PrazoFatal[];
+      linkedFinancials: FinancialEntry[];
+    } => {
+      const norm = normalizeClientName(displayName);
+      const linkedLawsuits = lawsuits.filter((l) => {
+        if (client?.id && l.client_id === client.id) return true;
+        if (!norm) return false;
+        const activeNorm = normalizeClientName(l.active_parties || '');
+        const passiveNorm = normalizeClientName(l.passive_parties || '');
+        return (
+          (activeNorm && (activeNorm.includes(norm) || norm.includes(activeNorm))) ||
+          (passiveNorm && (passiveNorm.includes(norm) || norm.includes(passiveNorm)))
+        );
+      });
+
+      const procDigitsSet = new Set(
+        linkedLawsuits.map((l) => (l.process_number || '').replace(/\D/g, '')).filter(Boolean)
+      );
+
+      const linkedDeadlines = deadlines.filter((d) => {
+        const dDigits = (d.processo_numero || '').replace(/\D/g, '');
+        if (dDigits && procDigitsSet.has(dDigits)) return true;
+        if (norm && d.cliente_nome) {
+          const cn = normalizeClientName(d.cliente_nome);
+          if (cn === norm || cn.includes(norm) || norm.includes(cn)) return true;
+        }
+        if (norm && d.titulo) {
+          const tn = normalizeClientName(d.titulo);
+          if (norm.length >= 6 && tn.includes(norm)) return true;
+        }
+        return false;
+      });
+
+      const linkedFinancials = financialEntries.filter((fe) => {
+        const feDigits = (fe.process_number || '').replace(/\D/g, '');
+        if (feDigits && procDigitsSet.has(feDigits)) return true;
+        if (norm && fe.client_name) {
+          const fn = normalizeClientName(fe.client_name);
+          if (fn === norm || fn.includes(norm) || norm.includes(fn)) return true;
+        }
+        return false;
+      });
+
+      return { linkedLawsuits, linkedDeadlines, linkedFinancials };
+    };
+
+    // 1. Primeiro processa todas as pastas existentes (casando com o cliente cadastrado correspondente)
+    for (const folder of folders) {
+      const parsedWithoutClient = parseFolderProfile(folder, null);
+      const normFolder = normalizeClientName(parsedWithoutClient.fullName || folder.client_name);
+
+      const matchedClient =
+        (parsedWithoutClient.linkedClientId
+          ? clients.find((c) => c.id === parsedWithoutClient.linkedClientId)
+          : undefined) ||
+        clients.find((c) => normalizeClientName(c.client_name) === normFolder) ||
+        clients.find((c) => {
+          const nc = normalizeClientName(c.client_name);
+          return nc.length >= 5 && normFolder.length >= 5 && (nc.includes(normFolder) || normFolder.includes(nc));
+        }) ||
+        null;
+
+      if (matchedClient) matchedClientIds.add(matchedClient.id);
+
+      const baseProfile = parseFolderProfile(folder, matchedClient);
+      const displayName = baseProfile.fullName || folder.client_name;
+      const { linkedLawsuits, linkedDeadlines, linkedFinancials } = buildLinkedData(
+        matchedClient,
+        displayName
+      );
+      const total = folder.checklist.length;
+      const done = folder.checklist.filter((c) => c.checked).length;
+      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+      items.push({
+        key: `folder:${folder.id}`,
+        displayName,
+        normName: normalizeClientName(displayName),
+        client: matchedClient,
+        folder,
+        baseProfile,
+        clientType: baseProfile.clientType,
+        lawsuits: linkedLawsuits,
+        deadlines: linkedDeadlines,
+        pendingDeadlinesCount: linkedDeadlines.filter((d) => d.status === 'PENDENTE').length,
+        financials: linkedFinancials,
+        folderPct: pct,
+        folderDone: done,
+        folderTotal: total,
+      });
+    }
+
+    // 2. Adiciona todos os demais clientes cadastrados que ainda não têm pasta criada
+    for (const client of clients) {
+      if (matchedClientIds.has(client.id)) continue;
+      const baseProfile = buildFallbackProfileFromClient(client);
+      const displayName = baseProfile.fullName || client.client_name;
+      const { linkedLawsuits, linkedDeadlines, linkedFinancials } = buildLinkedData(
+        client,
+        displayName
+      );
+
+      items.push({
+        key: `client:${client.id}`,
+        displayName,
+        normName: normalizeClientName(displayName),
+        client,
+        folder: null,
+        baseProfile,
+        clientType: baseProfile.clientType,
+        lawsuits: linkedLawsuits,
+        deadlines: linkedDeadlines,
+        pendingDeadlinesCount: linkedDeadlines.filter((d) => d.status === 'PENDENTE').length,
+        financials: linkedFinancials,
+        folderPct: 0,
+        folderDone: 0,
+        folderTotal: 0,
+      });
+    }
+
+    // Ordenação: quem tem pasta ativa primeiro, depois alfabético
+    return items.sort((a, b) => {
+      if (a.folder && !b.folder) return -1;
+      if (!a.folder && b.folder) return 1;
+      if (a.lawsuits.length !== b.lawsuits.length) return b.lawsuits.length - a.lawsuits.length;
+      return a.displayName.localeCompare(b.displayName, 'pt-BR');
+    });
+  }, [folders, clients, lawsuits, deadlines, financialEntries]);
+
+  // Filtro da lista esquerda
+  const filteredClients = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
+    return unifiedClients.filter((item) => {
+      if (listFilter === 'individual' && item.clientType !== 'individual') return false;
+      if (listFilter === 'corporate' && item.clientType !== 'corporate') return false;
+      if (listFilter === 'com_pasta' && !item.folder) return false;
+      if (listFilter === 'com_processos' && item.lawsuits.length === 0) return false;
+
+      if (q) {
+        const procNumbers = item.lawsuits.map((l) => l.process_number).join(' ');
+        const hay = `${item.displayName} ${item.baseProfile.cpfCnpj} ${item.baseProfile.email} ${item.baseProfile.phone} ${item.folder?.case_type || ''} ${procNumbers}`.toLowerCase();
+        const matchText = hay.includes(q);
+        const matchDigits =
+          qDigits.length >= 3 &&
+          `${item.baseProfile.cpfCnpj} ${item.baseProfile.phone} ${procNumbers}`
+            .replace(/\D/g, '')
+            .includes(qDigits);
+        if (!matchText && !matchDigits) return false;
+      }
+      return true;
+    });
+  }, [unifiedClients, listFilter, searchTerm]);
+
+  const selectedItem = useMemo(
+    () =>
+      unifiedClients.find((i) => i.key === selectedKey) ||
+      filteredClients[0] ||
+      unifiedClients[0] ||
+      null,
+    [unifiedClients, filteredClients, selectedKey]
   );
 
-  // Encontra cliente correspondente na base para pré-preencher a ficha caso ainda esteja vazia
-  const findMatchingClient = (folder: ClientFolder): ClienteCadastrado | null => {
-    const target = folder.client_name.trim().toLowerCase();
-    return (
-      clients.find((c) => c.client_name.trim().toLowerCase() === target) ||
-      clients.find((c) => {
-        const cn = c.client_name.trim().toLowerCase();
-        return cn.includes(target) || target.includes(cn);
-      }) ||
-      null
-    );
-  };
+  const selectedFolder = selectedItem?.folder || null;
 
   const activeProfile: ClientFolderProfile | null = useMemo(() => {
-    if (!selectedFolder) return null;
-    if (profileDrafts[selectedFolder.id]) return profileDrafts[selectedFolder.id];
-    const matched = clients.find(
-      (c) => c.client_name.trim().toLowerCase() === selectedFolder.client_name.trim().toLowerCase()
-    );
-    return parseFolderProfile(selectedFolder, matched || null);
-  }, [selectedFolder, profileDrafts, clients]);
+    if (!selectedItem) return null;
+    return profileDrafts[selectedItem.key] || selectedItem.baseProfile;
+  }, [selectedItem, profileDrafts]);
+
+  // KPIs globais
+  const kpis = useMemo(() => {
+    const totalClientes = unifiedClients.length;
+    const totalPf = unifiedClients.filter((i) => i.clientType === 'individual').length;
+    const totalPj = unifiedClients.filter((i) => i.clientType === 'corporate').length;
+    const pastasAtivas = folders.length;
+    const pastasCompletas = folders.filter(
+      (f) => f.checklist.length > 0 && f.checklist.every((c) => c.checked)
+    ).length;
+    const mediaPct =
+      folders.length > 0
+        ? Math.round(
+            folders.reduce((acc, f) => {
+              const tot = f.checklist.length;
+              const done = f.checklist.filter((c) => c.checked).length;
+              return acc + (tot > 0 ? (done / tot) * 100 : 0);
+            }, 0) / folders.length
+          )
+        : 0;
+    const totalProcessos = lawsuits.length;
+    const prazosAbertos = deadlines.filter((d) => d.status === 'PENDENTE').length;
+    return {
+      totalClientes,
+      totalPf,
+      totalPj,
+      pastasAtivas,
+      pastasCompletas,
+      mediaPct,
+      totalProcessos,
+      prazosAbertos,
+    };
+  }, [unifiedClients, folders, lawsuits, deadlines]);
 
   const updateActiveProfileField = (patch: Partial<ClientFolderProfile>) => {
-    if (!selectedFolder || !activeProfile) return;
+    if (!selectedItem || !activeProfile) return;
     const nextProfile: ClientFolderProfile = { ...activeProfile, ...patch };
-    setProfileDrafts((prev) => ({ ...prev, [selectedFolder.id]: nextProfile }));
-  };
-
-  const handleSaveClientProfile = async (overrideProfile?: ClientFolderProfile) => {
-    if (!selectedFolder) return;
-    const prof = overrideProfile || activeProfile;
-    if (!prof) return;
-    setSavingProfile(true);
-    try {
-      const updatedFolder: ClientFolder = {
-        ...selectedFolder,
-        client_name: prof.fullName.trim() || selectedFolder.client_name,
-        client_whatsapp: prof.phone.trim(),
-        notes: serializeFolderProfile(prof),
-      };
-      await persistFolderUpdate(updatedFolder);
-
-      // Também espelha endereço/CPF/tipo em public.clients e telefone/e-mail em public.users
-      const matched = findMatchingClient(updatedFolder);
-      if (isSupabaseConfigured && matched?.id) {
-        const clientPatch: Record<string, string> = {
-          client_type: prof.clientType,
-        };
-        if (prof.address.trim()) clientPatch.address = prof.address.trim();
-        if (prof.cpfCnpj.trim() && (!matched.cpf_cnpj || matched.cpf_cnpj.startsWith('PEND-'))) {
-          clientPatch.cpf_cnpj = prof.cpfCnpj.trim().slice(0, 20);
-        }
-        await supabase.from('clients').update(clientPatch).eq('id', matched.id);
-
-        const linkedUserId = clientUserIdsRef.current.get(matched.id);
-        if (linkedUserId) {
-          const userPatch: Record<string, string> = {};
-          if (prof.phone.trim()) userPatch.phone = prof.phone.trim();
-          if (prof.email.trim() && !prof.email.endsWith('.local')) {
-            userPatch.email = prof.email.trim();
-          }
-          if (Object.keys(userPatch).length > 0) {
-            await supabase.from('users').update(userPatch).eq('id', linkedUserId);
-          }
-        }
-      }
-
-      setProfileDrafts((prev) => {
-        const next = { ...prev };
-        delete next[selectedFolder.id];
-        return next;
-      });
-      setSavedProfileFeedback(true);
-      setTimeout(() => setSavedProfileFeedback(false), 2500);
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleAvatarUpload = async (file: File | null) => {
-    if (!file || !selectedFolder || !activeProfile) return;
-    try {
-      const dataUrl = await compressClientAvatar(file);
-      const nextProf: ClientFolderProfile = { ...activeProfile, avatarUrl: dataUrl };
-      updateActiveProfileField({ avatarUrl: dataUrl });
-      await handleSaveClientProfile(nextProf);
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Erro ao carregar foto do cliente.');
-    }
+    setProfileDrafts((prev) => ({ ...prev, [selectedItem.key]: nextProfile }));
   };
 
   const persistFolderUpdate = async (updated: ClientFolder) => {
@@ -437,81 +697,266 @@ export default function PastaClienteOrganizer() {
     }
   };
 
-  // KPIs
-  const kpis = useMemo(() => {
-    const total = folders.length;
-    let completas = 0;
-    let faltando = 0;
-    let sumPct = 0;
+  // Garante a existência de uma pasta para o cliente selecionado (cria automaticamente se ainda não existir)
+  const ensureFolderForItem = async (
+    item: UnifiedClientItem,
+    profileToSave: ClientFolderProfile,
+    caseTypeOverride?: string
+  ): Promise<ClientFolder | null> => {
+    if (item.folder) return item.folder;
 
-    folders.forEach((f) => {
-      const totalItems = f.checklist.length;
-      const doneItems = f.checklist.filter((c) => c.checked).length;
-      const missing = Math.max(0, totalItems - doneItems);
-      faltando += missing;
-      const pct = totalItems > 0 ? Math.round((doneItems / totalItems) * 100) : 0;
-      sumPct += pct;
-      if (totalItems > 0 && missing === 0) completas += 1;
-    });
-
-    const mediaPct = total > 0 ? Math.round(sumPct / total) : 0;
-    return { total, completas, faltando, mediaPct };
-  }, [folders]);
-
-  const handleCreateFolder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newClientName.trim()) return;
-
+    const chosenCaseType =
+      caseTypeOverride ||
+      (profileToSave.clientType === 'corporate' ? 'Empresarial / Pessoa Jurídica' : activateCaseType || 'Cível Geral');
     const nowIso = new Date().toISOString();
-    const checklist = makeChecklist(newCaseType);
-    const linkedClient = newLinkedClientId
-      ? clients.find((c) => c.id === newLinkedClientId) || null
-      : null;
-    const resolvedCpf =
-      linkedClient?.cpf_cnpj && !linkedClient.cpf_cnpj.startsWith('PEND-')
-        ? linkedClient.cpf_cnpj
-        : '';
-    const resolvedType: 'individual' | 'corporate' =
-      newClientType === 'corporate' ||
-      detectIsCorporate(newClientName.trim(), resolvedCpf, linkedClient?.client_type)
-        ? 'corporate'
-        : 'individual';
-
-    const initialNotes = serializeFolderProfile({
-      clientType: resolvedType,
-      fullName: newClientName.trim(),
-      rg: '',
-      cpfCnpj: resolvedCpf,
-      nationality: 'brasileiro(a)',
-      maritalStatus: 'casado(a)',
-      profession: '',
-      email:
-        linkedClient?.client_email && !linkedClient.client_email.endsWith('.local')
-          ? linkedClient.client_email
-          : '',
-      phone: newClientWa.trim() || linkedClient?.client_phone || '',
-      address: linkedClient?.address || '',
-      opposingParty: '',
-      avatarUrl: '',
-      legalRepName: '',
-      legalRepRole: 'sócio(a) administrador(a)',
-      legalRepCpf: '',
-      legalRepRg: '',
-      stateRegistration: '',
-      linkedClientId: linkedClient?.id || '',
-      freeNotes: '',
-    });
-
     const payload = {
-      client_name: newClientName.trim(),
-      client_whatsapp: newClientWa.trim(),
-      case_type: newCaseType,
-      checklist,
+      client_name: profileToSave.fullName.trim() || item.displayName,
+      client_whatsapp: profileToSave.phone.trim(),
+      case_type: chosenCaseType,
+      checklist: makeChecklist(chosenCaseType),
       files: [] as FolderFileItem[],
-      notes: initialNotes,
+      notes: serializeFolderProfile({
+        ...profileToSave,
+        linkedClientId: item.client?.id || profileToSave.linkedClientId || '',
+      }),
     };
 
+    if (storageMode === 'supabase') {
+      const { data, error } = await supabase
+        .from('client_folders')
+        .insert(payload)
+        .select()
+        .single();
+      if (error) throw error;
+      const created = data as ClientFolder;
+      setFolders((prev) => [created, ...prev]);
+      setSelectedKey(`folder:${created.id}`);
+      return created;
+    }
+
+    const created: ClientFolder = {
+      id: `folder-${Date.now()}`,
+      ...payload,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    const next = [created, ...folders];
+    setFolders(next);
+    saveLocal(next);
+    setSelectedKey(`folder:${created.id}`);
+    return created;
+  };
+
+  const handleActivateFolderForSelected = async (caseTypeChoice?: string) => {
+    if (!selectedItem || !activeProfile) return;
+    setActivatingFolder(true);
     try {
+      await ensureFolderForItem(selectedItem, activeProfile, caseTypeChoice || activateCaseType);
+    } catch (err: unknown) {
+      alert('Erro ao ativar pasta: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setActivatingFolder(false);
+    }
+  };
+
+  const handleSaveClientProfile = async (overrideProfile?: ClientFolderProfile) => {
+    if (!selectedItem) return;
+    const prof = overrideProfile || activeProfile;
+    if (!prof) return;
+    setSavingProfile(true);
+    try {
+      const linkedId = selectedItem.client?.id || prof.linkedClientId || '';
+      const profToPersist: ClientFolderProfile = { ...prof, linkedClientId: linkedId };
+
+      // 1. Cria ou atualiza a pasta em client_folders (garantindo foto, RG, estado civil, profissão, PJ etc.)
+      if (selectedItem.folder) {
+        const updatedFolder: ClientFolder = {
+          ...selectedItem.folder,
+          client_name: profToPersist.fullName.trim() || selectedItem.folder.client_name,
+          client_whatsapp: profToPersist.phone.trim(),
+          notes: serializeFolderProfile(profToPersist),
+        };
+        await persistFolderUpdate(updatedFolder);
+      } else {
+        await ensureFolderForItem(selectedItem, profToPersist);
+      }
+
+      // 2. Espelha em public.clients e public.users se o cliente existir no portal
+      if (isSupabaseConfigured && selectedItem.client?.id) {
+        const clientPatch: Record<string, string> = {
+          client_type: profToPersist.clientType,
+        };
+        if (profToPersist.address.trim()) clientPatch.address = profToPersist.address.trim();
+        if (profToPersist.cpfCnpj.trim()) {
+          clientPatch.cpf_cnpj = profToPersist.cpfCnpj.trim().slice(0, 20);
+        }
+        await supabase.from('clients').update(clientPatch).eq('id', selectedItem.client.id);
+
+        const linkedUserId = clientUserIdsRef.current.get(selectedItem.client.id);
+        if (linkedUserId) {
+          const userPatch: Record<string, string> = {};
+          if (profToPersist.fullName.trim()) userPatch.full_name = profToPersist.fullName.trim();
+          if (profToPersist.phone.trim()) userPatch.phone = profToPersist.phone.trim();
+          if (profToPersist.email.trim() && !profToPersist.email.endsWith('.local')) {
+            userPatch.email = profToPersist.email.trim();
+          }
+          if (Object.keys(userPatch).length > 0) {
+            await supabase.from('users').update(userPatch).eq('id', linkedUserId);
+          }
+        }
+
+        // Atualiza lista local de clients
+        setClients((prev) =>
+          prev.map((c) =>
+            c.id === selectedItem.client?.id
+              ? {
+                  ...c,
+                  client_name: profToPersist.fullName.trim() || c.client_name,
+                  client_phone: profToPersist.phone.trim() || c.client_phone,
+                  client_email: profToPersist.email.trim() || c.client_email,
+                  cpf_cnpj: profToPersist.cpfCnpj.trim() || c.cpf_cnpj,
+                  address: profToPersist.address.trim() || c.address,
+                  client_type: profToPersist.clientType,
+                }
+              : c
+          )
+        );
+      }
+
+      setProfileDrafts((prev) => {
+        const next = { ...prev };
+        delete next[selectedItem.key];
+        return next;
+      });
+      setSavedProfileFeedback(true);
+      setTimeout(() => setSavedProfileFeedback(false), 2500);
+    } catch (err: unknown) {
+      alert('Erro ao salvar ficha: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleAvatarUpload = async (file: File | null) => {
+    if (!file || !selectedItem || !activeProfile) return;
+    try {
+      const dataUrl = await compressClientAvatar(file);
+      const nextProf: ClientFolderProfile = { ...activeProfile, avatarUrl: dataUrl };
+      updateActiveProfileField({ avatarUrl: dataUrl });
+      await handleSaveClientProfile(nextProf);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Erro ao carregar foto do cliente.');
+    }
+  };
+
+  const handleCreateClientOrFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newClientName.trim()) return;
+    setCreatingNew(true);
+
+    try {
+      let createdClientId = '';
+      const cleanName = newClientName.trim();
+      const cleanCpf = newClientCpfCnpj.trim();
+      const cleanEmail = newClientEmail.trim();
+      const cleanPhone = newClientWa.trim();
+      const resolvedType: 'individual' | 'corporate' =
+        newClientType === 'corporate' || detectIsCorporate(cleanName, cleanCpf, newClientType)
+          ? 'corporate'
+          : 'individual';
+
+      // 1. Se marcado para cadastrar também no portal (e tiver e-mail + CPF/CNPJ), cria via /api/admin/create-client
+      if (isSupabaseConfigured && newAlsoPortalAccount && cleanEmail && cleanCpf) {
+        const res = await fetch('/api/admin/create-client', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: cleanName,
+            email: cleanEmail,
+            phone: cleanPhone,
+            cpfCnpj: cleanCpf,
+            clientType: resolvedType,
+          }),
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(resData.error || 'Erro ao criar cadastro do cliente no portal.');
+        }
+
+        // Recarrega o registro recém-criado em public.clients
+        const { data: freshClients } = await supabase
+          .from('clients')
+          .select(
+            'id, user_id, cpf_cnpj, address, client_type, created_at, users(id, full_name, email, phone, lgpd_consent)'
+          )
+          .order('created_at', { ascending: false });
+        if (freshClients) {
+          const uidMap = new Map<string, string>();
+          const mapped: ClienteCadastrado[] = freshClients.map((c: Record<string, unknown>) => {
+            const rawU = c.users as
+              | { id?: string; full_name?: string; email?: string; phone?: string; lgpd_consent?: boolean }
+              | { id?: string; full_name?: string; email?: string; phone?: string; lgpd_consent?: boolean }[]
+              | null;
+            const u = Array.isArray(rawU) ? rawU[0] : rawU;
+            const cid = String(c.id);
+            const uid = u?.id ? String(u.id) : c.user_id ? String(c.user_id) : '';
+            if (uid) uidMap.set(cid, uid);
+            return {
+              id: cid,
+              client_name: u?.full_name || 'Cliente',
+              client_email: u?.email || '',
+              client_phone: u?.phone || '',
+              cpf_cnpj: String(c.cpf_cnpj || ''),
+              address: c.address ? String(c.address) : '',
+              client_type: (c.client_type === 'corporate' ? 'corporate' : 'individual') as
+                | 'individual'
+                | 'corporate',
+              lgpd_consent: !!u?.lgpd_consent,
+              created_at: String(c.created_at || ''),
+            };
+          });
+          clientUserIdsRef.current = uidMap;
+          setClients(mapped);
+          const foundNew = mapped.find(
+            (c) => normalizeClientName(c.client_name) === normalizeClientName(cleanName)
+          );
+          if (foundNew) createdClientId = foundNew.id;
+        }
+      }
+
+      // 2. Cria a Pasta com checklist automático
+      const nowIso = new Date().toISOString();
+      const initialNotes = serializeFolderProfile({
+        clientType: resolvedType,
+        fullName: cleanName,
+        rg: '',
+        cpfCnpj: cleanCpf,
+        nationality: 'brasileiro(a)',
+        maritalStatus: 'casado(a)',
+        profession: '',
+        email: cleanEmail,
+        phone: cleanPhone,
+        address: '',
+        opposingParty: '',
+        avatarUrl: '',
+        legalRepName: '',
+        legalRepRole: 'sócio(a) administrador(a)',
+        legalRepCpf: '',
+        legalRepRg: '',
+        stateRegistration: '',
+        linkedClientId: createdClientId,
+        freeNotes: '',
+      });
+
+      const payload = {
+        client_name: cleanName,
+        client_whatsapp: cleanPhone,
+        case_type: newCaseType,
+        checklist: makeChecklist(newCaseType),
+        files: [] as FolderFileItem[],
+        notes: initialNotes,
+      };
+
       if (storageMode === 'supabase') {
         const { data, error } = await supabase
           .from('client_folders')
@@ -521,7 +966,7 @@ export default function PastaClienteOrganizer() {
         if (error) throw error;
         const created = data as ClientFolder;
         setFolders((prev) => [created, ...prev]);
-        setSelectedId(created.id);
+        setSelectedKey(`folder:${created.id}`);
       } else {
         const created: ClientFolder = {
           id: `folder-${Date.now()}`,
@@ -532,86 +977,146 @@ export default function PastaClienteOrganizer() {
         const next = [created, ...folders];
         setFolders(next);
         saveLocal(next);
-        setSelectedId(created.id);
+        setSelectedKey(`folder:${created.id}`);
       }
 
       setNewClientType('individual');
       setNewClientName('');
+      setNewClientCpfCnpj('');
+      setNewClientEmail('');
       setNewClientWa('');
-      setNewLinkedClientId('');
       setShowNewModal(false);
+      setDetailTab('ficha');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      alert('Erro ao criar pasta: ' + msg);
+      alert('Erro ao cadastrar cliente/pasta: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCreatingNew(false);
     }
   };
 
-  const handleDeleteFolder = async (folder: ClientFolder) => {
-    const ok = confirm(
-      `Deseja excluir permanentemente a pasta de "${folder.client_name}"?\n\nOs dados da ficha e o checklist desta pasta serão removidos (processos e clientes cadastrados no portal permanecem intactos).`
-    );
-    if (!ok) return;
+  const deleteFolderOnly = async (folder: ClientFolder) => {
+    if (storageMode === 'supabase') {
+      const { data: deletedRows, error } = await supabase
+        .from('client_folders')
+        .delete()
+        .eq('id', folder.id)
+        .select('id');
 
-    setDeletingFolderId(folder.id);
+      if (error) throw error;
+
+      if (!deletedRows || deletedRows.length === 0) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        const res = await fetch(`/api/client-folders/${encodeURIComponent(folder.id)}`, {
+          method: 'DELETE',
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(resData.error || 'Sem permissão para excluir a pasta no banco.');
+        }
+      }
+    }
+
+    const next = folders.filter((f) => f.id !== folder.id);
+    setFolders(next);
     try {
-      if (storageMode === 'supabase') {
-        const { data: deletedRows, error } = await supabase
-          .from('client_folders')
-          .delete()
-          .eq('id', folder.id)
-          .select('id');
+      const rawLocal = localStorage.getItem(STORAGE_KEY);
+      if (rawLocal) {
+        const parsedLocal = JSON.parse(rawLocal) as ClientFolder[];
+        saveLocal(parsedLocal.filter((f) => f.id !== folder.id));
+      } else if (storageMode === 'local') {
+        saveLocal(next);
+      }
+    } catch {
+      if (storageMode === 'local') saveLocal(next);
+    }
+  };
 
-        if (error) throw error;
+  const handleDeleteUnifiedItem = async (
+    item: UnifiedClientItem,
+    mode: 'folder_only' | 'full_client' = 'full_client'
+  ) => {
+    if (mode === 'folder_only' && item.folder) {
+      const ok = confirm(
+        `Deseja excluir apenas a pasta/checklist de "${item.displayName}"?\n\nO cadastro do cliente no portal e seus processos permanecerão intactos.`
+      );
+      if (!ok) return;
+      setDeletingKey(item.key);
+      try {
+        await deleteFolderOnly(item.folder);
+        if (item.client) {
+          setSelectedKey(`client:${item.client.id}`);
+        } else {
+          setSelectedKey(null);
+        }
+      } catch (err: unknown) {
+        alert('Erro ao excluir pasta: ' + (err instanceof Error ? err.message : String(err)));
+      } finally {
+        setDeletingKey(null);
+      }
+      return;
+    }
 
-        if (!deletedRows || deletedRows.length === 0) {
-          const { data: sessionData } = await supabase.auth.getSession();
-          const accessToken = sessionData.session?.access_token;
-          const res = await fetch(`/api/client-folders/${encodeURIComponent(folder.id)}`, {
+    // Exclusão completa (pasta e/ou cadastro do cliente)
+    const msg = item.client
+      ? `Deseja excluir permanentemente o cliente "${item.displayName}"${item.folder ? ' e sua pasta de documentos' : ''}?\n\nAtenção: clientes com processos vinculados precisam ter os processos desvinculados antes.`
+      : `Deseja excluir permanentemente a pasta de "${item.displayName}"?`;
+
+    if (!confirm(msg)) return;
+    setDeletingKey(item.key);
+
+    try {
+      if (item.client && isSupabaseConfigured) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData.session?.access_token;
+        const qs = item.folder ? `?folderId=${encodeURIComponent(item.folder.id)}` : '';
+        const res = await fetch(
+          `/api/admin/delete-client/${encodeURIComponent(item.client.id)}${qs}`,
+          {
             method: 'DELETE',
             headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-          });
-          const resData = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            throw new Error(resData.error || 'Sem permissão para excluir a pasta no banco de dados.');
           }
+        );
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(resData.error || 'Erro ao excluir cadastro do cliente.');
         }
+
+        setClients((prev) => prev.filter((c) => c.id !== item.client?.id));
+        if (item.folder) {
+          const nextFolders = folders.filter((f) => f.id !== item.folder?.id);
+          setFolders(nextFolders);
+          saveLocal(nextFolders);
+        }
+      } else if (item.folder) {
+        await deleteFolderOnly(item.folder);
       }
 
-      const next = folders.filter((f) => f.id !== folder.id);
-      setFolders(next);
       setProfileDrafts((prev) => {
-        if (!prev[folder.id]) return prev;
+        if (!prev[item.key]) return prev;
         const copy = { ...prev };
-        delete copy[folder.id];
+        delete copy[item.key];
         return copy;
       });
-      if (selectedId === folder.id) setSelectedId(next[0]?.id || null);
-
-      // Mantém localStorage sincronizado mesmo em modo supabase
-      try {
-        const rawLocal = localStorage.getItem(STORAGE_KEY);
-        if (rawLocal) {
-          const parsedLocal = JSON.parse(rawLocal) as ClientFolder[];
-          saveLocal(parsedLocal.filter((f) => f.id !== folder.id));
-        } else if (storageMode === 'local') {
-          saveLocal(next);
-        }
-      } catch {
-        if (storageMode === 'local') saveLocal(next);
-      }
+      if (selectedKey === item.key) setSelectedKey(null);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      alert('Erro ao excluir pasta: ' + msg);
+      alert('Erro ao excluir: ' + (err instanceof Error ? err.message : String(err)));
     } finally {
-      setDeletingFolderId(null);
+      setDeletingKey(null);
     }
   };
 
   const handleChangeCaseType = (nextType: string) => {
-    if (!selectedFolder) return;
+    if (!selectedFolder) {
+      setActivateCaseType(nextType);
+      return;
+    }
     if (
       selectedFolder.checklist.some((c) => c.checked) &&
-      !confirm('Trocar o tipo de caso vai substituir o checklist atual pelos documentos padrão do novo tipo. Continuar?')
+      !confirm(
+        'Trocar o tipo de caso vai substituir o checklist atual pelos documentos padrão do novo tipo. Continuar?'
+      )
     ) {
       return;
     }
@@ -646,10 +1151,21 @@ export default function PastaClienteOrganizer() {
     setNewItemLabel('');
   };
 
-  const handleFilesAdded = (fileList: FileList | null) => {
-    if (!selectedFolder || !fileList || fileList.length === 0) return;
+  const handleFilesAdded = async (fileList: FileList | null) => {
+    if (!selectedItem || !activeProfile || !fileList || fileList.length === 0) return;
 
-    const updatedChecklist = [...selectedFolder.checklist];
+    let targetFolder = selectedFolder;
+    if (!targetFolder) {
+      try {
+        targetFolder = await ensureFolderForItem(selectedItem, activeProfile);
+      } catch (err: unknown) {
+        alert('Erro ao criar pasta para anexar arquivos: ' + (err instanceof Error ? err.message : String(err)));
+        return;
+      }
+    }
+    if (!targetFolder) return;
+
+    const updatedChecklist = [...targetFolder.checklist];
     const newFiles: FolderFileItem[] = [];
 
     Array.from(fileList).forEach((file, idx) => {
@@ -667,22 +1183,23 @@ export default function PastaClienteOrganizer() {
         if (cIdx >= 0) updatedChecklist[cIdx] = { ...updatedChecklist[cIdx], checked: true };
       }
 
-      const seq = selectedFolder.files.length + idx + 1;
+      const seq = targetFolder.files.length + idx + 1;
       newFiles.push({
         id: fileId,
         originalName: file.name,
-        standardName: computeStandardName(seq, docLabel, selectedFolder.client_name, file.name),
+        standardName: computeStandardName(seq, docLabel, targetFolder.client_name, file.name),
         sizeKb: Math.max(1, Math.round(file.size / 1024)),
         checklistItemId,
         uploadedAt: new Date().toISOString(),
       });
     });
 
-    persistFolderUpdate({
-      ...selectedFolder,
+    await persistFolderUpdate({
+      ...targetFolder,
       checklist: updatedChecklist,
-      files: [...selectedFolder.files, ...newFiles],
+      files: [...targetFolder.files, ...newFiles],
     });
+    setDetailTab('pasta');
   };
 
   const handleMapFileToChecklist = (fileId: string, checklistItemId: string) => {
@@ -724,7 +1241,9 @@ export default function PastaClienteOrganizer() {
   const handleDownloadRenamed = (fileItem: FolderFileItem) => {
     const blob = fileBlobsRef.current.get(fileItem.id);
     if (!blob) {
-      alert('Este arquivo foi registrado em uma sessão anterior. Anexe novamente para baixar o arquivo renomeado.');
+      alert(
+        'Este arquivo foi registrado em uma sessão anterior. Anexe novamente para baixar o arquivo renomeado.'
+      );
       return;
     }
     const url = URL.createObjectURL(blob);
@@ -788,7 +1307,7 @@ export default function PastaClienteOrganizer() {
 
   const handleReopenCalculation = (calc: SavedTrabalhistaCalculation) => {
     setPendingCalculationToOpen(calc);
-    router.push('/advogado/calculadoras');
+    router.push('/dashboard/advogado/calculadora');
   };
 
   const handleDeleteFolderCalc = async (calc: SavedTrabalhistaCalculation) => {
@@ -811,1146 +1330,1570 @@ export default function PastaClienteOrganizer() {
     return `Olá, ${firstName}! Tudo bem? Já recebemos parte dos seus documentos, obrigado(a)!\n\nPara seguirmos com o seu caso (${selectedFolder.case_type}) aqui na Torres & Silva Advogados, ainda falta:\n${listText}\n\nPode nos enviar foto legível ou PDF por aqui mesmo.`;
   }, [selectedFolder, missingItems]);
 
-  const handleLoadSampleFolder = () => {
-    const nowIso = new Date().toISOString();
-    const chk = makeChecklist('Trabalhista').map((item, i) => ({
-      ...item,
-      checked: i < 4,
-    }));
-    const sample: ClientFolder = {
-      id: `folder-sample-${Date.now()}`,
-      client_name: 'Maria Souza Andrade',
-      client_whatsapp: '(11) 98877-1020',
-      case_type: 'Trabalhista',
-      checklist: chk,
-      files: [
-        {
-          id: 'sf-1',
-          originalName: 'RG_frente_e_verso.jpg',
-          standardName: '01 - RG e CPF (ou CNH) - Maria Souza Andrade.jpg',
-          sizeKb: 793,
-          checklistItemId: chk[0].id,
-          uploadedAt: nowIso,
-        },
-        {
-          id: 'sf-2',
-          originalName: 'conta_luz_novembro.pdf',
-          standardName: '02 - Comprovante de residencia - Maria Souza Andrade.pdf',
-          sizeKb: 239,
-          checklistItemId: chk[1].id,
-          uploadedAt: nowIso,
-        },
-      ],
-      created_at: nowIso,
-      updated_at: nowIso,
-    };
-    const next = [sample, ...folders];
-    setFolders(next);
-    setSelectedId(sample.id);
-    if (storageMode === 'local') saveLocal(next);
+  const handleCopyCnj = (cnj: string) => {
+    if (!cnj) return;
+    navigator.clipboard?.writeText(cnj).catch(() => {});
+    setCopiedCnj(cnj);
+    setTimeout(() => setCopiedCnj((prev) => (prev === cnj ? null : prev)), 1800);
   };
+
+  const selectedContractHref = selectedFolder
+    ? `/dashboard/advogado/documentos?folderId=${encodeURIComponent(selectedFolder.id)}`
+    : selectedItem?.client
+      ? `/dashboard/advogado/documentos?clientId=${encodeURIComponent(selectedItem.client.id)}`
+      : '/dashboard/advogado/documentos';
+
+  const selectedWhatsappDirectUrl = activeProfile?.phone
+    ? formatWhatsAppUrl(activeProfile.phone, `Olá, ${(activeProfile.fullName || 'Cliente').split(' ')[0]}! Aqui é do escritório Torres & Silva Advogados.`)
+    : null;
 
   return (
     <main className="flex-grow p-4 sm:p-6 space-y-5 overflow-y-auto">
-      {/* Cabeçalho */}
+      {/* Cabeçalho Unificado */}
       <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-            Organizador da Pasta do Cliente
+            Clientes &amp; Pastas
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Checklist por tipo de ação, padronização automática de nomes de arquivos e mensagem no WhatsApp pedindo só o que falta.
+            Central unificada 360º: cadastro completo (PF/PJ), processos ativos, prazos, checklist de documentos, cálculos e honorários de cada cliente.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {storageMode === 'local' && folders.length === 0 && (
-            <button
-              onClick={handleLoadSampleFolder}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#b8975a]" />
-              <span>Carregar pasta exemplo</span>
-            </button>
-          )}
-          <button
-            onClick={() => setShowNewModal(true)}
-            className="inline-flex items-center gap-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-sm px-4 py-2.5 rounded-xl shadow-md cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Nova Pasta de Cliente</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowNewModal(true)}
+          className="inline-flex items-center gap-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-sm px-4 py-2.5 rounded-xl shadow-md cursor-pointer"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Novo Cliente / Pasta</span>
+        </button>
       </div>
 
       {storageMode === 'local' && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
           <Database className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <div>
-            <strong>Modo local ativo:</strong> execute <code className="px-1 py-0.5 rounded bg-amber-200/60 dark:bg-amber-900/60">src/lib/fase2_schema.sql</code> no Supabase para sincronizar as pastas na nuvem.
+            <strong>Modo local ativo para pastas:</strong> execute{' '}
+            <code className="px-1 py-0.5 rounded bg-amber-200/60 dark:bg-amber-900/60">
+              src/lib/fase2_schema.sql
+            </code>{' '}
+            no Supabase para sincronizar as pastas na nuvem.
           </div>
         </div>
       )}
 
-      {/* 4 KPIs */}
+      {/* 4 KPIs Clicáveis */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Clientes</span>
-          <span className="block text-3xl font-bold text-slate-900 dark:text-white mt-1">
-            {loading ? '...' : kpis.total}
+        <button
+          type="button"
+          onClick={() => setListFilter('all')}
+          className={`text-left bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border shadow-sm transition-all cursor-pointer hover:shadow-md ${
+            listFilter === 'all'
+              ? 'border-[#b8975a] ring-1 ring-[#b8975a]/40'
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Base de Clientes
           </span>
-          <span className="text-xs text-slate-400">pastas em montagem</span>
-        </div>
+          <span className="block text-3xl font-bold text-slate-900 dark:text-white mt-1">
+            {loading ? '...' : kpis.totalClientes}
+          </span>
+          <span className="text-xs text-slate-400">
+            {kpis.totalPf} PF • {kpis.totalPj} PJ
+          </span>
+        </button>
 
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Pastas Completas</span>
+        <button
+          type="button"
+          onClick={() => setListFilter((prev) => (prev === 'com_pasta' ? 'all' : 'com_pasta'))}
+          className={`text-left bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border shadow-sm transition-all cursor-pointer hover:shadow-md ${
+            listFilter === 'com_pasta'
+              ? 'border-emerald-500 ring-1 ring-emerald-500/40'
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Pastas Ativas
+          </span>
           <span className="block text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-            {loading ? '...' : kpis.completas}
+            {loading ? '...' : kpis.pastasAtivas}
           </span>
-          <span className="text-xs text-slate-400">prontas para a inicial</span>
-        </div>
+          <span className="text-xs text-slate-400">
+            {kpis.pastasCompletas} completa(s) • média {kpis.mediaPct}%
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setListFilter((prev) => (prev === 'com_processos' ? 'all' : 'com_processos'))}
+          className={`text-left bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border shadow-sm transition-all cursor-pointer hover:shadow-md ${
+            listFilter === 'com_processos'
+              ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Processos na Carteira
+          </span>
+          <span className="block text-3xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
+            {loading ? '...' : kpis.totalProcessos}
+          </span>
+          <span className="text-xs text-slate-400">clique p/ filtrar clientes com ação</span>
+        </button>
 
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Documentos Faltando</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Prazos em Aberto
+          </span>
           <span className="block text-3xl font-bold text-[#8c6b39] dark:text-[#e2c690] mt-1">
-            {loading ? '...' : kpis.faltando}
+            {loading ? '...' : kpis.prazosAbertos}
           </span>
-          <span className="text-xs text-slate-400">somando todos os clientes</span>
-        </div>
-
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Média de Completude</span>
-          <span className="block text-3xl font-bold text-slate-900 dark:text-white mt-1">
-            {loading ? '...' : `${kpis.mediaPct}%`}
-          </span>
-          <span className="text-xs text-slate-400">das pastas abertas</span>
+          <span className="text-xs text-slate-400">vinculados à agenda do escritório</span>
         </div>
       </div>
 
-      {/* Área Principal em 3 painéis */}
-      {folders.length === 0 ? (
+      {/* Área Principal: Diretório Unificado (esquerda) + Dossiê 360º (direita) */}
+      {loading ? (
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl border border-slate-200 dark:border-slate-800 p-12 text-center text-sm text-slate-500">
+          Carregando clientes, pastas, processos e prazos...
+        </div>
+      ) : unifiedClients.length === 0 ? (
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center space-y-3">
-          <FolderCheck className="h-10 w-10 text-[#b8975a] mx-auto" />
+          <Users className="h-10 w-10 text-[#b8975a] mx-auto" />
           <h3 className="text-base font-serif font-bold text-slate-900 dark:text-white">
-            Nenhuma pasta de cliente criada ainda
+            Nenhum cliente ou pasta cadastrado ainda
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Crie a primeira pasta escolhendo o tipo de ação para gerar automaticamente o checklist de documentos e a cobrança no WhatsApp.
+            Cadastre o primeiro cliente para gerar automaticamente a ficha completa, pasta de documentos e integração com contratos e processos.
           </p>
           <button
+            type="button"
             onClick={() => setShowNewModal(true)}
             className="inline-flex items-center gap-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-xs px-4 py-2.5 rounded-xl cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            <span>Criar primeira pasta</span>
+            <span>Cadastrar primeiro cliente</span>
           </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          {/* Painel 1: Lista de Clientes/Pastas */}
-          <div className="xl:col-span-3 bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">Pastas</h2>
-              <span className="text-[11px] text-slate-400">{folders.length} na lista</span>
+          {/* Painel Esquerdo: Lista Unificada de Clientes & Pastas */}
+          <div className="xl:col-span-4 bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Users className="h-4 w-4 text-[#b8975a]" />
+                <span>Clientes &amp; Pastas</span>
+              </h2>
+              <span className="text-[11px] font-semibold text-slate-400">
+                {filteredClients.length} de {unifiedClients.length}
+              </span>
             </div>
 
-            <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-              {folders.map((folder) => {
-                const total = folder.checklist.length;
-                const done = folder.checklist.filter((c) => c.checked).length;
-                const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-                const active = selectedFolder?.id === folder.id;
-                const matchedForCard =
-                  clients.find(
-                    (c) => c.client_name.trim().toLowerCase() === folder.client_name.trim().toLowerCase()
-                  ) || null;
-                const folderProfile = parseFolderProfile(folder, matchedForCard);
-                const isCardPj = folderProfile.clientType === 'corporate';
-                const profStats = countFilledProfileFields(folderProfile);
-                const initials = folder.client_name
-                  .split(' ')
-                  .filter(Boolean)
-                  .slice(0, 2)
-                  .map((w) => w[0])
-                  .join('')
-                  .toUpperCase();
+            {/* Busca */}
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar nome, CPF/CNPJ, WhatsApp, processo..."
+                className="w-full pl-8 pr-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+              />
+            </div>
 
-                return (
-                  <div
-                    key={folder.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelectedId(folder.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedId(folder.id);
-                      }
-                    }}
-                    className={`group w-full text-left p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
-                      active
-                        ? 'border-[#b8975a] bg-[#b8975a]/10 shadow-xs'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {folderProfile.avatarUrl ? (
-                        <img
-                          src={folderProfile.avatarUrl}
-                          alt={folder.client_name}
-                          className="h-9 w-9 rounded-full object-cover border border-[#b8975a]/40 shrink-0"
-                        />
-                      ) : (
-                        <div className="h-9 w-9 rounded-full bg-[#111111] text-[#e2c690] border border-[#b8975a]/30 flex items-center justify-center text-[11px] font-bold shrink-0">
-                          {isCardPj ? <Building2 className="h-4 w-4" /> : initials || 'CL'}
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                            {folder.client_name}
+            {/* Filtros Rápidos */}
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+              {(
+                [
+                  { id: 'all', label: `Todos (${unifiedClients.length})` },
+                  { id: 'individual', label: `PF (${kpis.totalPf})` },
+                  { id: 'corporate', label: `PJ (${kpis.totalPj})` },
+                  { id: 'com_pasta', label: `Com Pasta (${kpis.pastasAtivas})` },
+                  { id: 'com_processos', label: 'Com Processos' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setListFilter(f.id)}
+                  className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                    listFilter === f.id
+                      ? 'bg-[#b8975a] text-[#111111] border-[#b8975a]'
+                      : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Lista Rolável */}
+            <div className="space-y-2 max-h-[620px] overflow-y-auto pr-1">
+              {filteredClients.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-8 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  Nenhum cliente encontrado para esta busca.
+                </p>
+              ) : (
+                filteredClients.map((item) => {
+                  const active = selectedItem?.key === item.key;
+                  const isPj = item.clientType === 'corporate';
+                  const profStats = countFilledProfileFields(item.baseProfile);
+                  const initials = item.displayName
+                    .split(' ')
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0])
+                    .join('')
+                    .toUpperCase();
+
+                  return (
+                    <div
+                      key={item.key}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedKey(item.key)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedKey(item.key);
+                        }
+                      }}
+                      className={`group w-full text-left p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                        active
+                          ? 'border-[#b8975a] bg-[#b8975a]/10 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        {item.baseProfile.avatarUrl ? (
+                          <img
+                            src={item.baseProfile.avatarUrl}
+                            alt={item.displayName}
+                            className="h-9 w-9 rounded-full object-cover border border-[#b8975a]/40 shrink-0"
+                          />
+                        ) : (
+                          <div className="h-9 w-9 rounded-full bg-[#111111] text-[#e2c690] border border-[#b8975a]/30 flex items-center justify-center text-[11px] font-bold shrink-0">
+                            {isPj ? <Building2 className="h-4 w-4" /> : initials || 'CL'}
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {item.displayName}
+                            </span>
+                            <span
+                              className={`shrink-0 text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${
+                                isPj
+                                  ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30'
+                                  : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {isPj ? 'PJ' : 'PF'}
+                            </span>
+                          </div>
+                          <span className="block text-[11px] text-slate-500 truncate">
+                            {item.baseProfile.cpfCnpj || 'CPF/CNPJ pendente'} • Ficha {profStats.filled}/{profStats.total}
                           </span>
-                          <span
-                            className={`shrink-0 text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${
-                              isCardPj
-                                ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30'
-                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {isCardPj ? 'PJ' : 'PF'}
-                          </span>
                         </div>
-                        <span className="block text-[11px] text-slate-500 truncate">
-                          {folder.case_type} • Ficha {profStats.filled}/{profStats.total}
-                        </span>
+
+                        <button
+                          type="button"
+                          disabled={deletingKey === item.key}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteUnifiedItem(item, 'full_client');
+                          }}
+                          title={`Excluir ${item.displayName}`}
+                          aria-label={`Excluir ${item.displayName}`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-500/10 opacity-60 group-hover:opacity-100 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={deletingFolderId === folder.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteFolder(folder);
-                        }}
-                        title={`Excluir pasta de ${folder.client_name}`}
-                        aria-label={`Excluir pasta de ${folder.client_name}`}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-500/10 opacity-70 group-hover:opacity-100 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
 
-                    <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        style={{ width: `${pct}%` }}
-                        className={`h-full rounded-full transition-all ${
-                          pct === 100 ? 'bg-emerald-500' : 'bg-[#b8975a]'
-                        }`}
-                      />
+                      {/* Barra de status / chips */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-semibold">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.folder ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                              <FolderCheck className="h-3 w-3" />
+                              Pasta {item.folderPct}%
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                              Só cadastro
+                            </span>
+                          )}
+                          {item.lawsuits.length > 0 && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300">
+                              <Scale className="h-3 w-3" />
+                              {item.lawsuits.length} proc.
+                            </span>
+                          )}
+                          {item.pendingDeadlinesCount > 0 && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                              <Clock className="h-3 w-3" />
+                              {item.pendingDeadlinesCount} prazo(s)
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-
-                    <div className="flex items-center justify-between text-[10px] font-semibold">
-                      <span className="text-slate-500">
-                        {done} de {total} documentos
-                      </span>
-                      <span className={pct === 100 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#8c6b39] dark:text-[#e2c690]'}>
-                        {pct}%
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
 
-          {/* Painel 2 + 3: Detalhes da Pasta Selecionada */}
-          {selectedFolder && (
-            <div className="xl:col-span-9 space-y-5">
-              {/* Ficha Cadastral Completa do Cliente + Foto de Perfil + Atalho para Contratos */}
-              {activeProfile && (
-                <div className="bg-white dark:bg-[#1a1a1a] rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-                  {/* Cabeçalho da Ficha */}
-                  <div className="p-4 sm:p-5 bg-slate-50/70 dark:bg-slate-900/40 border-b border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      {/* Foto de Perfil do Cliente */}
-                      <div className="relative shrink-0">
-                        {activeProfile.avatarUrl ? (
-                          <img
-                            src={activeProfile.avatarUrl}
-                            alt={activeProfile.fullName}
-                            className="h-16 w-16 rounded-full object-cover border-2 border-[#b8975a] shadow-sm"
-                          />
-                        ) : (
-                          <div className="h-16 w-16 rounded-full bg-[#111111] text-[#e2c690] border-2 border-[#b8975a]/50 flex items-center justify-center shadow-sm">
-                            {activeProfile.clientType === 'corporate' ? (
-                              <Building2 className="h-7 w-7" />
-                            ) : (
-                              <UserRound className="h-7 w-7" />
-                            )}
-                          </div>
-                        )}
-                        <input
-                          ref={avatarInputRef}
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          className="hidden"
-                          onChange={(e) => {
-                            handleAvatarUpload(e.target.files?.[0] || null);
-                            e.target.value = '';
-                          }}
+          {/* Painel Direito: Dossiê 360º do Cliente Selecionado */}
+          {selectedItem && activeProfile && (
+            <div className="xl:col-span-8 space-y-4">
+              {/* Cabeçalho Fixo do Cliente */}
+              <div className="bg-white dark:bg-[#1a1a1a] rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div className="p-4 sm:p-5 bg-slate-50/70 dark:bg-slate-900/40 border-b border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    {/* Foto de Perfil */}
+                    <div className="relative shrink-0">
+                      {activeProfile.avatarUrl ? (
+                        <img
+                          src={activeProfile.avatarUrl}
+                          alt={activeProfile.fullName}
+                          className="h-16 w-16 rounded-full object-cover border-2 border-[#b8975a] shadow-sm"
                         />
-                        <button
-                          type="button"
-                          onClick={() => avatarInputRef.current?.click()}
-                          title={
-                            activeProfile.clientType === 'corporate'
-                              ? 'Enviar logotipo da empresa'
-                              : 'Enviar foto de perfil do cliente'
-                          }
-                          className="absolute -bottom-1 -right-1 h-7 w-7 rounded-full bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] border-2 border-white dark:border-[#1a1a1a] flex items-center justify-center shadow-md cursor-pointer transition-colors"
-                        >
-                          <Camera className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base sm:text-lg font-serif font-bold text-slate-900 dark:text-white truncate">
-                            {activeProfile.fullName || selectedFolder.client_name}
-                          </h2>
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                              activeProfile.clientType === 'corporate'
-                                ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30'
-                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                            }`}
-                          >
-                            {activeProfile.clientType === 'corporate' ? 'Pessoa Jurídica (PJ)' : 'Pessoa Física (PF)'}
-                          </span>
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
-                            Ficha {countFilledProfileFields(activeProfile).filled}/{countFilledProfileFields(activeProfile).total}
-                          </span>
+                      ) : (
+                        <div className="h-16 w-16 rounded-full bg-[#111111] text-[#e2c690] border-2 border-[#b8975a]/50 flex items-center justify-center shadow-sm">
+                          {activeProfile.clientType === 'corporate' ? (
+                            <Building2 className="h-7 w-7" />
+                          ) : (
+                            <UserRound className="h-7 w-7" />
+                          )}
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Preencha os dados abaixo uma única vez — eles são importados automaticamente para <strong>Contrato, Procuração e Hipossuficiência</strong>.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <Link
-                        href={`/dashboard/advogado/documentos?folderId=${encodeURIComponent(selectedFolder.id)}`}
-                        className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-xs transition-all"
-                      >
-                        <FileSignature className="h-3.5 w-3.5" />
-                        <span>Gerar Contrato / Proc. / Hipossuf.</span>
-                      </Link>
-
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/30 cursor-pointer"
-                      >
-                        <Upload className="h-3.5 w-3.5" />
-                        <span>Anexar arquivos</span>
-                      </button>
+                      )}
                       <input
-                        ref={fileInputRef}
+                        ref={avatarInputRef}
                         type="file"
-                        multiple
+                        accept="image/png,image/jpeg,image/webp"
                         className="hidden"
                         onChange={(e) => {
-                          handleFilesAdded(e.target.files);
+                          handleAvatarUpload(e.target.files?.[0] || null);
                           e.target.value = '';
                         }}
                       />
-
                       <button
                         type="button"
-                        disabled={deletingFolderId === selectedFolder.id}
-                        onClick={() => handleDeleteFolder(selectedFolder)}
-                        title="Excluir pasta deste cliente"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 hover:border-red-300 dark:hover:border-red-800 transition-colors cursor-pointer disabled:opacity-50"
+                        onClick={() => avatarInputRef.current?.click()}
+                        title={
+                          activeProfile.clientType === 'corporate'
+                            ? 'Enviar logotipo da empresa'
+                            : 'Enviar foto de perfil do cliente'
+                        }
+                        className="absolute -bottom-1 -right-1 h-7 w-7 rounded-full bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] border-2 border-white dark:border-[#1a1a1a] flex items-center justify-center shadow-md cursor-pointer transition-colors"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>{deletingFolderId === selectedFolder.id ? 'Excluindo...' : 'Excluir Pasta'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowDossierFields((v) => !v)}
-                        className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        title={showDossierFields ? 'Recolher ficha cadastral' : 'Expandir ficha cadastral'}
-                      >
-                        {showDossierFields ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                        <Camera className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  </div>
 
-                  {/* Campos da Ficha Cadastral */}
-                  {showDossierFields && (
-                    <div className="p-4 sm:p-5 space-y-3.5">
-                      {/* Seletor Pessoa Física / Pessoa Jurídica */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-                        <div className="inline-flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-bold">
-                          <button
-                            type="button"
-                            onClick={() => updateActiveProfileField({ clientType: 'individual' })}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-all cursor-pointer ${
-                              activeProfile.clientType === 'individual'
-                                ? 'bg-[#111111] text-[#e2c690] shadow-xs'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                            }`}
-                          >
-                            <UserRound className="h-3.5 w-3.5" />
-                            <span>Pessoa Física (PF)</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateActiveProfileField({ clientType: 'corporate' })}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-all cursor-pointer ${
-                              activeProfile.clientType === 'corporate'
-                                ? 'bg-[#111111] text-[#e2c690] shadow-xs'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                            }`}
-                          >
-                            <Building2 className="h-3.5 w-3.5" />
-                            <span>Pessoa Jurídica (PJ)</span>
-                          </button>
-                        </div>
-
-                        <span className="text-[11px] text-slate-400">
-                          {activeProfile.clientType === 'corporate'
-                            ? 'Qualificação empresarial (Razão Social, CNPJ e Representante Legal) aplicada aos contratos e procurações.'
-                            : 'Qualificação de pessoa natural (RG, CPF, profissão e estado civil) aplicada aos documentos.'}
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h2 className="text-base sm:text-lg font-serif font-bold text-slate-900 dark:text-white truncate">
+                          {activeProfile.fullName || selectedItem.displayName}
+                        </h2>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                            activeProfile.clientType === 'corporate'
+                              ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          {activeProfile.clientType === 'corporate' ? 'PJ' : 'PF'}
                         </span>
-                      </div>
-
-                      {activeProfile.clientType === 'corporate' ? (
-                        <>
-                          {/* Linha 1 PJ: Razão Social, CNPJ, Inscrição Estadual / Registro */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Razão Social / Nome Empresarial *
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.fullName}
-                                onChange={(e) => updateActiveProfileField({ fullName: e.target.value })}
-                                placeholder="Ex: Costa & Fonseca Serviços Ltda."
-                                className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                CNPJ *
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.cpfCnpj}
-                                onChange={(e) => updateActiveProfileField({ cpfCnpj: e.target.value })}
-                                placeholder="00.000.000/0001-00"
-                                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Inscrição Estadual / Registro (opc.)
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.stateRegistration}
-                                onChange={(e) => updateActiveProfileField({ stateRegistration: e.target.value })}
-                                placeholder="Ex: Isento ou nº IE / NIRE"
-                                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-                          </div>
-
-                          {/* Bloco Representante Legal */}
-                          <div className="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-900/40 space-y-2.5">
-                            <span className="block text-[10px] font-extrabold uppercase tracking-wider text-indigo-800 dark:text-indigo-300">
-                              Representante Legal / Sócio Administrador (quem assina Contrato e Procuração)
-                            </span>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                              <div>
-                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                  Nome do Representante *
-                                </label>
-                                <input
-                                  type="text"
-                                  value={activeProfile.legalRepName}
-                                  onChange={(e) => updateActiveProfileField({ legalRepName: e.target.value })}
-                                  placeholder="Nome completo do sócio"
-                                  className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                                />
-                              </div>
-
-                              <div>
-                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                  Cargo / Qualificação
-                                </label>
-                                <input
-                                  type="text"
-                                  value={activeProfile.legalRepRole}
-                                  onChange={(e) => updateActiveProfileField({ legalRepRole: e.target.value })}
-                                  placeholder="sócio(a) administrador(a)"
-                                  className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                                />
-                              </div>
-
-                              <div>
-                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                  CPF do Representante *
-                                </label>
-                                <input
-                                  type="text"
-                                  value={activeProfile.legalRepCpf}
-                                  onChange={(e) => updateActiveProfileField({ legalRepCpf: e.target.value })}
-                                  placeholder="000.000.000-00"
-                                  className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                                />
-                              </div>
-
-                              <div>
-                                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                  RG do Representante (opc.)
-                                </label>
-                                <input
-                                  type="text"
-                                  value={activeProfile.legalRepRg}
-                                  onChange={(e) => updateActiveProfileField({ legalRepRg: e.target.value })}
-                                  placeholder="00.000.000-0 SSP/SP"
-                                  className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Linha 3 PJ: Contato, E-mail Corporativo, Endereço da Sede */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Contato / WhatsApp
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.phone}
-                                onChange={(e) => updateActiveProfileField({ phone: e.target.value })}
-                                placeholder="(11) 99999-9999"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                E-mail Corporativo
-                              </label>
-                              <input
-                                type="email"
-                                value={activeProfile.email}
-                                onChange={(e) => updateActiveProfileField({ email: e.target.value })}
-                                placeholder="contato@empresa.com.br"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Tipo de Caso (Checklist)
-                              </label>
-                              <select
-                                value={selectedFolder.case_type}
-                                onChange={(e) => handleChangeCaseType(e.target.value)}
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              >
-                                {Object.keys(CASE_TEMPLATES).map((k) => (
-                                  <option key={k} value={k}>
-                                    {k}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div className="sm:col-span-2 lg:col-span-4">
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Endereço Completo da Sede (Rua, nº, bairro, cidade/UF, CEP)
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.address}
-                                onChange={(e) => updateActiveProfileField({ address: e.target.value })}
-                                placeholder="Rua..., nº..., Bairro - Cidade/SP - CEP: 00000-000"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Nome Completo *
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.fullName}
-                                onChange={(e) => updateActiveProfileField({ fullName: e.target.value })}
-                                placeholder="Nome completo do cliente"
-                                className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                CPF
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.cpfCnpj}
-                                onChange={(e) => updateActiveProfileField({ cpfCnpj: e.target.value })}
-                                placeholder="000.000.000-00"
-                                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                RG (nº e órgão)
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.rg}
-                                onChange={(e) => updateActiveProfileField({ rg: e.target.value })}
-                                placeholder="00.000.000-0 SSP/SP"
-                                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Nacionalidade
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.nationality}
-                                onChange={(e) => updateActiveProfileField({ nationality: e.target.value })}
-                                placeholder="brasileiro(a)"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Estado Civil
-                              </label>
-                              <select
-                                value={activeProfile.maritalStatus}
-                                onChange={(e) => updateActiveProfileField({ maritalStatus: e.target.value })}
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              >
-                                <option value="solteiro(a)">Solteiro(a)</option>
-                                <option value="casado(a)">Casado(a)</option>
-                                <option value="divorciado(a)">Divorciado(a)</option>
-                                <option value="viúvo(a)">Viúvo(a)</option>
-                                <option value="em união estável">União estável</option>
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Profissão
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.profession}
-                                onChange={(e) => updateActiveProfileField({ profession: e.target.value })}
-                                placeholder="Ex: arquiteta e empresária"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Tipo de Caso (Checklist)
-                              </label>
-                              <select
-                                value={selectedFolder.case_type}
-                                onChange={(e) => handleChangeCaseType(e.target.value)}
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              >
-                                {Object.keys(CASE_TEMPLATES).map((k) => (
-                                  <option key={k} value={k}>
-                                    {k}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Contato / WhatsApp
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.phone}
-                                onChange={(e) => updateActiveProfileField({ phone: e.target.value })}
-                                placeholder="(11) 99999-9999"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                E-mail
-                              </label>
-                              <input
-                                type="email"
-                                value={activeProfile.email}
-                                onChange={(e) => updateActiveProfileField({ email: e.target.value })}
-                                placeholder="cliente@email.com"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                                Endereço Completo (Rua, nº, bairro, cidade/UF, CEP)
-                              </label>
-                              <input
-                                type="text"
-                                value={activeProfile.address}
-                                onChange={(e) => updateActiveProfileField({ address: e.target.value })}
-                                placeholder="Rua..., nº..., Bairro - Cidade/SP - CEP: 00000-000"
-                                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                              />
-                            </div>
-                          </div>
-                        </>
-                      )}
-
-                      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1 border-t border-slate-100 dark:border-slate-800">
-                        <div className="flex-1 max-w-md">
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                            Parte Contrária / Reclamada (opcional — pré-preenche contrato)
-                          </label>
-                          <input
-                            type="text"
-                            value={activeProfile.opposingParty}
-                            onChange={(e) => updateActiveProfileField({ opposingParty: e.target.value })}
-                            placeholder="Ex: Banco X S.A. / Empresa Ltda."
-                            className="w-full px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-2.5">
-                          {activeProfile.avatarUrl && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const nextProf = { ...activeProfile, avatarUrl: '' };
-                                updateActiveProfileField({ avatarUrl: '' });
-                                await handleSaveClientProfile(nextProf);
-                              }}
-                              className="text-[11px] font-semibold text-slate-400 hover:text-red-500 cursor-pointer"
-                            >
-                              Remover foto
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => handleSaveClientProfile()}
-                            disabled={savingProfile}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
+                          Ficha {countFilledProfileFields(activeProfile).filled}/{countFilledProfileFields(activeProfile).total}
+                        </span>
+                        {selectedItem.client && (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              selectedItem.client.lgpd_consent
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                                : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                            }`}
                           >
-                            {savedProfileFeedback ? (
+                            {selectedItem.client.lgpd_consent ? (
                               <>
-                                <Check className="h-3.5 w-3.5" />
-                                <span>Ficha Salva!</span>
+                                <ShieldCheck className="h-3 w-3" /> LGPD OK
                               </>
                             ) : (
                               <>
-                                <Save className="h-3.5 w-3.5" />
-                                <span>{savingProfile ? 'Salvando...' : 'Salvar Ficha do Cliente'}</span>
+                                <ShieldAlert className="h-3 w-3" /> LGPD Pendente
                               </>
                             )}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 truncate">
+                        {activeProfile.cpfCnpj ? `Doc.: ${activeProfile.cpfCnpj}` : 'CPF/CNPJ não preenchido'}
+                        {activeProfile.phone ? ` • ${activeProfile.phone}` : ''}
+                        {activeProfile.email ? ` • ${activeProfile.email}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Ações Rápidas */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {selectedWhatsappDirectUrl && (
+                      <a
+                        href={selectedWhatsappDirectUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>WhatsApp</span>
+                      </a>
+                    )}
+
+                    <Link
+                      href={selectedContractHref}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-xs transition-all"
+                    >
+                      <FileSignature className="h-3.5 w-3.5" />
+                      <span>Contrato / Proc.</span>
+                    </Link>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/30 cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Anexar</span>
+                    </button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        handleFilesAdded(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    {selectedItem.folder && selectedItem.client && (
+                      <button
+                        type="button"
+                        disabled={deletingKey === selectedItem.key}
+                        onClick={() => handleDeleteUnifiedItem(selectedItem, 'folder_only')}
+                        title="Excluir apenas a pasta/checklist (mantém cadastro do cliente)"
+                        className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 hover:border-red-300 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Limpar Pasta</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={deletingKey === selectedItem.key}
+                      onClick={() => handleDeleteUnifiedItem(selectedItem, 'full_client')}
+                      title={selectedItem.client ? 'Excluir cliente' : 'Excluir pasta'}
+                      className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 hover:border-red-300 dark:hover:border-red-800 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{deletingKey === selectedItem.key ? 'Excluindo...' : 'Excluir'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Navegação Interna 360º (4 Sub-Abas) */}
+                <div className="px-4 sm:px-5 pt-2.5 flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1a1a1a]">
+                  {(
+                    [
+                      { id: 'ficha', label: 'Ficha Cadastral', icon: UserRound, badge: null },
+                      {
+                        id: 'processos',
+                        label: 'Processos & Prazos',
+                        icon: Scale,
+                        badge: selectedItem.lawsuits.length + selectedItem.pendingDeadlinesCount,
+                      },
+                      {
+                        id: 'pasta',
+                        label: 'Pasta, Checklist & Arquivos',
+                        icon: FolderCheck,
+                        badge: selectedItem.folder ? `${selectedItem.folderPct}%` : 'Inativa',
+                      },
+                      {
+                        id: 'financeiro',
+                        label: 'Cálculos & Honorários',
+                        icon: Wallet,
+                        badge: folderSavedCalculations.length + selectedItem.financials.length,
+                      },
+                    ] as const
+                  ).map((t) => {
+                    const Icon = t.icon;
+                    const isAct = detailTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setDetailTab(t.id)}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold border-b-2 transition-colors cursor-pointer -mb-px ${
+                          isAct
+                            ? 'border-[#b8975a] text-slate-900 dark:text-white'
+                            : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5 text-[#b8975a]" />
+                        <span>{t.label}</span>
+                        {t.badge !== null && t.badge !== 0 && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            {t.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* SUB-ABA 1: FICHA CADASTRAL COMPLETA (PF / PJ) */}
+                {detailTab === 'ficha' && (
+                  <div className="p-4 sm:p-5 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                      <div className="inline-flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-bold">
+                        <button
+                          type="button"
+                          onClick={() => updateActiveProfileField({ clientType: 'individual' })}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-all cursor-pointer ${
+                            activeProfile.clientType === 'individual'
+                              ? 'bg-[#111111] text-[#e2c690] shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <UserRound className="h-3.5 w-3.5" />
+                          <span>Pessoa Física (PF)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateActiveProfileField({ clientType: 'corporate' })}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-all cursor-pointer ${
+                            activeProfile.clientType === 'corporate'
+                              ? 'bg-[#111111] text-[#e2c690] shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <Building2 className="h-3.5 w-3.5" />
+                          <span>Pessoa Jurídica (PJ)</span>
+                        </button>
+                      </div>
+
+                      <span className="text-[11px] text-slate-400">
+                        Dados salvos aqui preenchem automaticamente <strong>Contrato, Procuração e Hipossuficiência</strong>.
+                      </span>
+                    </div>
+
+                    {activeProfile.clientType === 'corporate' ? (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Razão Social / Nome Empresarial *
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.fullName}
+                              onChange={(e) => updateActiveProfileField({ fullName: e.target.value })}
+                              placeholder="Ex: Costa & Fonseca Serviços Ltda."
+                              className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              CNPJ *
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.cpfCnpj}
+                              onChange={(e) => updateActiveProfileField({ cpfCnpj: e.target.value })}
+                              placeholder="00.000.000/0001-00"
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Inscrição Estadual / Registro (opc.)
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.stateRegistration}
+                              onChange={(e) => updateActiveProfileField({ stateRegistration: e.target.value })}
+                              placeholder="Ex: Isento ou nº IE / NIRE"
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-900/40 space-y-2.5">
+                          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-indigo-800 dark:text-indigo-300">
+                            Representante Legal / Sócio Administrador (quem assina Contrato e Procuração)
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Nome do Representante *
+                              </label>
+                              <input
+                                type="text"
+                                value={activeProfile.legalRepName}
+                                onChange={(e) => updateActiveProfileField({ legalRepName: e.target.value })}
+                                placeholder="Nome completo do sócio"
+                                className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Cargo / Qualificação
+                              </label>
+                              <input
+                                type="text"
+                                value={activeProfile.legalRepRole}
+                                onChange={(e) => updateActiveProfileField({ legalRepRole: e.target.value })}
+                                placeholder="sócio(a) administrador(a)"
+                                className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                CPF do Representante *
+                              </label>
+                              <input
+                                type="text"
+                                value={activeProfile.legalRepCpf}
+                                onChange={(e) => updateActiveProfileField({ legalRepCpf: e.target.value })}
+                                placeholder="000.000.000-00"
+                                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                RG do Representante (opc.)
+                              </label>
+                              <input
+                                type="text"
+                                value={activeProfile.legalRepRg}
+                                onChange={(e) => updateActiveProfileField({ legalRepRg: e.target.value })}
+                                placeholder="00.000.000-0 SSP/SP"
+                                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Contato / WhatsApp
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.phone}
+                              onChange={(e) => updateActiveProfileField({ phone: e.target.value })}
+                              placeholder="(11) 99999-9999"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              E-mail Corporativo
+                            </label>
+                            <input
+                              type="email"
+                              value={activeProfile.email}
+                              onChange={(e) => updateActiveProfileField({ email: e.target.value })}
+                              placeholder="contato@empresa.com.br"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Tipo de Caso (Checklist)
+                            </label>
+                            <select
+                              value={selectedFolder?.case_type || activateCaseType}
+                              onChange={(e) => handleChangeCaseType(e.target.value)}
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            >
+                              {Object.keys(CASE_TEMPLATES).map((k) => (
+                                <option key={k} value={k}>
+                                  {k}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-2 lg:col-span-4">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Endereço Completo da Sede (Rua, nº, bairro, cidade/UF, CEP)
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.address}
+                              onChange={(e) => updateActiveProfileField({ address: e.target.value })}
+                              placeholder="Rua..., nº..., Bairro - Cidade/SP - CEP: 00000-000"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Nome Completo *
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.fullName}
+                              onChange={(e) => updateActiveProfileField({ fullName: e.target.value })}
+                              placeholder="Nome completo do cliente"
+                              className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              CPF
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.cpfCnpj}
+                              onChange={(e) => updateActiveProfileField({ cpfCnpj: e.target.value })}
+                              placeholder="000.000.000-00"
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              RG (nº e órgão)
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.rg}
+                              onChange={(e) => updateActiveProfileField({ rg: e.target.value })}
+                              placeholder="00.000.000-0 SSP/SP"
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Nacionalidade
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.nationality}
+                              onChange={(e) => updateActiveProfileField({ nationality: e.target.value })}
+                              placeholder="brasileiro(a)"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Estado Civil
+                            </label>
+                            <select
+                              value={activeProfile.maritalStatus}
+                              onChange={(e) => updateActiveProfileField({ maritalStatus: e.target.value })}
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            >
+                              <option value="solteiro(a)">Solteiro(a)</option>
+                              <option value="casado(a)">Casado(a)</option>
+                              <option value="divorciado(a)">Divorciado(a)</option>
+                              <option value="viúvo(a)">Viúvo(a)</option>
+                              <option value="em união estável">União estável</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Profissão
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.profession}
+                              onChange={(e) => updateActiveProfileField({ profession: e.target.value })}
+                              placeholder="Ex: arquiteta e empresária"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Tipo de Caso (Checklist)
+                            </label>
+                            <select
+                              value={selectedFolder?.case_type || activateCaseType}
+                              onChange={(e) => handleChangeCaseType(e.target.value)}
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            >
+                              {Object.keys(CASE_TEMPLATES).map((k) => (
+                                <option key={k} value={k}>
+                                  {k}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Contato / WhatsApp
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.phone}
+                              onChange={(e) => updateActiveProfileField({ phone: e.target.value })}
+                              placeholder="(11) 99999-9999"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              E-mail
+                            </label>
+                            <input
+                              type="email"
+                              value={activeProfile.email}
+                              onChange={(e) => updateActiveProfileField({ email: e.target.value })}
+                              placeholder="cliente@email.com"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Endereço Completo (Rua, nº, bairro, cidade/UF, CEP)
+                            </label>
+                            <input
+                              type="text"
+                              value={activeProfile.address}
+                              onChange={(e) => updateActiveProfileField({ address: e.target.value })}
+                              placeholder="Rua..., nº..., Bairro - Cidade/SP - CEP: 00000-000"
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex-1 max-w-md">
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                          Parte Contrária / Reclamada (opcional — pré-preenche contrato)
+                        </label>
+                        <input
+                          type="text"
+                          value={activeProfile.opposingParty}
+                          onChange={(e) => updateActiveProfileField({ opposingParty: e.target.value })}
+                          placeholder="Ex: Banco X S.A. / Empresa Ltda."
+                          className="w-full px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        {activeProfile.avatarUrl && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextProf = { ...activeProfile, avatarUrl: '' };
+                              updateActiveProfileField({ avatarUrl: '' });
+                              await handleSaveClientProfile(nextProf);
+                            }}
+                            className="text-[11px] font-semibold text-slate-400 hover:text-red-500 cursor-pointer"
+                          >
+                            Remover foto
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleSaveClientProfile()}
+                          disabled={savingProfile}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                        >
+                          {savedProfileFeedback ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Ficha Salva!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Save className="h-3.5 w-3.5" />
+                              <span>{savingProfile ? 'Salvando...' : 'Salvar Ficha do Cliente'}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* SUB-ABA 2: PROCESSOS ATIVOS & PRAZOS VINCULADOS */}
+                {detailTab === 'processos' && (
+                  <div className="p-4 sm:p-5 space-y-5">
+                    {/* Processos */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Scale className="h-4 w-4 text-[#b8975a]" />
+                          <span>Processos Vinculados ({selectedItem.lawsuits.length})</span>
+                        </h3>
+                        <Link
+                          href="/dashboard/advogado?tab=processos"
+                          className="text-xs font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Abrir Processos Ativos</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      </div>
+
+                      {selectedItem.lawsuits.length === 0 ? (
+                        <div className="p-6 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                          Nenhum processo vinculado a este cliente ainda.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {selectedItem.lawsuits.map((ls) => (
+                            <div
+                              key={ls.id}
+                              className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                            >
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white">
+                                    {ls.process_number}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyCnj(ls.process_number)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#b8975a] cursor-pointer"
+                                  >
+                                    {copiedCnj === ls.process_number ? (
+                                      <>
+                                        <Check className="h-3 w-3 text-emerald-500" /> Copiado
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3 w-3" /> Copiar
+                                      </>
+                                    )}
+                                  </button>
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                      ls.status === 'Ativo'
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                        : ls.status === 'Suspenso'
+                                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                          : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {ls.status}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                  {ls.lawsuit_class || 'Ação Judicial'} • {ls.court} {ls.comarca ? `(${ls.comarca})` : ''}
+                                </p>
+                                {(ls.active_parties || ls.passive_parties) && (
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {ls.active_parties || '—'} × {ls.passive_parties || '—'}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Prazos & Audiências */}
+                    <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Calendar className="h-4 w-4 text-[#b8975a]" />
+                          <span>Prazos &amp; Audiências ({selectedItem.deadlines.length})</span>
+                        </h3>
+                        <Link
+                          href="/dashboard/advogado"
+                          className="text-xs font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Abrir Agenda</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      </div>
+
+                      {selectedItem.deadlines.length === 0 ? (
+                        <div className="p-6 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                          Nenhum prazo ou audiência encontrado para os processos deste cliente.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {selectedItem.deadlines.map((dl) => (
+                            <div
+                              key={dl.id}
+                              className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                                dl.status === 'CONCLUIDO'
+                                  ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/70 dark:border-emerald-900/40'
+                                  : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                    {parseLocalDate(dl.data_fatal).toLocaleDateString('pt-BR')}
+                                    {dl.horario ? ` às ${dl.horario}` : ''}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {dl.processo_numero}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                  {dl.titulo}
+                                </p>
+                              </div>
+                              <span
+                                className={`inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full shrink-0 ${
+                                  dl.status === 'CONCLUIDO'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/40'
+                                }`}
+                              >
+                                {dl.status === 'CONCLUIDO' ? (
+                                  <>
+                                    <CheckCircle2 className="h-3 w-3" /> Cumprido
+                                  </>
+                                ) : (
+                                  <>
+                                    <Clock className="h-3 w-3" /> Em aberto
+                                  </>
+                                )}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* SUB-ABA 3: PASTA, CHECKLIST & ARQUIVOS */}
+                {detailTab === 'pasta' && (
+                  <div className="p-4 sm:p-5">
+                    {!selectedFolder ? (
+                      <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 text-center space-y-4">
+                        <div className="h-12 w-12 rounded-2xl bg-[#b8975a]/15 text-[#b8975a] flex items-center justify-center mx-auto">
+                          <FolderPlus className="h-6 w-6" />
+                        </div>
+                        <div className="space-y-1 max-w-md mx-auto">
+                          <h3 className="text-base font-serif font-bold text-slate-900 dark:text-white">
+                            Este cliente ainda não possui pasta de documentos ativa
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Escolha o tipo de ação abaixo para criar o checklist automático, organizar arquivos com nome padrão e gerar a cobrança no WhatsApp.
+                          </p>
+                        </div>
+                        <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 max-w-md mx-auto">
+                          <select
+                            value={activateCaseType}
+                            onChange={(e) => setActivateCaseType(e.target.value)}
+                            className="w-full sm:flex-1 px-3 py-2 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                          >
+                            {Object.keys(CASE_TEMPLATES).map((k) => (
+                              <option key={k} value={k}>
+                                {k}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={activatingFolder}
+                            onClick={() => handleActivateFolderForSelected(activateCaseType)}
+                            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-xs shadow-sm cursor-pointer disabled:opacity-50"
+                          >
+                            <FolderPlus className="h-4 w-4" />
+                            <span>{activatingFolder ? 'Ativando...' : 'Ativar Pasta & Checklist'}</span>
                           </button>
                         </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                {/* Checklist */}
-                <div className="lg:col-span-5 bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
-                      Checklist — {selectedFolder.case_type}
-                    </h3>
-                    <span className="text-xs font-bold text-[#8c6b39] dark:text-[#e2c690]">
-                      {selectedFolder.checklist.length > 0
-                        ? `${Math.round((selectedFolder.checklist.filter((c) => c.checked).length / selectedFolder.checklist.length) * 100)}%`
-                        : '0%'}
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {selectedFolder.checklist.map((item) => {
-                      const filesCount = selectedFolder.files.filter((f) => f.checklistItemId === item.id).length;
-                      return (
-                        <label
-                          key={item.id}
-                          className={`flex items-start justify-between gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                            item.checked
-                              ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/40'
-                              : 'bg-slate-50/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/40'
-                          }`}
-                        >
-                          <span className="flex items-start gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={item.checked}
-                              onChange={() => handleToggleChecklist(item.id)}
-                              className="mt-0.5 accent-emerald-600 h-4 w-4 rounded"
-                            />
-                            <span
-                              className={`text-xs font-medium ${
-                                item.checked
-                                  ? 'text-emerald-900 dark:text-emerald-200'
-                                  : 'text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {item.label}
+                    ) : (
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                        {/* Checklist */}
+                        <div className="lg:col-span-5 bg-slate-50/50 dark:bg-slate-900/30 rounded-xl p-4 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white truncate">
+                              Checklist — {selectedFolder.case_type}
+                            </h3>
+                            <span className="text-xs font-bold text-[#8c6b39] dark:text-[#e2c690] shrink-0">
+                              {selectedItem.folderPct}%
                             </span>
-                          </span>
-                          <span className="text-[10px] shrink-0 font-semibold text-slate-400">
-                            {filesCount > 0 ? `${filesCount} arq.` : item.checked ? 'ok' : 'falta'}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
+                          </div>
 
-                  {/* Adicionar item extra */}
-                  <form onSubmit={handleAddChecklistItem} className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <input
-                      type="text"
-                      value={newItemLabel}
-                      onChange={(e) => setNewItemLabel(e.target.value)}
-                      placeholder="Adicionar documento extra..."
-                      className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[#b8975a] text-[#111111] cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </form>
+                          <div className="space-y-2">
+                            {selectedFolder.checklist.map((item) => {
+                              const filesCount = selectedFolder.files.filter(
+                                (f) => f.checklistItemId === item.id
+                              ).length;
+                              return (
+                                <label
+                                  key={item.id}
+                                  className={`flex items-start justify-between gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                    item.checked
+                                      ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/40'
+                                      : 'bg-white dark:bg-[#1a1a1a] border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/40'
+                                  }`}
+                                >
+                                  <span className="flex items-start gap-2.5">
+                                    <input
+                                      type="checkbox"
+                                      checked={item.checked}
+                                      onChange={() => handleToggleChecklist(item.id)}
+                                      className="mt-0.5 accent-emerald-600 h-4 w-4 rounded"
+                                    />
+                                    <span
+                                      className={`text-xs font-medium ${
+                                        item.checked
+                                          ? 'text-emerald-900 dark:text-emerald-200'
+                                          : 'text-slate-700 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {item.label}
+                                    </span>
+                                  </span>
+                                  <span className="text-[10px] shrink-0 font-semibold text-slate-400">
+                                    {filesCount > 0 ? `${filesCount} arq.` : item.checked ? 'ok' : 'falta'}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
 
-                  <div className="pt-2 flex justify-between items-center text-[11px] text-slate-400">
-                    <span>Marque para confirmar itens recebidos fora do sistema.</span>
-                    <button
-                      type="button"
-                      disabled={deletingFolderId === selectedFolder.id}
-                      onClick={() => handleDeleteFolder(selectedFolder)}
-                      className="text-red-500 hover:underline font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {deletingFolderId === selectedFolder.id ? 'Excluindo...' : 'Excluir pasta'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Direita: Arquivos Recebidos & Nome Padrão + Mensagem WhatsApp */}
-                <div className="lg:col-span-7 space-y-5">
-                  {/* Arquivos Recebidos */}
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDragOver(true);
-                    }}
-                    onDragLeave={() => setIsDragOver(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragOver(false);
-                      handleFilesAdded(e.dataTransfer.files);
-                    }}
-                    className={`bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border-2 transition-colors shadow-sm space-y-4 ${
-                      isDragOver
-                        ? 'border-[#b8975a] bg-[#b8975a]/5'
-                        : 'border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
-                        Arquivos recebidos e nome padrão
-                      </h3>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => {
-                            const txt = selectedFolder.files.map((f) => f.standardName).join('\n');
-                            if (!txt) return;
-                            navigator.clipboard?.writeText(txt);
-                            setCopiedNames(true);
-                            setTimeout(() => setCopiedNames(false), 2000);
-                          }}
-                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-[#b8975a] cursor-pointer"
-                        >
-                          {copiedNames ? '✓ Copiado' : 'Copiar nomes'}
-                        </button>
-                        <button
-                          onClick={() => {
-                            const txt = selectedFolder.files
-                              .map((f) => `${f.standardName}  (original: ${f.originalName})`)
-                              .join('\n');
-                            const blob = new Blob([txt || 'Nenhum arquivo anexado.'], { type: 'text/plain;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `indice-pasta-${sanitizeFileSegment(selectedFolder.client_name)}.txt`;
-                            a.click();
-                            URL.revokeObjectURL(url);
-                          }}
-                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-[#b8975a] cursor-pointer"
-                        >
-                          Baixar lista .txt
-                        </button>
-                      </div>
-                    </div>
-
-                    {folderDocumentFiles.length === 0 ? (
-                      <div
-                        onClick={() => fileInputRef.current?.click()}
-                        className="p-8 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl text-center cursor-pointer hover:border-[#b8975a] transition-colors"
-                      >
-                        <Upload className="h-6 w-6 text-slate-400 mx-auto mb-2" />
-                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          Arraste aqui os arquivos enviados pelo cliente ou clique para selecionar
-                        </p>
-                        <p className="text-[11px] text-slate-400 mt-1">
-                          O sistema identifica o tipo de documento e padroniza o nome automaticamente (ex: 01 - RG e CPF - Nome.pdf).
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {folderDocumentFiles.map((fileItem) => (
-                          <div
-                            key={fileItem.id}
-                            className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                          <form
+                            onSubmit={handleAddChecklistItem}
+                            className="flex gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800"
                           >
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
-                              <div className="min-w-0">
-                                <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
-                                  {fileItem.standardName}
-                                </span>
-                                <span className="block text-[10px] text-slate-400 truncate">
-                                  Original: {fileItem.originalName} • {fileItem.sizeKb} KB
-                                </span>
+                            <input
+                              type="text"
+                              value={newItemLabel}
+                              onChange={(e) => setNewItemLabel(e.target.value)}
+                              placeholder="Adicionar documento extra..."
+                              className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                            />
+                            <button
+                              type="submit"
+                              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[#b8975a] text-[#111111] cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </form>
+                        </div>
+
+                        {/* Arquivos Recebidos + WhatsApp */}
+                        <div className="lg:col-span-7 space-y-4">
+                          <div
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              setIsDragOver(true);
+                            }}
+                            onDragLeave={() => setIsDragOver(false)}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              setIsDragOver(false);
+                              handleFilesAdded(e.dataTransfer.files);
+                            }}
+                            className={`rounded-xl p-4 border-2 transition-colors space-y-3.5 ${
+                              isDragOver
+                                ? 'border-[#b8975a] bg-[#b8975a]/5'
+                                : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/20'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                                Arquivos recebidos e nome padrão
+                              </h3>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const txt = folderDocumentFiles.map((f) => f.standardName).join('\n');
+                                    if (!txt) return;
+                                    navigator.clipboard?.writeText(txt);
+                                    setCopiedNames(true);
+                                    setTimeout(() => setCopiedNames(false), 2000);
+                                  }}
+                                  className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-[#b8975a] cursor-pointer"
+                                >
+                                  {copiedNames ? '✓ Copiado' : 'Copiar nomes'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const txt = folderDocumentFiles
+                                      .map((f) => `${f.standardName}  (original: ${f.originalName})`)
+                                      .join('\n');
+                                    const blob = new Blob([txt || 'Nenhum arquivo anexado.'], {
+                                      type: 'text/plain;charset=utf-8',
+                                    });
+                                    const url = URL.createObjectURL(blob);
+                                    const a = document.createElement('a');
+                                    a.href = url;
+                                    a.download = `indice-pasta-${sanitizeFileSegment(selectedFolder.client_name)}.txt`;
+                                    a.click();
+                                    URL.revokeObjectURL(url);
+                                  }}
+                                  className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-[#b8975a] cursor-pointer"
+                                >
+                                  Baixar lista .txt
+                                </button>
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <select
-                                value={fileItem.checklistItemId || ''}
-                                onChange={(e) => handleMapFileToChecklist(fileItem.id, e.target.value)}
-                                className="max-w-[160px] px-2 py-1 text-[11px] rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                            {folderDocumentFiles.length === 0 ? (
+                              <div
+                                onClick={() => fileInputRef.current?.click()}
+                                className="p-7 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl text-center cursor-pointer hover:border-[#b8975a] bg-white dark:bg-[#1a1a1a] transition-colors"
                               >
-                                <option value="">— classificar —</option>
-                                {selectedFolder.checklist.map((c) => (
-                                  <option key={c.id} value={c.id}>{c.label}</option>
+                                <Upload className="h-6 w-6 text-slate-400 mx-auto mb-2" />
+                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                  Arraste os arquivos do cliente ou clique para selecionar
+                                </p>
+                                <p className="text-[11px] text-slate-400 mt-1">
+                                  Renomeação automática no padrão: 01 - RG e CPF - Nome.pdf
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                {folderDocumentFiles.map((fileItem) => (
+                                  <div
+                                    key={fileItem.id}
+                                    className="p-3 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                                  >
+                                    <div className="flex items-start gap-2.5 min-w-0">
+                                      <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
+                                      <div className="min-w-0">
+                                        <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
+                                          {fileItem.standardName}
+                                        </span>
+                                        <span className="block text-[10px] text-slate-400 truncate">
+                                          Original: {fileItem.originalName} • {fileItem.sizeKb} KB
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <select
+                                        value={fileItem.checklistItemId || ''}
+                                        onChange={(e) =>
+                                          handleMapFileToChecklist(fileItem.id, e.target.value)
+                                        }
+                                        className="max-w-[155px] px-2 py-1 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                                      >
+                                        <option value="">— classificar —</option>
+                                        {selectedFolder.checklist.map((c) => (
+                                          <option key={c.id} value={c.id}>
+                                            {c.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDownloadRenamed(fileItem)}
+                                        title="Baixar com nome padronizado"
+                                        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-[#b8975a] cursor-pointer"
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveFile(fileItem.id)}
+                                        title="Remover arquivo"
+                                        className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
                                 ))}
-                              </select>
-                              <button
-                                onClick={() => handleDownloadRenamed(fileItem)}
-                                title="Baixar com nome padronizado"
-                                className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 hover:text-[#b8975a] cursor-pointer"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleRemoveFile(fileItem.id)}
-                                title="Remover arquivo"
-                                className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+                              </div>
+                            )}
                           </div>
-                        ))}
+
+                          {/* Mensagem WhatsApp */}
+                          <div className="rounded-xl p-4 border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/20 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                                Cobrança WhatsApp ({missingItems.length === 0 ? 'Completa!' : `${missingItems.length} faltando`})
+                              </h3>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(whatsAppMessage);
+                                    setCopiedWa(true);
+                                    setTimeout(() => setCopiedWa(false), 2000);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] cursor-pointer"
+                                >
+                                  {copiedWa ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                                  <span>{copiedWa ? 'Copiado!' : 'Copiar'}</span>
+                                </button>
+                                {formatWhatsAppUrl(activeProfile.phone || selectedFolder.client_whatsapp, whatsAppMessage) && (
+                                  <a
+                                    href={
+                                      formatWhatsAppUrl(
+                                        activeProfile.phone || selectedFolder.client_whatsapp,
+                                        whatsAppMessage
+                                      ) || '#'
+                                    }
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
+                                  >
+                                    <MessageCircle className="h-3.5 w-3.5" />
+                                    <span>Enviar</span>
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                            <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-[#1a1a1a] p-3 rounded-xl border border-slate-200 dark:border-slate-800 leading-relaxed">
+                              {whatsAppMessage}
+                            </pre>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
+                )}
 
-                  {/* Histórico de Cálculos Trabalhistas (PJe-Calc) salvos nesta Pasta */}
-                  <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Calculator className="h-4 w-4 text-[#b8975a]" />
-                        <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
-                          Histórico de Cálculos Trabalhistas (PJe-Calc)
-                        </h3>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                          {folderSavedCalculations.length} salvo(s)
-                        </span>
-                      </div>
-                      <Link
-                        href="/advogado/calculadoras"
-                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800"
-                      >
-                        <Plus className="h-3 w-3" />
-                        <span>Novo Cálculo CLT</span>
-                      </Link>
-                    </div>
-
-                    {folderSavedCalculations.length === 0 ? (
-                      <div className="p-5 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
-                        Nenhum cálculo salvo na pasta deste cliente ainda. Ao salvar na <strong>Calculadora Trabalhista</strong>, o histórico e a Planilha PJe-Calc aparecem aqui automaticamente.
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {folderSavedCalculations.map((calc) => (
-                          <div
-                            key={calc.id}
-                            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                          >
-                            <div className="space-y-1 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                  {calc.title}
-                                </span>
-                                <span className="text-[10px] text-slate-400 font-mono">
-                                  {new Date(calc.savedAt).toLocaleString('pt-BR')}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
-                                {calc.dadosProcessuais?.reclamada && (
-                                  <span>
-                                    <strong>Reclamada:</strong> {calc.dadosProcessuais.reclamada}
-                                  </span>
-                                )}
-                                {calc.dadosProcessuais?.vara && (
-                                  <span>
-                                    <strong>Vara:</strong> {calc.dadosProcessuais.vara}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-3 text-[11px] pt-0.5">
-                                <span className="text-slate-600 dark:text-slate-300">
-                                  Bruto: <strong>{formatCentsBRL(calc.summary.brutoReclamanteCents)}</strong>
-                                </span>
-                                <span className="text-emerald-700 dark:text-emerald-400">
-                                  Líquido: <strong>{formatCentsBRL(calc.summary.liquidoReclamanteCents)}</strong>
-                                </span>
-                                <span className="text-slate-900 dark:text-white">
-                                  Total Reclamado:{' '}
-                                  <strong>{formatCentsBRL(calc.summary.totalDevidoReclamadoCents)}</strong>
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handlePreviewSavedCalc(calc)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
-                              >
-                                <Printer className="h-3.5 w-3.5" />
-                                <span>Planilha PJe-Calc</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleReopenCalculation(calc)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                <span>Reabrir</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteFolderCalc(calc)}
-                                title="Remover do histórico"
-                                className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Mensagem Automática para o WhatsApp */}
-                  <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
-                        Mensagem para o WhatsApp ({missingItems.length === 0 ? 'Pasta Completa!' : `${missingItems.length} faltando`})
-                      </h3>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => {
-                            navigator.clipboard?.writeText(whatsAppMessage);
-                            setCopiedWa(true);
-                            setTimeout(() => setCopiedWa(false), 2000);
-                          }}
-                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] cursor-pointer"
+                {/* SUB-ABA 4: CÁLCULOS & HONORÁRIOS */}
+                {detailTab === 'financeiro' && (
+                  <div className="p-4 sm:p-5 space-y-5">
+                    {/* Cálculos Trabalhistas */}
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Calculator className="h-4 w-4 text-[#b8975a]" />
+                          <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                            Cálculos Trabalhistas (PJe-Calc)
+                          </h3>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                            {folderSavedCalculations.length} salvo(s)
+                          </span>
+                        </div>
+                        <Link
+                          href="/dashboard/advogado/calculadora"
+                          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800"
                         >
-                          {copiedWa ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                          <span>{copiedWa ? 'Copiado!' : 'Copiar'}</span>
-                        </button>
-                        {formatWhatsAppUrl(selectedFolder.client_whatsapp, whatsAppMessage) && (
-                          <a
-                            href={formatWhatsAppUrl(selectedFolder.client_whatsapp, whatsAppMessage) || '#'}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
-                          >
-                            <MessageCircle className="h-3.5 w-3.5" />
-                            <span>Abrir WhatsApp</span>
-                          </a>
-                        )}
+                          <Plus className="h-3 w-3" />
+                          <span>Novo Cálculo CLT</span>
+                        </Link>
                       </div>
+
+                      {folderSavedCalculations.length === 0 ? (
+                        <div className="p-5 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                          Nenhum cálculo salvo na pasta deste cliente ainda. Ao salvar na{' '}
+                          <strong>Calculadora Trabalhista</strong>, a Planilha PJe-Calc aparece aqui automaticamente.
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {folderSavedCalculations.map((calc) => (
+                            <div
+                              key={calc.id}
+                              className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {calc.title}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 font-mono">
+                                    {new Date(calc.savedAt).toLocaleString('pt-BR')}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                                  <span className="text-slate-600 dark:text-slate-300">
+                                    Bruto: <strong>{formatCentsBRL(calc.summary.brutoReclamanteCents)}</strong>
+                                  </span>
+                                  <span className="text-emerald-700 dark:text-emerald-400">
+                                    Líquido: <strong>{formatCentsBRL(calc.summary.liquidoReclamanteCents)}</strong>
+                                  </span>
+                                  <span className="text-slate-900 dark:text-white">
+                                    Total Reclamado:{' '}
+                                    <strong>{formatCentsBRL(calc.summary.totalDevidoReclamadoCents)}</strong>
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewSavedCalc(calc)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  <span>Planilha PJe-Calc</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReopenCalculation(calc)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>Reabrir</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteFolderCalc(calc)}
+                                  title="Remover do histórico"
+                                  className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
-                    <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 leading-relaxed">
-                      {whatsAppMessage}
-                    </pre>
+                    {/* Honorários & Lançamentos */}
+                    <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Wallet className="h-4 w-4 text-[#b8975a]" />
+                          <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                            Honorários &amp; Lançamentos ({selectedItem.financials.length})
+                          </h3>
+                        </div>
+                        <Link
+                          href="/dashboard/advogado/honorarios"
+                          className="text-xs font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Abrir Controle de Honorários</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      </div>
+
+                      {selectedItem.financials.length === 0 ? (
+                        <div className="p-5 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                          Nenhum lançamento de honorários encontrado para este cliente.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-2 gap-3">
+                            <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60">
+                              <span className="block text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                                Recebido
+                              </span>
+                              <span className="text-base font-extrabold text-emerald-800 dark:text-emerald-300">
+                                {formatMoneyBRL(
+                                  selectedItem.financials
+                                    .filter((f) => f.status === 'pago')
+                                    .reduce((s, f) => s + Number(f.amount || 0), 0)
+                                )}
+                              </span>
+                            </div>
+                            <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60">
+                              <span className="block text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">
+                                A Receber / Pendente
+                              </span>
+                              <span className="text-base font-extrabold text-amber-800 dark:text-amber-300">
+                                {formatMoneyBRL(
+                                  selectedItem.financials
+                                    .filter((f) => f.status !== 'pago')
+                                    .reduce((s, f) => s + Number(f.amount || 0), 0)
+                                )}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            {selectedItem.financials.map((fe) => (
+                              <div
+                                key={fe.id}
+                                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-900 dark:text-white truncate">
+                                    {fe.description}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">
+                                    Venc.: {fe.due_date ? parseLocalDate(fe.due_date).toLocaleDateString('pt-BR') : '—'}
+                                    {fe.process_number ? ` • ${fe.process_number}` : ''}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                                    {formatMoneyBRL(fe.amount)}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                      fe.status === 'pago'
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {fe.status === 'pago' ? 'Pago' : 'Pendente'}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Modal: Nova Pasta */}
+      {/* Modal: Novo Cliente / Pasta */}
       {showNewModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[92vh] overflow-y-auto">
             <button
+              type="button"
               onClick={() => setShowNewModal(false)}
               className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-4">
-              Nova Pasta do Cliente
+            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-1">
+              Novo Cliente &amp; Pasta
             </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Cria a pasta completa com ficha cadastral e checklist — e integra automaticamente ao portal.
+            </p>
 
-            <form onSubmit={handleCreateFolder} className="space-y-3.5">
-              {/* Toggle PF / PJ na criação */}
+            <form onSubmit={handleCreateClientOrFolder} className="space-y-3.5">
               <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-bold">
                 <button
                   type="button"
@@ -1981,59 +2924,61 @@ export default function PastaClienteOrganizer() {
                 </button>
               </div>
 
-              {clients.length > 0 && (
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    Importar cliente cadastrado (opcional)
-                  </label>
-                  <select
-                    value={newLinkedClientId}
-                    onChange={(e) => {
-                      const cid = e.target.value;
-                      setNewLinkedClientId(cid);
-                      const found = clients.find((c) => c.id === cid);
-                      if (found) {
-                        setNewClientName(found.client_name);
-                        setNewClientWa(found.client_phone || '');
-                        const isCorp = detectIsCorporate(found.client_name, found.cpf_cnpj, found.client_type);
-                        setNewClientType(isCorp ? 'corporate' : 'individual');
-                        if (isCorp) setNewCaseType('Empresarial / Pessoa Jurídica');
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                  >
-                    <option value="">Selecione um cliente...</option>
-                    {clients.map((c) => (
-                      <option key={c.id} value={c.id}>{c.client_name}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  {newClientType === 'corporate' ? 'Razão Social / Nome da Empresa *' : 'Nome do Cliente *'}
+                  {newClientType === 'corporate' ? 'Razão Social / Nome da Empresa *' : 'Nome Completo *'}
                 </label>
                 <input
                   type="text"
                   required
                   value={newClientName}
                   onChange={(e) => setNewClientName(e.target.value)}
-                  placeholder={newClientType === 'corporate' ? 'Ex: Costa & Fonseca Serviços Ltda.' : 'Ex: Carlos Eduardo Lima'}
+                  placeholder={
+                    newClientType === 'corporate'
+                      ? 'Ex: Costa & Fonseca Serviços Ltda.'
+                      : 'Ex: Carlos Eduardo Lima'
+                  }
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                    {newClientType === 'corporate' ? 'CNPJ' : 'CPF'}
+                  </label>
+                  <input
+                    type="text"
+                    value={newClientCpfCnpj}
+                    onChange={(e) => setNewClientCpfCnpj(e.target.value)}
+                    placeholder={newClientType === 'corporate' ? '00.000.000/0001-00' : '000.000.000-00'}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                    WhatsApp
+                  </label>
+                  <input
+                    type="text"
+                    value={newClientWa}
+                    onChange={(e) => setNewClientWa(e.target.value)}
+                    placeholder="(11) 99999-9999"
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  WhatsApp
+                  E-mail (opcional)
                 </label>
                 <input
-                  type="text"
-                  value={newClientWa}
-                  onChange={(e) => setNewClientWa(e.target.value)}
-                  placeholder="(11) 99999-9999"
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  type="email"
+                  value={newClientEmail}
+                  onChange={(e) => setNewClientEmail(e.target.value)}
+                  placeholder="cliente@email.com"
+                  className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                 />
               </div>
 
@@ -2047,16 +2992,33 @@ export default function PastaClienteOrganizer() {
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                 >
                   {Object.keys(CASE_TEMPLATES).map((k) => (
-                    <option key={k} value={k}>{k}</option>
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
                   ))}
                 </select>
               </div>
 
+              {isSupabaseConfigured && (
+                <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={newAlsoPortalAccount}
+                    onChange={(e) => setNewAlsoPortalAccount(e.target.checked)}
+                    className="mt-0.5 accent-[#b8975a]"
+                  />
+                  <span>
+                    Criar também acesso/cadastro na base de clientes do portal (requer CPF/CNPJ e e-mail preenchidos).
+                  </span>
+                </label>
+              )}
+
               <button
                 type="submit"
-                className="w-full py-2.5 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-sm shadow-md cursor-pointer"
+                disabled={creatingNew}
+                className="w-full py-2.5 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-sm shadow-md cursor-pointer disabled:opacity-50"
               >
-                Criar Pasta com Checklist
+                {creatingNew ? 'Cadastrando...' : 'Criar Cliente & Pasta'}
               </button>
             </form>
           </div>
@@ -2070,7 +3032,7 @@ export default function PastaClienteOrganizer() {
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
               <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Printer className="h-4 w-4 text-[#b8975a]" />
-                <span>Planilha de Cálculo PJe-Calc — Pasta de {selectedFolder?.client_name}</span>
+                <span>Planilha de Cálculo PJe-Calc — {selectedItem?.displayName}</span>
               </h3>
               <div className="flex items-center gap-2">
                 <button
