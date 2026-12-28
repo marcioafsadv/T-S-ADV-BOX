@@ -97,19 +97,29 @@ function isPassiveRole(role: string): boolean {
   );
 }
 
+const EPROC_PARTY_SIG_RE =
+  /([^\t\n]+?)\s*\(\s*[\d./-]{11,18}\s*\)\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)/gi;
+
 const EPROC_UI_NOISE_RE =
-  /^(?:hist[óo]rico\b.*|ver\s+hist[óo]rico\b.*|parte\s+ativa\s+no\s+domic[íi]lio\s+judicial.*|domic[íi]lio\s+judicial\s+eletr[ôo]nico.*|consulta\s+de\s+endere[çc]os.*|op[çc][ãa]o\s+por\s+ju[íi]zo\s+100%\s+digital.*|expandir.*|recolher.*|novo$|lembretes$|assuntos$|a[çc][õo]es$|download\s+completo$|nova\s+consulta$|imprimir$|voltar$|filtros$|pesquisar\s+nos\s+eventos.*)$/i;
+  /^(?:hist[óo]rico\b.*|ver\s+hist[óo]rico\b.*|parte\s+ativa\s+no\s+domic[íi]lio\s+judicial.*|domic[íi]lio\s+judicial\s+eletr[ôo]nico.*|-\s*dje$|dje$|consulta\s+de\s+endere[çc]os.*|op[çc][ãa]o\s+por\s+ju[íi]zo\s+100%\s+digital.*|expandir$|recolher$|novo$|lembretes$|assuntos$|a[çc][õo]es$|download\s+completo$|nova\s+consulta$|imprimir$|voltar$|filtros$|pesquisar\s+nos\s+eventos.*)$/i;
 
 function stripInlineEprocNoise(raw: string): string {
   return raw
-    .replace(/Hist[óo]rico\s+(?:Classe\/Compet[êe]ncia|[ÓO]rg[ãa]o\s+Julgador|do\s+Valor\s+da\s+Causa|de\s+Situa[çc][ãa]o|Juiz(?:\(a\))?|de\s+Autua[çc][ãa]o)/gi, '')
-    .replace(/Parte\s+ativa\s+no\s+Domic[íi]lio\s+Judicial\s+Eletr[ôo]nico/gi, '')
-    .replace(/Domic[íi]lio\s+Judicial\s+Eletr[ôo]nico/gi, '');
+    .replace(
+      /Hist[óo]rico\s+(?:Classe\/Compet[êe]ncia|[ÓO]rg[ãa]o\s+Julgador|do\s+Valor\s+da\s+Causa|de\s+Situa[çc][ãa]o|Juiz(?:\(a\))?|de\s+Autua[çc][ãa]o)/gi,
+      ''
+    )
+    .replace(/Parte\s+ativa\s+no\s+Domic[íi]lio\s+Judicial\s+Eletr[ôo]nico(?:\s*-\s*DJE)?/gi, '')
+    .replace(/Domic[íi]lio\s+Judicial\s+Eletr[ôo]nico(?:\s*-\s*DJE)?/gi, '')
+    .replace(/^\s*(?:Expandir|Recolher|Exibir\s+detalhes|Consulta\s+de\s+Endere[çc]os|Endere[çc]o|Detalhes\s+da\s+parte)\s*[:|-]?\s+/i, '');
 }
 
 function isEprocNoiseLine(line: string): boolean {
   const t = line.trim();
   if (!t) return true;
+  // NUNCA descarta uma linha que contenha uma parte do eproc (CPF/CNPJ - Pessoa Física/Jurídica) ou nº CNJ
+  if (/\(\s*[\d./-]{11,18}\s*\)\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)/i.test(t)) return false;
+  if (/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/.test(t)) return false;
   return EPROC_UI_NOISE_RE.test(t);
 }
 
@@ -126,18 +136,19 @@ function cleanPartyCell(raw: string): string {
   // Remove sufixo PJe: "- CPF: 000.000.000-00 (AUTOR)" ou "- CNPJ: ..."
   cut = cut.replace(/\s*-\s*(?:CPF|CNPJ)\s*:\s*[\d./-]+.*$/i, '');
   cut = cut.replace(/\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)\s*$/i, '');
-  return cut.replace(/\s+/g, ' ').replace(/[-–—:,;\s]+$/, '').trim();
+  // Remove pontuações soltas nas pontas (ex.: "- DJE" ou "- ")
+  return cut.replace(/^[-–—:,;\s]+/, '').replace(/\s+/g, ' ').replace(/[-–—:,;\s]+$/, '').trim();
 }
 
 function isLawyerOrNoiseLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed || trimmed.length < 3) return true;
   if (isEprocNoiseLine(trimmed)) return true;
-  // Linha de advogado no eproc: "MARCIO AUGUSTO FERREIRA DA SILVA SP385787" ou "OAB/SP 385787"
-  if (/\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\s*$/i.test(trimmed)) {
+  // Linha de advogado no eproc: contém código OAB ("SP385787", "SP432030", "OAB/SP 385787")
+  if (/\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\b/i.test(trimmed)) {
     return true;
   }
-  if (/^(?:Advogad[oa]s?|Defensor|Procurador|OAB|Minist[eé]rio P[uú]blico\s*-?\s*Fiscal|Intima[çc][ãa]o|Citar|Endere[çc]o|Sem advogado|Parte\s+ativa\b|Hist[óo]rico\b)/i.test(trimmed)) {
+  if (/^(?:Advogad[oa]s?|Defensor|Procurador|OAB|Minist[eé]rio P[uú]blico\s*-?\s*Fiscal|Intima[çc][ãa]o|Citar|Endere[çc]o|Sem advogado|Parte\s+ativa\b|Hist[óo]rico\b|-\s*DJE$|DJE$)/i.test(trimmed)) {
     return true;
   }
   return false;
@@ -301,7 +312,7 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
         .split('\t')
         .map((cell) => stripInlineEprocNoise(cell).trim())
         .join('\t')
-        .replace(/^\t+|\t+$/g, '')
+        .replace(/\t+$/g, '')
     )
     .filter((line) => {
       const onlyTabsRemoved = line.replace(/\t+/g, '').trim();
@@ -466,7 +477,95 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
         bodyLines.push(rawLines[j]);
       }
 
-      const bodyRaw = bodyLines.join('\n');
+      // Normaliza casos em que o navegador coloca \t ou quebra de linha entre o nome da parte e "( CPF/CNPJ ) - Pessoa..."
+      const normalizedBodyLines: string[] = [];
+      for (const rawBl of bodyLines) {
+        const glued = rawBl.replace(
+          /\t+(\(\s*[\d./-]{11,18}\s*\)\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica))/gi,
+          ' $1'
+        );
+        if (
+          /^\(\s*[\d./-]{11,18}\s*\)\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)/i.test(glued.trim()) &&
+          normalizedBodyLines.length > 0
+        ) {
+          normalizedBodyLines[normalizedBodyLines.length - 1] =
+            `${normalizedBodyLines[normalizedBodyLines.length - 1]} ${glued.trim()}`;
+        } else {
+          normalizedBodyLines.push(glued);
+        }
+      }
+
+      const bodyRaw = normalizedBodyLines.join('\n');
+
+      // 2A-1 (Prioridade máxima para eproc): extrai APENAS entradas com assinatura oficial do eproc
+      // "NOME DA PARTE ( CPF/CNPJ ) - Pessoa Física/Jurídica", impedindo que advogados ou ícones entrem como parte!
+      const extractSignedParties = (chunk: string): string[] => {
+        const found: string[] = [];
+        const matches = chunk.matchAll(new RegExp(EPROC_PARTY_SIG_RE.source, 'gi'));
+        for (const m of matches) {
+          const cleaned = cleanPartyCell(m[1]);
+          if (cleaned && cleaned.length >= 2 && !isLawyerOrNoiseLine(cleaned) && !found.includes(cleaned)) {
+            found.push(cleaned);
+          }
+        }
+        return found;
+      };
+
+      const allSignedParties = extractSignedParties(bodyRaw);
+      if (allSignedParties.length > 0) {
+        // Verifica se há linhas com tab separando a coluna da esquerda (Polo Ativo) da coluna da direita (Polo Passivo)
+        let splitHandled = false;
+        for (const bl of normalizedBodyLines) {
+          if (!bl.includes('\t')) continue;
+          const tabParts = bl.split('\t');
+          const leftSigned = extractSignedParties(tabParts[0] || '');
+          const rightSigned = extractSignedParties(tabParts.slice(1).join(' '));
+          if (leftSigned.length > 0 || rightSigned.length > 0) {
+            leftSigned.forEach((p) => pushUnique(activeList, p));
+            rightSigned.forEach((p) => pushUnique(passiveList, p));
+            splitHandled = true;
+          }
+        }
+
+        if (splitHandled) {
+          // Captura também partes assinadas em linhas sem tab:
+          // - Se a linha não tem \t, ela pertence à coluna esquerda (Polo Ativo) a menos que o Polo Ativo já tenha sido preenchido e o Passivo esteja vazio
+          for (const bl of normalizedBodyLines) {
+            if (bl.includes('\t')) continue;
+            const signedOnLine = extractSignedParties(bl);
+            if (signedOnLine.length === 0) continue;
+            signedOnLine.forEach((p) => {
+              if (!activeList.includes(p) && !passiveList.includes(p)) {
+                if (activeList.length === 0 || passiveList.length > 0) {
+                  pushUnique(activeList, p);
+                } else {
+                  pushUnique(passiveList, p);
+                }
+              }
+            });
+          }
+        } else {
+          // Sem tab nas linhas das partes: separa pelo bloco de advogados entre polo ativo e polo passivo
+          let seenLawyerAfterActive = false;
+          for (const bl of normalizedBodyLines) {
+            const signedOnLine = extractSignedParties(bl);
+            if (signedOnLine.length > 0) {
+              signedOnLine.forEach((p) => {
+                if (!seenLawyerAfterActive) pushUnique(activeList, p);
+                else pushUnique(passiveList, p);
+              });
+            } else if (isLawyerOrNoiseLine(bl) && activeList.length > 0) {
+              seenLawyerAfterActive = true;
+            }
+          }
+          if (passiveList.length === 0 && activeList.length >= 2) {
+            const last = activeList.pop();
+            if (last) passiveList.push(last);
+          }
+        }
+        break;
+      }
+
       if (bodyRaw.includes('\t')) {
         const linesWithTab = bodyLines.filter((l) => l.includes('\t'));
         if (linesWithTab.length === 1) {
