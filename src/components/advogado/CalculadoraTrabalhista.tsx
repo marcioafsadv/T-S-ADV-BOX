@@ -53,6 +53,7 @@ import {
 import {
   LIQUIDATION_GROUP_LABELS,
   calculateTrabalhistaLiquidation,
+  formatBaseAuditTooltip,
   formatCentsBRL,
   formatIsoBr,
   formatLiquidationForPetition,
@@ -105,15 +106,17 @@ function AiFieldMetaBadge({
     <div className={`mt-1 px-2 py-1 rounded-lg border text-[10px] space-y-0.5 ${tone}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="font-bold">
-          {state.conflict
-            ? `Conflito IA (${pct}%)`
-            : state.status === 'needs_review'
-              ? `Revisar IA (${pct}%)`
-              : state.status === 'manual_override'
-                ? 'Ajustado manualmente'
-                : state.status === 'accepted'
-                  ? `Confirmado IA (${pct}%)`
-                  : `Preenchido IA (${pct}%)`}
+          {state.badgeOverride && state.status === 'needs_review'
+            ? state.badgeOverride
+            : state.conflict
+              ? `Conflito IA (${pct}%)`
+              : state.status === 'needs_review'
+                ? `Revisar IA (${pct}%)`
+                : state.status === 'manual_override'
+                  ? 'Ajustado manualmente'
+                  : state.status === 'accepted'
+                    ? `Confirmado IA (${pct}%)`
+                    : `Preenchido IA (${pct}%)`}
         </span>
         {(state.status === 'needs_review' || state.status === 'ai_applied') && (
           <button
@@ -380,6 +383,56 @@ export default function CalculadoraTrabalhista() {
     setPendingExportAction(null);
   };
 
+  const toggleLinhaBaseFgts = (lineId: string) => {
+    const current = form.liquidacaoHonorarios.linhasBaseFgtsRescisorio;
+    const next = current.includes(lineId)
+      ? current.filter((id) => id !== lineId)
+      : [...current, lineId];
+    updateField('liquidacaoHonorarios', 'linhasBaseFgtsRescisorio', next);
+  };
+
+  const applyNoturnoEstimativa = (horasDia: number, diasMes: number) => {
+    const totalHoras = Math.round(horasDia * diasMes * 10) / 10;
+    const label = `${horasDia}h/dia × ${diasMes}d`;
+    const prevHoras = form.jornadaAdicionais.adicionalNoturnoHorasMensais;
+
+    setForm((prev) => ({
+      ...prev,
+      jornadaAdicionais: {
+        ...prev.jornadaAdicionais,
+        incluirVerbasMerito: true,
+        adicionalNoturnoHorasMensais: totalHoras,
+        adicionalNoturnoEstimativaAtiva: true,
+        adicionalNoturnoEstimativaLabel: label,
+      },
+    }));
+
+    const fieldPath = 'jornadaAdicionais.adicionalNoturnoHorasMensais';
+    if (auditLog || aiFieldStates[fieldPath]) {
+      const tracked = recordManualFieldOverride({
+        fieldStates: aiFieldStates,
+        auditLog,
+        fieldPath,
+        previousValue: prevHoras,
+        newValue: `${totalHoras}h (Estimativa: ${label})`,
+      });
+      setAiFieldStates(tracked.fieldStates);
+      setAuditLog(tracked.auditLog);
+    }
+    setAiAlertasLequeB((prev) => prev.filter((msg) => !/adicional noturno/i.test(msg)));
+  };
+
+  const clearNoturnoEstimativa = () => {
+    setForm((prev) => ({
+      ...prev,
+      jornadaAdicionais: {
+        ...prev.jornadaAdicionais,
+        adicionalNoturnoEstimativaAtiva: false,
+        adicionalNoturnoEstimativaLabel: '',
+      },
+    }));
+  };
+
   const handleRequestExport = (action: 'copy' | 'print') => {
     if (pendingCriticalFields.length > 0 || result.semAtualizacaoMonetaria) {
       setPendingExportAction(action);
@@ -388,19 +441,24 @@ export default function CalculadoraTrabalhista() {
     executeExport(action);
   };
 
-  const honorariosTooltipText = useMemo(() => {
-    const parts = result.honorariosBaseLinhas.map(
-      (l) => `• ${l.verba}: ${formatCentsBRL(l.subtotalCents)}`
-    );
-    if (result.correcaoMonetariaCents > 0) {
-      parts.push(`• Correção Monetária: +${formatCentsBRL(result.correcaoMonetariaCents)}`);
-    }
-    if (result.jurosMoraCents > 0) {
-      parts.push(`• Juros de Mora: +${formatCentsBRL(result.jurosMoraCents)}`);
-    }
-    parts.push(`= Base Computável: ${formatCentsBRL(result.honorariosBaseComputavelCents)}`);
-    return parts.join('\n');
-  }, [result]);
+  const fgtsRescisorioTooltipText = useMemo(
+    () => formatBaseAuditTooltip('Base FGTS Rescisório (8%) — Linhas Somadas:', result.baseFgtsRescisorioAudit),
+    [result.baseFgtsRescisorioAudit]
+  );
+
+  const multa467TooltipText = useMemo(
+    () => formatBaseAuditTooltip('Base Multa Art. 467 (50%) — Linhas Somadas:', result.baseMulta467Audit),
+    [result.baseMulta467Audit]
+  );
+
+  const honorariosTooltipText = useMemo(
+    () =>
+      formatBaseAuditTooltip(
+        `Base Honorários Sucumbenciais (${form.liquidacaoHonorarios.honorariosSucumbenciaPct}%) — Linhas Somadas:`,
+        result.baseHonorariosAudit
+      ),
+    [result.baseHonorariosAudit, form.liquidacaoHonorarios.honorariosSucumbenciaPct]
+  );
 
   const visibleLines = useMemo(() => {
     if (groupFilter === 'todos') return result.linhas;
@@ -833,19 +891,103 @@ export default function CalculadoraTrabalhista() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Salário-Base (R$)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={form.contratoRescisao.salarioBase}
-                      onChange={(e) =>
-                        updateField('contratoRescisao', 'salarioBase', parseMoneyInput(e.target.value))
-                      }
-                      className={`w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.salarioBase')}`}
-                    />
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-[10px] font-bold uppercase text-slate-500">
+                        {form.contratoRescisao.salarioUnidade === 'diario'
+                          ? 'Salário Diário (R$/dia)'
+                          : 'Salário-Base (R$/mês)'}
+                      </label>
+                      <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden text-[9px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateField('contratoRescisao', 'salarioUnidade', 'mensal');
+                            updateField('contratoRescisao', 'salarioDiarioInformado', null);
+                          }}
+                          className={`px-1.5 py-0.5 cursor-pointer ${
+                            form.contratoRescisao.salarioUnidade === 'mensal'
+                              ? 'bg-slate-900 text-[#e2c690]'
+                              : 'bg-white dark:bg-slate-900 text-slate-500'
+                          }`}
+                        >
+                          Mês
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const daily =
+                              form.contratoRescisao.salarioDiarioInformado ??
+                              Math.round((form.contratoRescisao.salarioBase / 30) * 100) / 100;
+                            setForm((prev) => ({
+                              ...prev,
+                              contratoRescisao: {
+                                ...prev.contratoRescisao,
+                                salarioUnidade: 'diario',
+                                salarioDiarioInformado: daily,
+                                salarioBase: Math.round(daily * 30 * 100) / 100,
+                              },
+                            }));
+                          }}
+                          className={`px-1.5 py-0.5 cursor-pointer ${
+                            form.contratoRescisao.salarioUnidade === 'diario'
+                              ? 'bg-slate-900 text-[#e2c690]'
+                              : 'bg-white dark:bg-slate-900 text-slate-500'
+                          }`}
+                        >
+                          Dia ×30
+                        </button>
+                      </div>
+                    </div>
+                    {form.contratoRescisao.salarioUnidade === 'diario' ? (
+                      <>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={form.contratoRescisao.salarioDiarioInformado ?? 0}
+                          onChange={(e) => {
+                            const daily = parseMoneyInput(e.target.value);
+                            const monthly = Math.round(daily * 30 * 100) / 100;
+                            setForm((prev) => ({
+                              ...prev,
+                              contratoRescisao: {
+                                ...prev.contratoRescisao,
+                                salarioUnidade: 'diario',
+                                salarioDiarioInformado: daily,
+                                salarioBase: monthly,
+                              },
+                            }));
+                            const fieldPath = 'contratoRescisao.salarioBase';
+                            if (auditLog || aiFieldStates[fieldPath]) {
+                              const tracked = recordManualFieldOverride({
+                                fieldStates: aiFieldStates,
+                                auditLog,
+                                fieldPath,
+                                previousValue: form.contratoRescisao.salarioBase,
+                                newValue: monthly,
+                              });
+                              setAiFieldStates(tracked.fieldStates);
+                              setAuditLog(tracked.auditLog);
+                            }
+                          }}
+                          className={`w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.salarioBase')}`}
+                        />
+                        <span className="block text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold mt-1">
+                          Base mensal (×30): {formatCentsBRL(result.salarioMensalReferenciaCents)}
+                        </span>
+                      </>
+                    ) : (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={form.contratoRescisao.salarioBase}
+                        onChange={(e) =>
+                          updateField('contratoRescisao', 'salarioBase', parseMoneyInput(e.target.value))
+                        }
+                        className={`w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('contratoRescisao.salarioBase')}`}
+                      />
+                    )}
                     <AiFieldMetaBadge
                       state={aiFieldStates['contratoRescisao.salarioBase']}
                       onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
@@ -1052,23 +1194,60 @@ export default function CalculadoraTrabalhista() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Horas Noturnas (h/mês)
-                    </label>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-[10px] font-bold uppercase text-slate-500">
+                        Horas Noturnas (h/mês)
+                      </label>
+                      {form.jornadaAdicionais.adicionalNoturnoEstimativaAtiva && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-[9px] font-bold">
+                          <span>Estimativa</span>
+                          <button
+                            type="button"
+                            onClick={clearNoturnoEstimativa}
+                            title="Remover tag de estimativa"
+                            className="hover:text-red-600 cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="number"
                       step="0.5"
                       min="0"
                       value={form.jornadaAdicionais.adicionalNoturnoHorasMensais}
-                      onChange={(e) =>
-                        updateField(
-                          'jornadaAdicionais',
-                          'adicionalNoturnoHorasMensais',
-                          parseMoneyInput(e.target.value)
-                        )
-                      }
+                      onChange={(e) => {
+                        const val = parseMoneyInput(e.target.value);
+                        updateField('jornadaAdicionais', 'adicionalNoturnoHorasMensais', val);
+                        if (form.jornadaAdicionais.adicionalNoturnoEstimativaAtiva) {
+                          clearNoturnoEstimativa();
+                        }
+                        if (val > 0) {
+                          setAiAlertasLequeB((prev) =>
+                            prev.filter((msg) => !/adicional noturno/i.test(msg))
+                          );
+                        }
+                      }}
                       className={`w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.adicionalNoturnoHorasMensais')}`}
                     />
+                    <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                      <span className="text-[9px] text-slate-400 font-semibold">Estimativa rápida:</span>
+                      {[
+                        { h: 1, d: 22 },
+                        { h: 2, d: 22 },
+                        { h: 3, d: 22 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.h}
+                          type="button"
+                          onClick={() => applyNoturnoEstimativa(preset.h, preset.d)}
+                          className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[9px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+                        >
+                          {preset.h}h/d × {preset.d}d
+                        </button>
+                      ))}
+                    </div>
                     <AiFieldMetaBadge
                       state={aiFieldStates['jornadaAdicionais.adicionalNoturnoHorasMensais']}
                       onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
@@ -1226,7 +1405,7 @@ export default function CalculadoraTrabalhista() {
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] text-slate-500 mb-0.5">Meses</label>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Meses (se sem período)</label>
                           <input
                             type="number"
                             min="0"
@@ -1240,6 +1419,42 @@ export default function CalculadoraTrabalhista() {
                               )
                             }
                             className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">
+                            Início Período (opcional)
+                          </label>
+                          <input
+                            type="month"
+                            value={form.jornadaAdicionais.acumuloPeriodoInicio ?? ''}
+                            onChange={(e) =>
+                              updateField(
+                                'jornadaAdicionais',
+                                'acumuloPeriodoInicio',
+                                e.target.value.trim() ? e.target.value : null
+                              )
+                            }
+                            className="w-full px-2 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">
+                            Fim Período (proporcional dias/30)
+                          </label>
+                          <input
+                            type="month"
+                            value={form.jornadaAdicionais.acumuloPeriodoFim ?? ''}
+                            onChange={(e) =>
+                              updateField(
+                                'jornadaAdicionais',
+                                'acumuloPeriodoFim',
+                                e.target.value.trim() ? e.target.value : null
+                              )
+                            }
+                            className="w-full px-2 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
                           />
                         </div>
                       </div>
@@ -1844,6 +2059,45 @@ export default function CalculadoraTrabalhista() {
                     </span>
                   </label>
                 </div>
+
+                {/* Auditoria de linhas da base do FGTS rescisório */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500">
+                    <span>Base FGTS Rescisório (8%)</span>
+                    <span className="font-mono text-amber-700 dark:text-amber-300">
+                      {formatCentsBRL(result.baseFgtsRescisorioAudit.totalBaseCents)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1">
+                    {RESCISORIA_LINE_IDS.map((lineId) => {
+                      const checked =
+                        form.liquidacaoHonorarios.linhasBaseFgtsRescisorio.includes(lineId);
+                      const val =
+                        result.linhas.find((l) => l.id === lineId)?.subtotalCents ?? 0;
+                      return (
+                        <label
+                          key={lineId}
+                          className="flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleLinhaBaseFgts(lineId)}
+                              className="accent-[#b8975a] h-3.5 w-3.5"
+                            />
+                            <span className={val === 0 ? 'text-slate-400' : ''}>
+                              {RESCISORIA_LINE_LABELS[lineId]}
+                            </span>
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {formatCentsBRL(val)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -1904,13 +2158,36 @@ export default function CalculadoraTrabalhista() {
                         <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${GROUP_BADGE_STYLES[l.grupo]}`}>
                           {LIQUIDATION_GROUP_LABELS[l.grupo]}
                         </span>
+                        {l.isEstimativa && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
+                            Estimativa
+                          </span>
+                        )}
+                        {l.id === 'fgts-rescisorias' && (
+                          <span
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-[9px] font-bold cursor-help"
+                            title={fgtsRescisorioTooltipText}
+                          >
+                            <Info className="h-2.5 w-2.5" />
+                            <span>Ver base FGTS ({result.baseFgtsRescisorioAudit.linhas.length})</span>
+                          </span>
+                        )}
+                        {l.id === 'multa-art-467' && (
+                          <span
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-[9px] font-bold cursor-help"
+                            title={multa467TooltipText}
+                          >
+                            <Info className="h-2.5 w-2.5" />
+                            <span>Ver base 467 ({result.baseMulta467Audit.linhas.length || 1})</span>
+                          </span>
+                        )}
                         {l.id === 'hon-sucumbencia' && (
                           <span
                             className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 text-[9px] font-bold cursor-help"
                             title={honorariosTooltipText}
                           >
                             <Info className="h-2.5 w-2.5" />
-                            <span>Ver base ({result.honorariosBaseLinhas.length})</span>
+                            <span>Ver base ({result.baseHonorariosAudit.linhas.length})</span>
                           </span>
                         )}
                       </div>
@@ -1934,40 +2211,79 @@ export default function CalculadoraTrabalhista() {
                 ))}
               </tbody>
               <tfoot className="border-t-2 border-slate-200 dark:border-slate-700 text-xs">
-                {result.correcaoMonetariaCents > 0 && (
+                <tr className="text-slate-600 dark:text-slate-300">
+                  <td colSpan={4} className="pt-2.5">
+                    Subtotal Principal Bruto (Rescisórias + FGTS/Multas + Mérito)
+                  </td>
+                  <td className="pt-2.5 text-right font-semibold whitespace-nowrap">
+                    {formatCentsBRL(result.reconciliacao.principalBrutoCents)}
+                  </td>
+                </tr>
+                {result.reconciliacao.correcaoMonetariaCents > 0 && (
                   <tr className="text-slate-600 dark:text-slate-300">
-                    <td colSpan={4} className="pt-2.5">
-                      Correção Monetária ({form.liquidacaoHonorarios.indiceCorrecao} • {form.liquidacaoHonorarios.correcaoAcumuladaPct}%)
+                    <td colSpan={4} className="pt-1">
+                      (+) Correção Monetária ({form.liquidacaoHonorarios.indiceCorrecao} • {form.liquidacaoHonorarios.correcaoAcumuladaPct}%)
                     </td>
-                    <td className="pt-2.5 text-right font-semibold">
-                      +{formatCentsBRL(result.correcaoMonetariaCents)}
+                    <td className="pt-1 text-right font-semibold whitespace-nowrap">
+                      +{formatCentsBRL(result.reconciliacao.correcaoMonetariaCents)}
                     </td>
                   </tr>
                 )}
-                {result.jurosMoraCents > 0 && (
+                {result.reconciliacao.jurosMoraCents > 0 && (
                   <tr className="text-slate-600 dark:text-slate-300">
                     <td colSpan={4} className="pt-1">
-                      Juros de Mora ({form.liquidacaoHonorarios.jurosMoraMensalPct}% a.m. × {form.liquidacaoHonorarios.mesesJurosMora}m)
+                      (+) Juros de Mora ({form.liquidacaoHonorarios.jurosMoraMensalPct}% a.m. × {form.liquidacaoHonorarios.mesesJurosMora}m)
                     </td>
-                    <td className="pt-1 text-right font-semibold">
-                      +{formatCentsBRL(result.jurosMoraCents)}
+                    <td className="pt-1 text-right font-semibold whitespace-nowrap">
+                      +{formatCentsBRL(result.reconciliacao.jurosMoraCents)}
+                    </td>
+                  </tr>
+                )}
+                {result.reconciliacao.honorariosSucumbenciaCents > 0 && (
+                  <tr className="text-sky-700 dark:text-sky-300">
+                    <td colSpan={4} className="pt-1">
+                      (+) Honorários Sucumbenciais ({form.liquidacaoHonorarios.honorariosSucumbenciaPct}% s/ {formatCentsBRL(result.reconciliacao.totalAtualizadoCents)})
+                    </td>
+                    <td className="pt-1 text-right font-semibold whitespace-nowrap">
+                      +{formatCentsBRL(result.reconciliacao.honorariosSucumbenciaCents)}
+                    </td>
+                  </tr>
+                )}
+                {result.reconciliacao.inssPatronalIntegradoCents > 0 && (
+                  <tr className="text-slate-600 dark:text-slate-300">
+                    <td colSpan={4} className="pt-1">
+                      (+) INSS Patronal Integrado (20%)
+                    </td>
+                    <td className="pt-1 text-right font-semibold whitespace-nowrap">
+                      +{formatCentsBRL(result.reconciliacao.inssPatronalIntegradoCents)}
                     </td>
                   </tr>
                 )}
                 <tr>
-                  <td colSpan={4} className="py-3 font-extrabold text-slate-900 dark:text-white">
-                    TOTAL GERAL LIQUIDADO / VALOR DA CAUSA
+                  <td colSpan={4} className="py-2.5 font-extrabold text-slate-900 dark:text-white">
+                    (=) TOTAL GERAL LIQUIDADO / VALOR DA CAUSA
                   </td>
-                  <td className="py-3 text-right text-base font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                    {formatCentsBRL(result.totalGeralLiquidadoCents)}
+                  <td className="py-2.5 text-right text-base font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatCentsBRL(result.reconciliacao.totalGeralLiquidadoCents)}
+                  </td>
+                </tr>
+                <tr className="text-[11px] text-slate-500 border-t border-slate-100 dark:border-slate-800">
+                  <td colSpan={4} className="pt-2">
+                    Reconciliação do Líquido: Total Atualizado ({formatCentsBRL(result.reconciliacao.totalAtualizadoCents)}) − INSS Empregado ({formatCentsBRL(result.reconciliacao.deducaoInssEmpregadoCents)})
+                    {result.reconciliacao.deducaoFgtsVinculadoCents > 0
+                      ? ` − FGTS Conta Vinculada (${formatCentsBRL(result.reconciliacao.deducaoFgtsVinculadoCents)})`
+                      : ''}
+                  </td>
+                  <td className="pt-2 text-right font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    Δ = {formatCentsBRL(result.reconciliacao.diferencaResidualLiquidoCents)}
                   </td>
                 </tr>
                 <tr>
                   <td colSpan={4} className="pb-2 font-bold text-emerald-700 dark:text-emerald-400">
-                    CRÉDITO LÍQUIDO DIRETO ESTIMADO DO RECLAMANTE
+                    (=) CRÉDITO LÍQUIDO DIRETO ESTIMADO DO RECLAMANTE
                   </td>
                   <td className="pb-2 text-right font-extrabold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                    {formatCentsBRL(result.creditoLiquidoReclamanteCents)}
+                    {formatCentsBRL(result.reconciliacao.creditoLiquidoReclamanteCents)}
                   </td>
                 </tr>
               </tfoot>

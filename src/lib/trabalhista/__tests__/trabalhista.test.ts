@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  FGTS_RESCISORIO_DEFAULT_LINE_IDS,
   RESCISORIA_LINE_IDS,
   TRABALHISTA_PROMPT_VERSION,
   TrabalhistaFormSchema,
@@ -19,11 +20,13 @@ import {
 import {
   applyPctCents,
   calculateFullYears,
+  calculatePeriodCompetenceUnits,
   calculateProgressiveInssCents,
   calculateProportionalNoticeDays,
   calculateProportionalVacationAvos,
   calculateThirteenthAvos,
   calculateTrabalhistaLiquidation,
+  formatBaseAuditTooltip,
   formatLiquidationForPetition,
   fromCents,
   mulRatioCents,
@@ -459,6 +462,7 @@ test('Aritmética exata em centavos: elimina imprecisão de ponto flutuante IEEE
 test('Base composta (acúmulo 30% integrando rescisórias): exibe base real na coluna BASE e reflete em saldo, aviso, 13º e férias + 1/3', () => {
   const form = buildDefaultTrabalhistaForm('2026-06-15');
   form.contratoRescisao = {
+    ...form.contratoRescisao,
     identificacao: 'Base Composta Acúmulo 30%',
     dataAdmissao: '2024-03-01',
     dataDemissao: '2026-06-15',
@@ -502,6 +506,7 @@ test('Base composta (acúmulo 30% integrando rescisórias): exibe base real na c
 test('Multa Art. 467 dinâmica pelas linhas marcadas e bloqueio sem atualização monetária', () => {
   const form = buildDefaultTrabalhistaForm('2026-06-15');
   form.contratoRescisao = {
+    ...form.contratoRescisao,
     identificacao: 'Art. 467 Dinâmico',
     dataAdmissao: '2024-01-10',
     dataDemissao: '2026-06-15',
@@ -543,6 +548,7 @@ test('Multa Art. 467 dinâmica pelas linhas marcadas e bloqueio sem atualizaçã
 test('Regra Rescisória — Dispensa sem Justa Causa + Lei 12.506/2011 (3 anos = 39 dias de aviso)', () => {
   const form = buildDefaultTrabalhistaForm('2026-06-15');
   form.contratoRescisao = {
+    ...form.contratoRescisao,
     identificacao: 'Caso Padrão SJC',
     dataAdmissao: '2023-03-01',
     dataDemissao: '2026-06-15',
@@ -582,6 +588,7 @@ test('Regra Rescisória — Dispensa sem Justa Causa + Lei 12.506/2011 (3 anos =
 test('Regra Rescisória — Acordo Mútuo (Art. 484-A CLT) e Justa Causa (Art. 482 CLT)', () => {
   const formAcordo = buildDefaultTrabalhistaForm('2026-05-30');
   formAcordo.contratoRescisao = {
+    ...formAcordo.contratoRescisao,
     identificacao: 'Acordo 484-A',
     dataAdmissao: '2024-05-01',
     dataDemissao: '2026-05-30',
@@ -604,6 +611,7 @@ test('Regra Rescisória — Acordo Mútuo (Art. 484-A CLT) e Justa Causa (Art. 4
 
   const formJc = buildDefaultTrabalhistaForm('2026-04-20');
   formJc.contratoRescisao = {
+    ...formJc.contratoRescisao,
     identificacao: 'Justa Causa',
     dataAdmissao: '2023-01-10',
     dataDemissao: '2026-04-20',
@@ -629,6 +637,7 @@ test('Regra Rescisória — Acordo Mútuo (Art. 484-A CLT) e Justa Causa (Art. 4
 test('Invariantes PJe-Calc: (i) soma das linhas === subtotal por grupo e (ii) base dos honorários === base exibida', () => {
   const form = buildDefaultTrabalhistaForm('2026-08-10');
   form.contratoRescisao = {
+    ...form.contratoRescisao,
     identificacao: 'Invariantes Completas',
     dataAdmissao: '2024-08-10',
     dataDemissao: '2026-08-10',
@@ -640,6 +649,7 @@ test('Invariantes PJe-Calc: (i) soma das linhas === subtotal por grupo e (ii) ba
     saldoFgtsInformado: 9000,
   };
   form.jornadaAdicionais = {
+    ...form.jornadaAdicionais,
     incluirVerbasMerito: true,
     mesesApuracao: 12,
     divisorMensal: 220,
@@ -704,6 +714,7 @@ test('Invariantes PJe-Calc: (i) soma das linhas === subtotal por grupo e (ii) ba
     mesesJurosMora: 6,
     incluirHonorariosSucumbencia: true,
     honorariosSucumbenciaPct: 10,
+    linhasBaseFgtsRescisorio: [...FGTS_RESCISORIO_DEFAULT_LINE_IDS],
     isolarInssPatronal: true,
     isolarFgtsDepositado: true,
   };
@@ -771,4 +782,175 @@ test('Invariantes PJe-Calc: (i) soma das linhas === subtotal por grupo e (ii) ba
   assert.ok(texto.includes('OBRIGAÇÕES DE FAZER / ALVARÁ'));
   assert.ok(texto.includes('TRILHA DE AUDITORIA DA EXTRAÇÃO'));
   assert.ok(texto.includes('b'.repeat(64)));
+});
+
+// ============================================================================
+// 3. TESTES DE REGRESSÃO — DIÁRIO->MENSAL, PERÍODO DO PLUS, BASES E RECONCILIAÇÃO
+// ============================================================================
+
+test('Normalização salário diário -> mensal (R$ 130/dia × 30 = R$ 3.900): descarta inicial divergente, gera badge Revisão IA e unifica base do acúmulo', () => {
+  const baseline = buildDefaultTrabalhistaForm('2024-01-15');
+  baseline.contratoRescisao.salarioBase = 3200; // valor default/inicial que NÃO pode vazar silenciosamente
+
+  const payloadDiario = {
+    tipoDocumento: 'sentenca_acordao',
+    verbasDeferidas: ['Acúmulo de função 30%'],
+    verbasIndeferidas: [],
+    contratoRescisao: {
+      dataAdmissao: { value: '2023-08-01', confidence: 0.95, source_quote: 'Admissão 01/08/2023', needs_review: false },
+      dataDemissao: { value: '2024-01-15', confidence: 0.95, source_quote: 'Dispensa 15/01/2024', needs_review: false },
+      motivoDesligamento: { value: 'sem_justa_causa', confidence: 0.95, source_quote: 'Sem justa causa', needs_review: false },
+      salarioUnidade: { value: 'diario', confidence: 0.95, source_quote: 'diária de R$ 130,00', needs_review: true },
+      salarioDiario: { value: 130, confidence: 0.95, source_quote: 'R$ 130,00/dia', needs_review: true },
+      salarioBase: { value: 3200, confidence: 0.6, source_quote: 'Inicial mencionava R$ 3.200,00', needs_review: true },
+    },
+    jornadaAdicionais: {
+      acumuloDesvioAtivo: { value: true, confidence: 0.92, source_quote: 'Acúmulo de função 30%', needs_review: false },
+      acumuloDesvioPercentual: { value: 30, confidence: 0.92, source_quote: '30% sobre o salário', needs_review: false },
+      acumuloPeriodoInicio: { value: '2023-08', confidence: 0.9, source_quote: 'De 08/2023 a 01/2024', needs_review: false },
+      acumuloPeriodoFim: { value: '2024-01', confidence: 0.9, source_quote: 'De 08/2023 a 01/2024', needs_review: false },
+      acumuloCompoeBaseRescisoria: { value: false, confidence: 0.9, source_quote: 'Sem reflexo composto', needs_review: false },
+    },
+    resumoDocumento: 'Sentença fixou salário diário de R$ 130,00 e acúmulo de 30% de 08/2023 a 01/2024.',
+    conflitosDetectados: [],
+  };
+
+  const applied = applyPdfAutofillToSections(baseline, payloadDiario);
+  assert.equal(applied.valid, true);
+  assert.equal(applied.nextForm.contratoRescisao.salarioUnidade, 'diario');
+  assert.equal(applied.nextForm.contratoRescisao.salarioDiarioInformado, 130);
+  assert.equal(applied.nextForm.contratoRescisao.salarioBase, 3900); // 130 * 30, descartou 3200
+
+  const salState = applied.fieldStates['contratoRescisao.salarioBase'];
+  assert.equal(salState.badgeOverride, 'Revisão IA (diário → mensal)');
+  assert.equal(salState.needs_review, true);
+  assert.equal(salState.conflict, true); // detectou divergência vs 3200 da inicial
+
+  const calc = calculateTrabalhistaLiquidation(applied.nextForm);
+  assert.equal(calc.salarioMensalReferenciaCents, 390000);
+  assert.equal(calc.linhas.find((l) => l.id === 'res-saldo-salario')?.baseCents, 390000);
+
+  // Plus salarial 30% sobre R$ 3.900,00 = R$ 1.170,00/mês (NUNCA sobre R$ 3.200!)
+  // Período 08/2023 a 01/2024 com rescisão em 15/01/2024:
+  // 5 competências integrais (08,09,10,11,12/2023) = R$ 5.850,00 + 15/30 em 01/2024 = R$ 585,00 -> R$ 6.435,00 exatos!
+  const periodCheck = calculatePeriodCompetenceUnits({
+    startYm: '2023-08',
+    endYm: '2024-01',
+    dismissalIso: '2024-01-15',
+    mensalCents: 117000,
+  });
+  assert.equal(periodCheck.competenciasIntegrais, 5);
+  assert.equal(periodCheck.diasProporcionaisRescisao, 15);
+  assert.equal(periodCheck.principalCents, 643500);
+
+  const acumuloLine = calc.linhas.find((l) => l.id === 'mer-acumulo-desvio');
+  assert.ok(acumuloLine);
+  assert.equal(acumuloLine.baseCents, 643500);
+  assert.ok(acumuloLine.competenciaOuAvos.includes('08/2023 a 01/2024 (5m + 15/30d)'));
+});
+
+test('Auditoria completa de bases (FGTS, Art. 467 e Honorários) e Reconciliação Matemática Exata (residual === 0)', () => {
+  const form = buildDefaultTrabalhistaForm('2026-08-15');
+  form.contratoRescisao = {
+    ...form.contratoRescisao,
+    dataAdmissao: '2024-02-01',
+    dataDemissao: '2026-08-15',
+    motivoDesligamento: 'sem_justa_causa',
+    salarioUnidade: 'mensal',
+    salarioDiarioInformado: null,
+    salarioBase: 4000,
+    avisoPrevioIndenizado: true,
+    projetarAvisoPrevio: true,
+    feriasVencidasPeriodos: 1,
+    saldoFgtsInformado: 8000,
+  };
+  form.indenizacoesMultas.multaArt467 = true;
+  form.indenizacoesMultas.baseIncontroversaArt467 = null;
+  form.indenizacoesMultas.linhasIncontroversasArt467 = ['res-saldo-salario', 'res-aviso-previo'];
+  form.liquidacaoHonorarios.linhasBaseFgtsRescisorio = [
+    'res-saldo-salario',
+    'res-aviso-previo',
+    'res-13-proporcional',
+  ];
+  form.liquidacaoHonorarios.dataBaseLiquidacao = '2026-10-15';
+  form.liquidacaoHonorarios.correcaoAcumuladaPct = 3.5;
+  form.liquidacaoHonorarios.jurosMoraMensalPct = 1;
+  form.liquidacaoHonorarios.mesesJurosMora = 2;
+  form.liquidacaoHonorarios.honorariosSucumbenciaPct = 12;
+
+  for (const isolar of [true, false]) {
+    const scenario = {
+      ...form,
+      liquidacaoHonorarios: {
+        ...form.liquidacaoHonorarios,
+        isolarInssPatronal: isolar,
+        isolarFgtsDepositado: isolar,
+      },
+    };
+    const res = calculateTrabalhistaLiquidation(scenario);
+
+    // 1. baseFGTSRescisorio derivada exatamente das linhas marcadas
+    const expectedFgtsBase = res.baseFgtsRescisorioAudit.linhas.reduce(
+      (acc, l) => acc + l.subtotalCents,
+      0
+    );
+    assert.equal(res.baseFgtsRescisorioAudit.totalBaseCents, expectedFgtsBase);
+    assert.deepEqual(
+      res.baseFgtsRescisorioAudit.linhas.map((l) => l.id),
+      ['res-saldo-salario', 'res-aviso-previo', 'res-13-proporcional']
+    );
+    assert.equal(res.linhas.find((l) => l.id === 'fgts-rescisorias')?.baseCents, expectedFgtsBase);
+    assert.ok(formatBaseAuditTooltip('FGTS', res.baseFgtsRescisorioAudit).includes('[res-saldo-salario]'));
+
+    // 2. baseMulta467 derivada exatamente das linhas marcadas
+    const expected467Base = res.baseMulta467Audit.linhas.reduce((acc, l) => acc + l.subtotalCents, 0);
+    assert.equal(res.baseMulta467Audit.totalBaseCents, expected467Base);
+    assert.deepEqual(
+      res.baseMulta467Audit.linhas.map((l) => l.id),
+      ['res-saldo-salario', 'res-aviso-previo']
+    );
+    assert.equal(res.linhas.find((l) => l.id === 'multa-art-467')?.baseCents, expected467Base);
+
+    // 3. baseHonorarios derivada exatamente das linhas computáveis + correção + juros
+    const expectedHonBase =
+      res.baseHonorariosAudit.linhas.reduce((acc, l) => acc + l.subtotalCents, 0) +
+      res.baseHonorariosAudit.extraCents.reduce((acc, ex) => acc + ex.cents, 0);
+    assert.equal(res.baseHonorariosAudit.totalBaseCents, expectedHonBase);
+    assert.equal(res.linhas.find((l) => l.id === 'hon-sucumbencia')?.baseCents, expectedHonBase);
+
+    // 4. Reconciliação matemática exata (ZERO diferença residual)
+    assert.equal(res.reconciliacao.diferencaResidualTotalGeralCents, 0);
+    assert.equal(res.reconciliacao.diferencaResidualLiquidoCents, 0);
+    assert.equal(
+      res.reconciliacao.totalGeralLiquidadoCents,
+      res.reconciliacao.principalBrutoCents +
+        res.reconciliacao.correcaoMonetariaCents +
+        res.reconciliacao.jurosMoraCents +
+        res.reconciliacao.honorariosSucumbenciaCents +
+        res.reconciliacao.inssPatronalIntegradoCents
+    );
+    assert.equal(
+      res.reconciliacao.creditoLiquidoReclamanteCents +
+        res.reconciliacao.deducaoInssEmpregadoCents +
+        res.reconciliacao.deducaoFgtsVinculadoCents,
+      res.reconciliacao.totalAtualizadoCents
+    );
+  }
+});
+
+test('Adicional noturno com Estimativa rápida exibe tag explícita [Estimativa] na linha e na exportação', () => {
+  const form = buildDefaultTrabalhistaForm('2026-08-15');
+  form.jornadaAdicionais.incluirVerbasMerito = true;
+  form.jornadaAdicionais.adicionalNoturnoHorasMensais = 44;
+  form.jornadaAdicionais.adicionalNoturnoEstimativaAtiva = true;
+  form.jornadaAdicionais.adicionalNoturnoEstimativaLabel = '2h/dia × 22d';
+
+  const res = calculateTrabalhistaLiquidation(form);
+  const noturnoLine = res.linhas.find((l) => l.id === 'mer-adicional-noturno');
+  assert.ok(noturnoLine);
+  assert.equal(noturnoLine.isEstimativa, true);
+  assert.ok(noturnoLine.verba.includes('[Estimativa: 2h/dia × 22d]'));
+
+  const texto = formatLiquidationForPetition(form, res, null);
+  assert.ok(texto.includes('[Estimativa: 2h/dia × 22d]'));
 });

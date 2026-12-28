@@ -25,6 +25,7 @@ export interface AiAppliedFieldState {
   needs_review: boolean;
   conflict: boolean;
   conflict_note: string | null;
+  badgeOverride?: string | null;
   isCritical: boolean;
   aiValue: unknown;
 }
@@ -58,7 +59,10 @@ function cloneForm(form: TrabalhistaFormValues): TrabalhistaFormValues {
       linhasIncontroversasArt467: [...form.indenizacoesMultas.linhasIncontroversasArt467],
       obrigacoesFazerAlvara: { ...form.indenizacoesMultas.obrigacoesFazerAlvara },
     },
-    liquidacaoHonorarios: { ...form.liquidacaoHonorarios },
+    liquidacaoHonorarios: {
+      ...form.liquidacaoHonorarios,
+      linhasBaseFgtsRescisorio: [...form.liquidacaoHonorarios.linhasBaseFgtsRescisorio],
+    },
   };
 }
 
@@ -234,9 +238,60 @@ export function applyPdfAutofillToSections(
     processField('contratoRescisao.motivoDesligamento', a.motivoDesligamento, (v) => {
       nextForm.contratoRescisao.motivoDesligamento = v;
     });
-    processField('contratoRescisao.salarioBase', a.salarioBase, (v) => {
-      nextForm.contratoRescisao.salarioBase = v;
-    });
+
+    // Normalização obrigatória de salário-base (diário -> mensal = salarioDia * 30)
+    const dailyVal =
+      a.salarioDiario?.value !== null && a.salarioDiario?.value !== undefined && a.salarioDiario.value > 0
+        ? a.salarioDiario.value
+        : null;
+    const isDailySalary = dailyVal !== null || a.salarioUnidade?.value === 'diario';
+
+    if (isDailySalary && dailyVal !== null) {
+      const salarioMensalReferencia = Math.round(dailyVal * 30 * 100) / 100;
+      const monthlyRaw =
+        a.salarioBase?.value !== null && a.salarioBase?.value !== undefined ? a.salarioBase.value : null;
+      const hasDivergentMonthly =
+        monthlyRaw !== null && Math.abs(monthlyRaw - salarioMensalReferencia) >= 0.01;
+
+      nextForm.contratoRescisao.salarioUnidade = 'diario';
+      nextForm.contratoRescisao.salarioDiarioInformado = dailyVal;
+      nextForm.contratoRescisao.salarioBase = salarioMensalReferencia;
+
+      const path = 'contratoRescisao.salarioBase';
+      appliedPaths.push(path);
+      if (hasDivergentMonthly && !conflictPaths.includes(path)) {
+        conflictPaths.push(path);
+      }
+
+      const formattedDaily = dailyVal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      const formattedMonthly = salarioMensalReferencia.toLocaleString('pt-BR', {
+        style: 'currency',
+        currency: 'BRL',
+      });
+      const note = hasDivergentMonthly
+        ? `Salário diário (${formattedDaily}/dia × 30 = ${formattedMonthly}/mês) definido como base primária. Valor mensal divergente (${monthlyRaw.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}) descartado.`
+        : `Normalizado automaticamente de diário (${formattedDaily}/dia × 30 = ${formattedMonthly}/mês). Confira a base mensal de referência.`;
+
+      fieldStates[path] = {
+        fieldPath: path,
+        label: FIELD_FRIENDLY_LABELS[path] || path,
+        status: 'needs_review',
+        confidence: a.salarioDiario?.confidence ?? 0.85,
+        source_quote: a.salarioDiario?.source_quote ?? a.salarioBase?.source_quote ?? null,
+        needs_review: true,
+        conflict: hasDivergentMonthly,
+        conflict_note: note,
+        badgeOverride: 'Revisão IA (diário → mensal)',
+        isCritical: true,
+        aiValue: salarioMensalReferencia,
+      };
+    } else {
+      processField('contratoRescisao.salarioBase', a.salarioBase, (v) => {
+        nextForm.contratoRescisao.salarioUnidade = 'mensal';
+        nextForm.contratoRescisao.salarioDiarioInformado = null;
+        nextForm.contratoRescisao.salarioBase = v;
+      });
+    }
     processField('contratoRescisao.avisoPrevioIndenizado', a.avisoPrevioIndenizado, (v) => {
       nextForm.contratoRescisao.avisoPrevioIndenizado = v;
     });
@@ -334,6 +389,12 @@ export function applyPdfAutofillToSections(
       processField('jornadaAdicionais.acumuloDesvioMeses', b.acumuloDesvioMeses, (v) => {
         nextForm.jornadaAdicionais.acumuloDesvioMeses = v;
       });
+      processField('jornadaAdicionais.acumuloPeriodoInicio', b.acumuloPeriodoInicio, (v) => {
+        nextForm.jornadaAdicionais.acumuloPeriodoInicio = v;
+      });
+      processField('jornadaAdicionais.acumuloPeriodoFim', b.acumuloPeriodoFim, (v) => {
+        nextForm.jornadaAdicionais.acumuloPeriodoFim = v;
+      });
       processField(
         'jornadaAdicionais.acumuloCompoeBaseRescisoria',
         b.acumuloCompoeBaseRescisoria,
@@ -343,6 +404,8 @@ export function applyPdfAutofillToSections(
       );
     } else {
       nextForm.jornadaAdicionais.acumuloDesvioAtivo = false;
+      nextForm.jornadaAdicionais.acumuloPeriodoInicio = null;
+      nextForm.jornadaAdicionais.acumuloPeriodoFim = null;
       nextForm.jornadaAdicionais.acumuloCompoeBaseRescisoria = false;
     }
   }

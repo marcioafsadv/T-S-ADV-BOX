@@ -8,7 +8,7 @@ import { z } from 'zod';
  * ============================================================================
  */
 
-export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.1.0';
+export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.2.0';
 
 export const TipoDocumentoCltSchema = z.enum([
   'sentenca_acordao',
@@ -24,6 +24,9 @@ export const TIPO_DOCUMENTO_LABELS: Record<TipoDocumentoClt, string> = {
   trct_holerite: 'TRCT / Holerite / Extrato',
   outro: 'Outro Documento Trabalhista',
 };
+
+export const SalarioUnidadeSchema = z.enum(['mensal', 'diario']);
+export type SalarioUnidade = z.infer<typeof SalarioUnidadeSchema>;
 
 export const MotivoDesligamentoSchema = z.enum([
   'sem_justa_causa',
@@ -85,7 +88,14 @@ export const RESCISORIA_LINE_LABELS: Record<RescisoriaLineId, string> = {
   'res-ferias-proporcionais': 'Férias Proporcionais + 1/3',
 };
 
+export const FGTS_RESCISORIO_DEFAULT_LINE_IDS: RescisoriaLineId[] = [
+  'res-saldo-salario',
+  'res-aviso-previo',
+  'res-13-proporcional',
+];
+
 const IsoDateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD');
+const YearMonthStringSchema = z.string().regex(/^\d{4}-\d{2}$/, 'Competência deve estar em YYYY-MM');
 
 /** Leque (a): Contrato e Rescisão */
 export const ContratoRescisaoSchema = z.object({
@@ -93,7 +103,9 @@ export const ContratoRescisaoSchema = z.object({
   dataAdmissao: IsoDateStringSchema,
   dataDemissao: IsoDateStringSchema,
   motivoDesligamento: MotivoDesligamentoSchema,
-  salarioBase: z.number().min(0),
+  salarioUnidade: SalarioUnidadeSchema.default('mensal'),
+  salarioDiarioInformado: z.number().min(0).nullable().default(null),
+  salarioBase: z.number().min(0), // sempre o salário mensal de referência (se diário: salarioDiarioInformado * 30)
   avisoPrevioIndenizado: z.boolean(),
   projetarAvisoPrevio: z.boolean(), // 30 dias + Lei 12.506/2011 (até 90 dias)
   feriasVencidasPeriodos: z.number().int().min(0).max(3),
@@ -109,6 +121,8 @@ export const JornadaAdicionaisSchema = z.object({
   horasExtras100Mensais: z.number().min(0),
   adicionalNoturnoHorasMensais: z.number().min(0),
   adicionalNoturnoPercentual: z.number().min(0).max(100), // padrão urbano: 20%
+  adicionalNoturnoEstimativaAtiva: z.boolean().default(false),
+  adicionalNoturnoEstimativaLabel: z.string().default(''),
   aplicarHoraNoturnaReduzida: z.boolean(), // art. 73 §1º CLT (52min30s = 60/52.5)
   incluirReflexosDsr: z.boolean(),
   dsrPercentual: z.number().min(0).max(50), // padrão 16.67% (1/6)
@@ -118,13 +132,15 @@ export const JornadaAdicionaisSchema = z.object({
   acumuloDesvioAtivo: z.boolean(),
   acumuloDesvioPercentual: z.number().min(0).max(100),
   acumuloDesvioMeses: z.number().int().min(0).max(60),
+  acumuloPeriodoInicio: YearMonthStringSchema.nullable().default(null),
+  acumuloPeriodoFim: YearMonthStringSchema.nullable().default(null),
   acumuloCompoeBaseRescisoria: z.boolean().default(false),
 });
 
 /** Leque (c): Diferenças e Abatimentos por Competência */
 export const CompetenciaDiferencaSchema = z.object({
   id: z.string().min(1),
-  competencia: z.string().regex(/^\d{4}-\d{2}$/, 'Competência deve estar em YYYY-MM'),
+  competencia: YearMonthStringSchema,
   descricao: z.string().default('Diferença salarial / verba mensal'),
   valorDevido: z.number().min(0),
   valorAbatido: z.number().min(0),
@@ -174,6 +190,7 @@ export const LiquidacaoHonorariosSchema = z.object({
   mesesJurosMora: z.number().min(0).max(240),
   incluirHonorariosSucumbencia: z.boolean(),
   honorariosSucumbenciaPct: z.number().min(5).max(15), // Faixa legal Art. 791-A CLT (5% a 15%)
+  linhasBaseFgtsRescisorio: z.array(z.string()).default([...FGTS_RESCISORIO_DEFAULT_LINE_IDS]),
   isolarInssPatronal: z.boolean(),
   isolarFgtsDepositado: z.boolean(),
 });
@@ -215,7 +232,7 @@ export interface AiFieldMeta<T = unknown> {
 }
 
 const AiCompetenciaItemSchema = z.object({
-  competencia: z.string().regex(/^\d{4}-\d{2}$/),
+  competencia: YearMonthStringSchema,
   descricao: z.string().default('Diferença salarial'),
   valorDevido: z.number().min(0),
   valorAbatido: z.number().min(0).default(0),
@@ -235,6 +252,8 @@ export const TrabalhistaPdfAutofillPayloadSchema = z.object({
       dataAdmissao: makeAiFieldSchema(IsoDateStringSchema).optional(),
       dataDemissao: makeAiFieldSchema(IsoDateStringSchema).optional(),
       motivoDesligamento: makeAiFieldSchema(MotivoDesligamentoSchema).optional(),
+      salarioUnidade: makeAiFieldSchema(SalarioUnidadeSchema).optional(),
+      salarioDiario: makeAiFieldSchema(z.number().min(0)).optional(),
       salarioBase: makeAiFieldSchema(z.number().min(0)).optional(),
       avisoPrevioIndenizado: makeAiFieldSchema(z.boolean()).optional(),
       projetarAvisoPrevio: makeAiFieldSchema(z.boolean()).optional(),
@@ -257,6 +276,8 @@ export const TrabalhistaPdfAutofillPayloadSchema = z.object({
       acumuloDesvioAtivo: makeAiFieldSchema(z.boolean()).optional(),
       acumuloDesvioPercentual: makeAiFieldSchema(z.number().min(0).max(100)).optional(),
       acumuloDesvioMeses: makeAiFieldSchema(z.number().int().min(0).max(60)).optional(),
+      acumuloPeriodoInicio: makeAiFieldSchema(YearMonthStringSchema).optional(),
+      acumuloPeriodoFim: makeAiFieldSchema(YearMonthStringSchema).optional(),
       acumuloCompoeBaseRescisoria: makeAiFieldSchema(z.boolean()).optional(),
     })
     .optional(),
@@ -320,7 +341,8 @@ export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
   'contratoRescisao.dataAdmissao': 'Data de Admissão',
   'contratoRescisao.dataDemissao': 'Data de Demissão',
   'contratoRescisao.motivoDesligamento': 'Motivo do Desligamento',
-  'contratoRescisao.salarioBase': 'Salário-Base',
+  'contratoRescisao.salarioBase': 'Salário-Base (Mensal de Referência)',
+  'contratoRescisao.salarioDiarioInformado': 'Salário Diário Informado',
   'contratoRescisao.avisoPrevioIndenizado': 'Aviso Prévio Indenizado',
   'contratoRescisao.projetarAvisoPrevio': 'Projeção Aviso Prévio (Lei 12.506/11)',
   'contratoRescisao.feriasVencidasPeriodos': 'Férias Vencidas (Períodos)',
@@ -338,6 +360,8 @@ export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
   'jornadaAdicionais.acumuloDesvioAtivo': 'Acúmulo / Desvio de Função',
   'jornadaAdicionais.acumuloDesvioPercentual': 'Percentual Acúmulo/Desvio',
   'jornadaAdicionais.acumuloDesvioMeses': 'Meses Acúmulo/Desvio',
+  'jornadaAdicionais.acumuloPeriodoInicio': 'Início Período Acúmulo/Desvio',
+  'jornadaAdicionais.acumuloPeriodoFim': 'Fim Período Acúmulo/Desvio',
   'jornadaAdicionais.acumuloCompoeBaseRescisoria': 'Acúmulo/Desvio compõe Base Rescisória',
   'diferencasAbatimentos.itens': 'Tabela de Diferenças e Abatimentos',
   'indenizacoesMultas.seguroDesempregoIndenizado': 'Seguro-Desemprego Indenizado',
@@ -396,6 +420,8 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       dataAdmissao: `${admYear}-${admMonth}-${admDay}`,
       dataDemissao: ref,
       motivoDesligamento: 'sem_justa_causa',
+      salarioUnidade: 'mensal',
+      salarioDiarioInformado: null,
       salarioBase: 3200,
       avisoPrevioIndenizado: true,
       projetarAvisoPrevio: true,
@@ -410,6 +436,8 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       horasExtras100Mensais: 0,
       adicionalNoturnoHorasMensais: 0,
       adicionalNoturnoPercentual: 20,
+      adicionalNoturnoEstimativaAtiva: false,
+      adicionalNoturnoEstimativaLabel: '',
       aplicarHoraNoturnaReduzida: true,
       incluirReflexosDsr: true,
       dsrPercentual: 16.67,
@@ -419,6 +447,8 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       acumuloDesvioAtivo: false,
       acumuloDesvioPercentual: 20,
       acumuloDesvioMeses: 24,
+      acumuloPeriodoInicio: null,
+      acumuloPeriodoFim: null,
       acumuloCompoeBaseRescisoria: false,
     },
     diferencasAbatimentos: {
@@ -450,6 +480,7 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       mesesJurosMora: 0,
       incluirHonorariosSucumbencia: true,
       honorariosSucumbenciaPct: 15,
+      linhasBaseFgtsRescisorio: [...FGTS_RESCISORIO_DEFAULT_LINE_IDS],
       isolarInssPatronal: true,
       isolarFgtsDepositado: true,
     },

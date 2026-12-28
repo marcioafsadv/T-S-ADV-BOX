@@ -97,7 +97,10 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
      c) NUNCA inclua verbas INDEFERIDAS nos campos de cálculo (ex.: se diferenças salariais foram indeferidas -> "diferencasAbatimentos.itens": []; se danos morais foram indeferidos ou não concedidos -> "danosMorais.value": null).
      d) OBRIGAÇÕES DE FAZER / ALVARÁ vs. INDENIZAÇÃO DIRETA: se a decisão determinou retificação/anotação de CTPS, depósito/liberação de alvará de FGTS ou entrega de guias de seguro-desemprego (sem converter em pagamento pecuniário substitutivo), marque em "indenizacoesMultas.obrigacoesFazerAlvara" e mantenha "seguroDesempregoIndenizado.value": false.
      e) Se o dispositivo deferiu reflexos de plus salarial (acúmulo/desvio de função) ou adicional de insalubridade/periculosidade em verbas rescisórias, marque "acumuloCompoeBaseRescisoria" / "adicionalRiscoCompoeBaseRescisoria" como true.
-2. NUNCA INVENTE, PRESUMA OU ESTIME VALORES AUSENTES NO DOCUMENTO:
+2. NORMALIZAÇÃO DE SALÁRIO DIÁRIO VS. MENSAL:
+   - Se a sentença/PDF fixar salário em R$/dia (ex.: "R$ 130,00 por dia", "diária de R$ 130,00"), informe obrigatoriamente "salarioUnidade.value": "diario" e "salarioDiario.value": 130 (o sistema normalizará salarioMensalReferencia = salarioDia * 30). NÃO devolva o valor da petição inicial como "salarioBase" silencioso!
+   - Se o dispositivo fixar plus salarial (acúmulo/desvio de função) para período específico (ex.: "de 08/2023 a 01/2024"), preencha "acumuloPeriodoInicio.value": "2023-08" e "acumuloPeriodoFim.value": "2024-01".
+3. NUNCA INVENTE, PRESUMA OU ESTIME VALORES AUSENTES NO DOCUMENTO:
    - Se um campo NÃO constar explicitamente no texto/PDF, retorne: { "value": null, "confidence": 0, "source_quote": null, "needs_review": true }.
    - ATENÇÃO CRÍTICA: se uma verba de jornada (ex.: adicional noturno ou horas extras) foi DEFERIDA no dispositivo mas SEM quantidade mensal explícita ("a apurar em liquidação conforme cartões de ponto"), NÃO retorne 0 silenciosamente: retorne { "value": null, "confidence": 0.4, "source_quote": "trecho do dispositivo", "needs_review": true }.
    - Para flags booleanas não mencionadas ou indeferidas, retorne { "value": false, "confidence": 0, "source_quote": null, "needs_review": false }.
@@ -119,7 +122,9 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
     "dataAdmissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "dataDemissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "motivoDesligamento": { "value": "sem_justa_causa|rescisao_indireta|acordo_484a|pedido_demissao|justa_causa|null", "confidence": 0, "source_quote": null, "needs_review": true },
-    "salarioBase": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true, "conflict": false, "conflict_note": null },
+    "salarioUnidade": { "value": "mensal|diario|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "salarioDiario": { "value": "number|null (valor em R$/dia se salário for diário)", "confidence": 0, "source_quote": null, "needs_review": true },
+    "salarioBase": { "value": "number|null (salário mensal em R$)", "confidence": 0, "source_quote": null, "needs_review": true, "conflict": false, "conflict_note": null },
     "avisoPrevioIndenizado": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "projetarAvisoPrevio": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "feriasVencidasPeriodos": { "value": "0|1|2|3|null", "confidence": 0, "source_quote": null, "needs_review": true },
@@ -139,6 +144,8 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
     "acumuloDesvioAtivo": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
     "acumuloDesvioPercentual": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "acumuloDesvioMeses": { "value": "number(0..60)|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "acumuloPeriodoInicio": { "value": "YYYY-MM|null (ex: 2023-08 se período específico)", "confidence": 0, "source_quote": null, "needs_review": true },
+    "acumuloPeriodoFim": { "value": "YYYY-MM|null (ex: 2024-01 se período específico)", "confidence": 0, "source_quote": null, "needs_review": true },
     "acumuloCompoeBaseRescisoria": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false }
   },
   "diferencasAbatimentos": {
@@ -276,6 +283,10 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
   const salMatches = Array.from(
     text.matchAll(/(?:sal[áa]rio|remunera[çc][ãa]o)[^R$]{0,30}R\$\s*([\d.]+,\d{2})/gi)
   );
+  const dailySalMatch = text.match(
+    /(?:di[áa]ria[^R$]{0,20}R\$\s*([\d.]+,\d{2})|R\$\s*([\d.]+,\d{2})\s*(?:\/|\s*por\s*)dia)/i
+  );
+  const dailySalaryVal = dailySalMatch ? parsePt(dailySalMatch[1] || dailySalMatch[2] || '') : null;
   const moralMatch = verbasIndeferidas.includes('Danos morais')
     ? null
     : analysisScope.match(/danos?\s*morais?[^R$]{0,40}R\$\s*([\d.]+,\d{2})/i);
@@ -324,15 +335,32 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
         conflict: false,
         conflict_note: null,
       },
+      salarioUnidade: {
+        value: dailySalaryVal ? 'diario' : uniqueSalaries[0] ? 'mensal' : null,
+        confidence: dailySalaryVal ? 0.85 : uniqueSalaries[0] ? 0.78 : 0,
+        source_quote: dailySalMatch ? dailySalMatch[0].slice(0, 120) : null,
+        needs_review: Boolean(dailySalaryVal),
+        conflict: false,
+        conflict_note: null,
+      },
+      salarioDiario: {
+        value: dailySalaryVal,
+        confidence: dailySalaryVal ? 0.85 : 0,
+        source_quote: dailySalMatch ? dailySalMatch[0].slice(0, 120) : null,
+        needs_review: Boolean(dailySalaryVal),
+        conflict: false,
+        conflict_note: null,
+      },
       salarioBase: {
-        value: uniqueSalaries[0] ?? null,
-        confidence: uniqueSalaries[0] ? (hasSalaryConflict ? 0.45 : 0.78) : 0,
-        source_quote: salMatches[0] ? salMatches[0][0].slice(0, 120) : null,
+        value: dailySalaryVal ? null : (uniqueSalaries[0] ?? null),
+        confidence: dailySalaryVal ? 0 : uniqueSalaries[0] ? (hasSalaryConflict ? 0.45 : 0.78) : 0,
+        source_quote: dailySalaryVal ? null : (salMatches[0] ? salMatches[0][0].slice(0, 120) : null),
         needs_review: true,
-        conflict: hasSalaryConflict,
-        conflict_note: hasSalaryConflict
-          ? `Múltiplos valores de salário detectados no texto: ${uniqueSalaries.map((s) => `R$ ${s.toFixed(2)}`).join(' vs. ')}`
-          : null,
+        conflict: !dailySalaryVal && hasSalaryConflict,
+        conflict_note:
+          !dailySalaryVal && hasSalaryConflict
+            ? `Múltiplos valores de salário detectados no texto: ${uniqueSalaries.map((s) => `R$ ${s.toFixed(2)}`).join(' vs. ')}`
+            : null,
       },
       motivoDesligamento: {
         value: /rescis[ãa]o indireta/i.test(analysisScope)
