@@ -1,13 +1,21 @@
 import {
   MOTIVO_DESLIGAMENTO_LABELS,
+  RESCISORIA_LINE_LABELS,
   type ExtractionAuditLog,
+  type MotivoDesligamento,
+  type RescisoriaLineId,
   type TrabalhistaFormValues,
 } from './schema';
 
 /**
  * ============================================================================
- * MOTOR DE CÁLCULO DETERMINÍSTICO CLT (ARITMÉTICA EXATA EM CENTAVOS INTEIROS)
+ * MOTOR DE CÁLCULO DETERMINÍSTICO CLT / PJe-CALC (CENTAVOS INTEIROS)
  * Zero IA na conta • 100% funções puras • Memória auditável linha a linha
+ * Invariantes garantidas:
+ *   1. Soma das linhas de cada grupo === subtotal do grupo
+ *   2. Base dos honorários === base exibida === soma(linhas computáveis) + correção + juros
+ *   3. Base composta de cálculo refletida igualmente nos cards e na coluna BASE
+ *   4. FGTS depositado/alvará e obrigações de fazer isolados do crédito líquido direto
  * ============================================================================
  */
 
@@ -39,7 +47,7 @@ export function applyPctCents(cents: Cents, pct: number): Cents {
   return Math.round((cents * pct) / 100);
 }
 
-// ---------------- DATAS DETERMINÍSTICAS (SEM DRIFT DE FUSO HORÁRIO) ----------------
+// ---------------- DATAS E TIMELINE UNIFICADA (UTC DETERMINÍSTICO) ----------------
 
 function parseIsoUtc(iso: string): Date {
   const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -78,12 +86,39 @@ export function calculateFullYears(admissionIso: string, dismissalIso: string): 
   return Math.max(0, years);
 }
 
-export function calculateTotalContractMonths(admissionIso: string, dismissalIso: string): number {
+/**
+ * Contagem unificada de competências mensais (YYYY-MM) com fração >= 15 dias (padrão CLT / PJe-Calc).
+ */
+export function calculateCompetenceMonths(admissionIso: string, effectiveEndIso: string): number {
   const adm = parseIsoUtc(admissionIso);
-  const dis = parseIsoUtc(dismissalIso);
-  if (dis <= adm) return 0;
-  const diffDays = Math.round((dis.getTime() - adm.getTime()) / (1000 * 60 * 60 * 24));
-  return Math.max(1, Math.round(diffDays / 30));
+  const end = parseIsoUtc(effectiveEndIso);
+  if (end < adm) return 0;
+
+  let count = 0;
+  let year = adm.getUTCFullYear();
+  let month = adm.getUTCMonth();
+  const endYear = end.getUTCFullYear();
+  const endMonth = end.getUTCMonth();
+
+  while (year < endYear || (year === endYear && month <= endMonth)) {
+    const firstDay = year === adm.getUTCFullYear() && month === adm.getUTCMonth() ? adm.getUTCDate() : 1;
+    const lastDayOfMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const lastDay = year === endYear && month === endMonth ? end.getUTCDate() : lastDayOfMonth;
+    const daysWorked = lastDay - firstDay + 1;
+    if (daysWorked >= 15) count += 1;
+
+    month += 1;
+    if (month > 11) {
+      month = 0;
+      year += 1;
+    }
+  }
+  return count;
+}
+
+/** Alias retrocompatível utilizando a contagem unificada de competências */
+export function calculateTotalContractMonths(admissionIso: string, dismissalIso: string): number {
+  return Math.max(0, calculateCompetenceMonths(admissionIso, dismissalIso));
 }
 
 /** Aviso prévio proporcional — Lei 12.506/2011: 30 dias + 3 dias por ano completo (teto 90 dias) */
@@ -95,24 +130,15 @@ export function calculateProportionalNoticeDays(
   return Math.min(90, 30 + fullYears * 3);
 }
 
-/** 13º proporcional no ano da saída — Lei 4.090/62 (fração >= 15 dias = +1/12) */
+/** 13º proporcional no ano da data final efetiva — Lei 4.090/62 (competências com fração >= 15 dias) */
 export function calculateThirteenthAvos(admissionIso: string, effectiveEndIso: string): number {
   const adm = parseIsoUtc(admissionIso);
   const end = parseIsoUtc(effectiveEndIso);
   if (end < adm) return 0;
 
-  const yearStart = new Date(Date.UTC(end.getUTCFullYear(), 0, 1));
-  const start = adm > yearStart ? adm : yearStart;
-
-  let avos = 0;
-  for (let m = start.getUTCMonth(); m <= end.getUTCMonth(); m++) {
-    const firstDay = m === start.getUTCMonth() ? start.getUTCDate() : 1;
-    const lastDayOfMonth = new Date(Date.UTC(end.getUTCFullYear(), m + 1, 0)).getUTCDate();
-    const lastDay = m === end.getUTCMonth() ? end.getUTCDate() : lastDayOfMonth;
-    const daysWorked = lastDay - firstDay + 1;
-    if (daysWorked >= 15) avos += 1;
-  }
-  return Math.min(12, avos);
+  const yearStartIso = `${end.getUTCFullYear()}-01-01`;
+  const effectiveStartIso = admissionIso > yearStartIso ? admissionIso : yearStartIso;
+  return Math.min(12, calculateCompetenceMonths(effectiveStartIso, effectiveEndIso));
 }
 
 /** Férias proporcionais no período aquisitivo atual — Art. 146 CLT (fração >= 15 dias = +1/12) */
@@ -152,6 +178,64 @@ export function calculateProportionalVacationAvos(
   }
   if (dayDiff >= 15) months += 1;
   return Math.max(0, Math.min(12, months));
+}
+
+export interface ContractTimeline {
+  anosCompletos: number;
+  diasAvisoPrevio: number;
+  avisoProjetadoAplicado: boolean;
+  dataFinalProjetada: string;
+  mesesContratoCompetencias: number;
+  avos13: number;
+  avosFeriasProporcionais: number;
+}
+
+/**
+ * Fonte única de verdade para avos, competências e projeção de aviso prévio.
+ * Elimina qualquer divergência entre os cards superiores e as linhas da memória.
+ */
+export function computeContractTimeline(params: {
+  dataAdmissao: string;
+  dataDemissao: string;
+  motivoDesligamento: MotivoDesligamento;
+  avisoPrevioIndenizado: boolean;
+  projetarAvisoPrevio: boolean;
+}): ContractTimeline {
+  const { dataAdmissao, dataDemissao, motivoDesligamento, avisoPrevioIndenizado, projetarAvisoPrevio } =
+    params;
+
+  const isJustaCausa = motivoDesligamento === 'justa_causa';
+  const supportsIndemnifiedNotice =
+    motivoDesligamento === 'sem_justa_causa' ||
+    motivoDesligamento === 'rescisao_indireta' ||
+    motivoDesligamento === 'acordo_484a';
+
+  const anosCompletos = calculateFullYears(dataAdmissao, dataDemissao);
+  const diasAvisoPrevio = supportsIndemnifiedNotice
+    ? calculateProportionalNoticeDays(dataAdmissao, dataDemissao)
+    : 0;
+  const avisoProjetadoAplicado =
+    supportsIndemnifiedNotice && avisoPrevioIndenizado && projetarAvisoPrevio && diasAvisoPrevio > 0;
+
+  const dataFinalProjetada = avisoProjetadoAplicado
+    ? addDaysIso(dataDemissao, diasAvisoPrevio)
+    : dataDemissao;
+
+  const mesesContratoCompetencias = calculateCompetenceMonths(dataAdmissao, dataFinalProjetada);
+  const avos13 = isJustaCausa ? 0 : calculateThirteenthAvos(dataAdmissao, dataFinalProjetada);
+  const avosFeriasProporcionais = isJustaCausa
+    ? 0
+    : calculateProportionalVacationAvos(dataAdmissao, dataFinalProjetada);
+
+  return {
+    anosCompletos,
+    diasAvisoPrevio,
+    avisoProjetadoAplicado,
+    dataFinalProjetada,
+    mesesContratoCompetencias,
+    avos13,
+    avosFeriasProporcionais,
+  };
 }
 
 /** Tabela progressiva INSS empregado em centavos inteiros */
@@ -204,35 +288,69 @@ export interface LiquidationLineItem {
   fundamentoLegal: string;
 }
 
+export interface HonorariosBaseLineSummary {
+  id: string;
+  grupo: LiquidationGroup;
+  verba: string;
+  subtotalCents: Cents;
+}
+
 export interface TrabalhistaLiquidationResult {
-  // Metadados temporais
+  // Metadados temporais unificados
   anosCompletos: number;
   mesesContratoEstimados: number;
   diasAvisoPrevio: number;
+  avisoProjetadoAplicado: boolean;
   dataFinalProjetada: string;
   avos13: number;
   avosFeriasProporcionais: number;
 
-  // Totais separados por bloco (em centavos inteiros)
+  // Base composta de cálculo (Salário + verbas salariais recorrentes com reflexos)
+  salarioBaseCents: Cents;
+  plusAcumuloBaseRescisoriaCents: Cents;
+  adicionalRiscoBaseRescisoriaCents: Cents;
+  remuneracaoBaseRescisoriaCents: Cents;
+  baseCompostaDescricao: string;
+
+  // Base dinâmica Art. 467
+  baseIncontroversaArt467ComputadaCents: Cents;
+  linhasIncontroversasArt467Usadas: string[];
+
+  // Totais rigorosamente iguais à soma das linhas por grupo
+  totaisPorGrupoCents: Record<LiquidationGroup, Cents>;
   verbasRescisoriasBrutoCents: Cents;
   fgtsEMultasCents: Cents;
   verbasMeritoReclamacaoCents: Cents;
   encargosInssEmpregadoCents: Cents;
   encargosInssPatronalCents: Cents;
   encargosFgtsIsoladoCents: Cents;
+  fgtsIsoladoDoLiquido: boolean;
   encargosTotaisCents: Cents;
+
+  // Honorários sucumbenciais auditáveis (percentual * base_computavel)
+  honorariosBaseLinhas: HonorariosBaseLineSummary[];
+  honorariosBaseComputavelCents: Cents;
   honorariosSucumbenciaCents: Cents;
 
-  // Atualização monetária e juros (Leque E)
+  // Atualização monetária, juros e bloqueio "sem atualização monetária"
   principalBrutoCents: Cents; // Rescisórias + FGTS/Multas + Mérito
   correcaoMonetariaCents: Cents;
   jurosMoraCents: Cents;
   totalAtualizadoCents: Cents; // Principal + Correção + Juros
   totalGeralLiquidadoCents: Cents; // Total Atualizado + Honorários (+ INSS Patronal se não isolado)
-  creditoLiquidoReclamanteCents: Cents;
+  creditoLiquidoReclamanteCents: Cents; // Líquido direto (desconta INSS empregado e isola FGTS/alvará)
+  semAtualizacaoMonetaria: boolean;
+  avisoAtualizacaoMonetaria: string | null;
+
+  // Obrigações de fazer / alvará (desligadas do crédito líquido direto)
+  obrigacoesFazerAtivas: string[];
 
   // Memória auditável linha a linha
   linhas: LiquidationLineItem[];
+}
+
+function sumGroupCents(linhas: LiquidationLineItem[], grupo: LiquidationGroup): Cents {
+  return linhas.filter((l) => l.grupo === grupo).reduce((acc, l) => acc + l.subtotalCents, 0);
 }
 
 /**
@@ -250,14 +368,82 @@ export function calculateTrabalhistaLiquidation(
   } = input;
 
   const linhas: LiquidationLineItem[] = [];
-  const salaryCents = toCents(a.salarioBase);
+  const salarioBaseCents = toCents(a.salarioBase);
   const minWageCents = toCents(b.salarioMinimoReferencia);
 
-  const anosCompletos = calculateFullYears(a.dataAdmissao, a.dataDemissao);
-  const mesesContratoEstimados = calculateTotalContractMonths(a.dataAdmissao, a.dataDemissao);
-  const diasAvisoPrevio = calculateProportionalNoticeDays(a.dataAdmissao, a.dataDemissao);
-  const dismissalDay = Math.min(30, parseIsoUtc(a.dataDemissao).getUTCDate());
+  // ==================== 1. BASE COMPOSTA DE CÁLCULO ====================
+  let riscoMensalCents = 0;
+  let riscoTitulo = '';
+  let riscoFundamento = '';
+  if (b.adicionalRisco === 'insalubridade_10') {
+    riscoMensalCents = applyPctCents(minWageCents, 10);
+    riscoTitulo = 'Adicional de Insalubridade — Grau Mínimo (10%)';
+    riscoFundamento = 'Art. 192 CLT (base: salário mínimo)';
+  } else if (b.adicionalRisco === 'insalubridade_20') {
+    riscoMensalCents = applyPctCents(minWageCents, 20);
+    riscoTitulo = 'Adicional de Insalubridade — Grau Médio (20%)';
+    riscoFundamento = 'Art. 192 CLT (base: salário mínimo)';
+  } else if (b.adicionalRisco === 'insalubridade_40') {
+    riscoMensalCents = applyPctCents(minWageCents, 40);
+    riscoTitulo = 'Adicional de Insalubridade — Grau Máximo (40%)';
+    riscoFundamento = 'Art. 192 CLT (base: salário mínimo)';
+  } else if (b.adicionalRisco === 'periculosidade_30') {
+    riscoMensalCents = applyPctCents(salarioBaseCents, 30);
+    riscoTitulo = 'Adicional de Periculosidade (30%)';
+    riscoFundamento = 'Art. 193, §1º, CLT (base: salário-base)';
+  }
 
+  const acumuloMensalCents =
+    b.incluirVerbasMerito && b.acumuloDesvioAtivo && b.acumuloDesvioPercentual > 0
+      ? applyPctCents(salarioBaseCents, b.acumuloDesvioPercentual)
+      : 0;
+
+  const plusAcumuloBaseRescisoriaCents =
+    b.incluirVerbasMerito && b.acumuloDesvioAtivo && b.acumuloCompoeBaseRescisoria
+      ? acumuloMensalCents
+      : 0;
+  const adicionalRiscoBaseRescisoriaCents =
+    b.incluirVerbasMerito && b.adicionalRiscoCompoeBaseRescisoria && riscoMensalCents > 0
+      ? riscoMensalCents
+      : 0;
+
+  const remuneracaoBaseRescisoriaCents =
+    salarioBaseCents + plusAcumuloBaseRescisoriaCents + adicionalRiscoBaseRescisoriaCents;
+
+  const baseParts: string[] = [`Salário-base ${formatCentsBRL(salarioBaseCents)}`];
+  if (plusAcumuloBaseRescisoriaCents > 0) {
+    baseParts.push(
+      `+ Acúmulo/Desvio ${b.acumuloDesvioPercentual}% (${formatCentsBRL(plusAcumuloBaseRescisoriaCents)})`
+    );
+  }
+  if (adicionalRiscoBaseRescisoriaCents > 0) {
+    baseParts.push(`+ Adicional de risco (${formatCentsBRL(adicionalRiscoBaseRescisoriaCents)})`);
+  }
+  const baseCompostaDescricao =
+    baseParts.length > 1
+      ? `${baseParts.join(' ')} = ${formatCentsBRL(remuneracaoBaseRescisoriaCents)}`
+      : formatCentsBRL(remuneracaoBaseRescisoriaCents);
+
+  // ==================== 2. TIMELINE UNIFICADA (AVOS & PROJEÇÃO) ====================
+  const timeline = computeContractTimeline({
+    dataAdmissao: a.dataAdmissao,
+    dataDemissao: a.dataDemissao,
+    motivoDesligamento: a.motivoDesligamento,
+    avisoPrevioIndenizado: a.avisoPrevioIndenizado,
+    projetarAvisoPrevio: a.projetarAvisoPrevio,
+  });
+
+  const {
+    anosCompletos,
+    diasAvisoPrevio,
+    avisoProjetadoAplicado,
+    dataFinalProjetada,
+    mesesContratoCompetencias: mesesContratoEstimados,
+    avos13,
+    avosFeriasProporcionais,
+  } = timeline;
+
+  const dismissalDay = Math.min(30, parseIsoUtc(a.dataDemissao).getUTCDate());
   const isJustaCausa = a.motivoDesligamento === 'justa_causa';
   const isPedidoDemissao = a.motivoDesligamento === 'pedido_demissao';
   const isAcordo = a.motivoDesligamento === 'acordo_484a';
@@ -265,28 +451,27 @@ export function calculateTrabalhistaLiquidation(
     a.motivoDesligamento === 'sem_justa_causa' || a.motivoDesligamento === 'rescisao_indireta';
 
   // ==================== LEQUE A: VERBAS RESCISÓRIAS (BRUTO) ====================
-  const saldoSalarioCents = mulRatioCents(salaryCents, dismissalDay, 30);
+  const saldoSalarioCents = mulRatioCents(remuneracaoBaseRescisoriaCents, dismissalDay, 30);
   linhas.push({
     id: 'res-saldo-salario',
     grupo: 'rescisoria',
     verba: 'Saldo de Salário',
     competenciaOuAvos: `${dismissalDay}/30 dias`,
-    formula: `${formatCentsBRL(salaryCents)} ÷ 30 × ${dismissalDay}d`,
-    baseCents: salaryCents,
+    formula: `${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 30 × ${dismissalDay}d`,
+    baseCents: remuneracaoBaseRescisoriaCents,
     abatimentoCents: 0,
     subtotalCents: saldoSalarioCents,
-    fundamentoLegal: 'Art. 459 CLT',
+    fundamentoLegal:
+      remuneracaoBaseRescisoriaCents > salarioBaseCents
+        ? 'Art. 459 CLT (base composta c/ reflexos)'
+        : 'Art. 459 CLT',
   });
 
   // Aviso prévio proporcional (30d + Lei 12.506/2011)
   let avisoCents = 0;
-  let dataFinalProjetada = a.dataDemissao;
-  if (a.avisoPrevioIndenizado && (isSemJustaOuIndireta || isAcordo)) {
-    const avisoIntegralCents = mulRatioCents(salaryCents, diasAvisoPrevio, 30);
+  if (a.avisoPrevioIndenizado && (isSemJustaOuIndireta || isAcordo) && diasAvisoPrevio > 0) {
+    const avisoIntegralCents = mulRatioCents(remuneracaoBaseRescisoriaCents, diasAvisoPrevio, 30);
     avisoCents = isAcordo ? mulRatioCents(avisoIntegralCents, 1, 2) : avisoIntegralCents;
-    if (a.projetarAvisoPrevio) {
-      dataFinalProjetada = addDaysIso(a.dataDemissao, diasAvisoPrevio);
-    }
     linhas.push({
       id: 'res-aviso-previo',
       grupo: 'rescisoria',
@@ -295,35 +480,34 @@ export function calculateTrabalhistaLiquidation(
         : 'Aviso Prévio Proporcional Indenizado',
       competenciaOuAvos: `${diasAvisoPrevio} dias (${anosCompletos}a)`,
       formula: isAcordo
-        ? `(${formatCentsBRL(salaryCents)} ÷ 30 × ${diasAvisoPrevio}d) × 50%`
-        : `${formatCentsBRL(salaryCents)} ÷ 30 × ${diasAvisoPrevio}d`,
-      baseCents: salaryCents,
+        ? `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 30 × ${diasAvisoPrevio}d) × 50%`
+        : `${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 30 × ${diasAvisoPrevio}d`,
+      baseCents: remuneracaoBaseRescisoriaCents,
       abatimentoCents: 0,
       subtotalCents: avisoCents,
       fundamentoLegal: isAcordo ? 'Art. 484-A CLT' : 'Art. 487 CLT + Lei 12.506/2011',
     });
   }
 
-  // 13º Salário Proporcional
-  const avos13 = isJustaCausa ? 0 : calculateThirteenthAvos(a.dataAdmissao, dataFinalProjetada);
-  const decimoTerceiroCents = mulRatioCents(salaryCents, avos13, 12);
+  // 13º Salário Proporcional (mesma base composta e mesma projeção da timeline unificada)
+  const decimoTerceiroCents = mulRatioCents(remuneracaoBaseRescisoriaCents, avos13, 12);
   if (decimoTerceiroCents > 0) {
     linhas.push({
       id: 'res-13-proporcional',
       grupo: 'rescisoria',
       verba: '13º Salário Proporcional',
       competenciaOuAvos: `${avos13}/12 avos`,
-      formula: `${formatCentsBRL(salaryCents)} ÷ 12 × ${avos13}${avisoCents > 0 && a.projetarAvisoPrevio ? ' (c/ projeção OJ 82)' : ''}`,
-      baseCents: salaryCents,
+      formula: `${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 12 × ${avos13}${avisoProjetadoAplicado ? ` (projeção até ${formatIsoBr(dataFinalProjetada)})` : ''}`,
+      baseCents: remuneracaoBaseRescisoriaCents,
       abatimentoCents: 0,
       subtotalCents: decimoTerceiroCents,
       fundamentoLegal: 'Lei 4.090/1962 + OJ 82 SDI-1 TST',
     });
   }
 
-  // Férias Vencidas + 1/3
+  // Férias Vencidas + 1/3 (base real composta exibida em BASE)
   if (a.feriasVencidasPeriodos > 0) {
-    const feriasVencBase = salaryCents * a.feriasVencidasPeriodos;
+    const feriasVencBase = remuneracaoBaseRescisoriaCents * a.feriasVencidasPeriodos;
     const feriasVencTerco = mulRatioCents(feriasVencBase, 1, 3);
     const totalFeriasVenc = feriasVencBase + feriasVencTerco;
     linhas.push({
@@ -331,7 +515,7 @@ export function calculateTrabalhistaLiquidation(
       grupo: 'rescisoria',
       verba: 'Férias Vencidas + 1/3 Constitucional',
       competenciaOuAvos: `${a.feriasVencidasPeriodos} período(s)`,
-      formula: `(${formatCentsBRL(salaryCents)} × ${a.feriasVencidasPeriodos}) + 1/3 (${formatCentsBRL(feriasVencTerco)})`,
+      formula: `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} × ${a.feriasVencidasPeriodos}) + 1/3 (${formatCentsBRL(feriasVencTerco)})`,
       baseCents: feriasVencBase,
       abatimentoCents: 0,
       subtotalCents: totalFeriasVenc,
@@ -339,30 +523,25 @@ export function calculateTrabalhistaLiquidation(
     });
   }
 
-  // Férias Proporcionais + 1/3 (Súmula 171 TST: não devidas na justa causa)
-  const avosFeriasProporcionais = isJustaCausa
-    ? 0
-    : calculateProportionalVacationAvos(a.dataAdmissao, dataFinalProjetada);
+  // Férias Proporcionais + 1/3 (base real composta e avos unificados)
   if (avosFeriasProporcionais > 0) {
-    const feriasPropBase = mulRatioCents(salaryCents, avosFeriasProporcionais, 12);
-    const feriasPropTerco = mulRatioCents(feriasPropBase, 1, 3);
-    const totalFeriasProp = feriasPropBase + feriasPropTerco;
+    const feriasPropValor = mulRatioCents(remuneracaoBaseRescisoriaCents, avosFeriasProporcionais, 12);
+    const feriasPropTerco = mulRatioCents(feriasPropValor, 1, 3);
+    const totalFeriasProp = feriasPropValor + feriasPropTerco;
     linhas.push({
       id: 'res-ferias-proporcionais',
       grupo: 'rescisoria',
       verba: 'Férias Proporcionais + 1/3 Constitucional',
       competenciaOuAvos: `${avosFeriasProporcionais}/12 avos`,
-      formula: `(${formatCentsBRL(salaryCents)} ÷ 12 × ${avosFeriasProporcionais}) + 1/3 (${formatCentsBRL(feriasPropTerco)})`,
-      baseCents: feriasPropBase,
+      formula: `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 12 × ${avosFeriasProporcionais}) + 1/3 (${formatCentsBRL(feriasPropTerco)})${avisoProjetadoAplicado ? ` (projeção até ${formatIsoBr(dataFinalProjetada)})` : ''}`,
+      baseCents: remuneracaoBaseRescisoriaCents,
       abatimentoCents: 0,
       subtotalCents: totalFeriasProp,
       fundamentoLegal: 'Art. 146 CLT + Súmula 171 TST',
     });
   }
 
-  const verbasRescisoriasBrutoCents = linhas
-    .filter((l) => l.grupo === 'rescisoria')
-    .reduce((acc, l) => acc + l.subtotalCents, 0);
+  const verbasRescisoriasBrutoCents = sumGroupCents(linhas, 'rescisoria');
 
   // Acumuladores de base salarial de mérito (para FGTS reflexo e INSS)
   let baseSalarialMeritoParaFgtsCents = 0;
@@ -372,7 +551,8 @@ export function calculateTrabalhistaLiquidation(
   if (b.incluirVerbasMerito) {
     const months = b.mesesApuracao;
     const divisor = b.divisorMensal;
-    const hourlyRateCents = salaryCents / divisor; // usado dentro de Math.round abaixo
+    // Hora normal sobre a base salarial efetiva (respeitando base composta quando configurada)
+    const hourlyRateCents = remuneracaoBaseRescisoriaCents / divisor;
 
     // B1. Horas Extras 50%
     if (b.horasExtras50Mensais > 0) {
@@ -390,7 +570,7 @@ export function calculateTrabalhistaLiquidation(
         grupo: 'merito',
         verba: 'Horas Extras 50% + Reflexos (DSR, 13º, Férias+1/3)',
         competenciaOuAvos: `${b.horasExtras50Mensais}h/mês × ${months}m`,
-        formula: `(${formatCentsBRL(salaryCents)} ÷ ${divisor} × 1,5 × ${b.horasExtras50Mensais}h × ${months}m) + DSR ${formatCentsBRL(he50Dsr)} + 13º/Férias ${formatCentsBRL(he50Ref13 + he50RefFerias)}`,
+        formula: `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ ${divisor} × 1,5 × ${b.horasExtras50Mensais}h × ${months}m) + DSR ${formatCentsBRL(he50Dsr)} + 13º/Férias ${formatCentsBRL(he50Ref13 + he50RefFerias)}`,
         baseCents: he50Principal,
         abatimentoCents: 0,
         subtotalCents: subtotal,
@@ -414,7 +594,7 @@ export function calculateTrabalhistaLiquidation(
         grupo: 'merito',
         verba: 'Horas Extras 100% (Dom./Fer.) + Reflexos',
         competenciaOuAvos: `${b.horasExtras100Mensais}h/mês × ${months}m`,
-        formula: `(${formatCentsBRL(salaryCents)} ÷ ${divisor} × 2,0 × ${b.horasExtras100Mensais}h × ${months}m) + DSR ${formatCentsBRL(he100Dsr)} + 13º/Férias ${formatCentsBRL(he100Ref13 + he100RefFerias)}`,
+        formula: `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ ${divisor} × 2,0 × ${b.horasExtras100Mensais}h × ${months}m) + DSR ${formatCentsBRL(he100Dsr)} + 13º/Férias ${formatCentsBRL(he100Ref13 + he100RefFerias)}`,
         baseCents: he100Principal,
         abatimentoCents: 0,
         subtotalCents: subtotal,
@@ -442,7 +622,7 @@ export function calculateTrabalhistaLiquidation(
         grupo: 'merito',
         verba: `Adicional Noturno (${b.adicionalNoturnoPercentual}%${b.aplicarHoraNoturnaReduzida ? ', hora 52m30s' : ''}) + Reflexos`,
         competenciaOuAvos: `${b.adicionalNoturnoHorasMensais}h/mês × ${months}m`,
-        formula: `(${formatCentsBRL(salaryCents)} ÷ ${divisor} × ${b.adicionalNoturnoPercentual}% × ${horasComputadasMes.toFixed(2)}h × ${months}m) + reflexos`,
+        formula: `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ ${divisor} × ${b.adicionalNoturnoPercentual}% × ${horasComputadasMes.toFixed(2)}h × ${months}m) + reflexos`,
         baseCents: noturnoPrincipal,
         abatimentoCents: 0,
         subtotalCents: subtotal,
@@ -451,27 +631,6 @@ export function calculateTrabalhistaLiquidation(
     }
 
     // B4. Insalubridade ou Periculosidade
-    let riscoMensalCents = 0;
-    let riscoTitulo = '';
-    let riscoFundamento = '';
-    if (b.adicionalRisco === 'insalubridade_10') {
-      riscoMensalCents = applyPctCents(minWageCents, 10);
-      riscoTitulo = 'Adicional de Insalubridade — Grau Mínimo (10%)';
-      riscoFundamento = 'Art. 192 CLT (base: salário mínimo)';
-    } else if (b.adicionalRisco === 'insalubridade_20') {
-      riscoMensalCents = applyPctCents(minWageCents, 20);
-      riscoTitulo = 'Adicional de Insalubridade — Grau Médio (20%)';
-      riscoFundamento = 'Art. 192 CLT (base: salário mínimo)';
-    } else if (b.adicionalRisco === 'insalubridade_40') {
-      riscoMensalCents = applyPctCents(minWageCents, 40);
-      riscoTitulo = 'Adicional de Insalubridade — Grau Máximo (40%)';
-      riscoFundamento = 'Art. 192 CLT (base: salário mínimo)';
-    } else if (b.adicionalRisco === 'periculosidade_30') {
-      riscoMensalCents = applyPctCents(salaryCents, 30);
-      riscoTitulo = 'Adicional de Periculosidade (30%)';
-      riscoFundamento = 'Art. 193, §1º, CLT (base: salário-base)';
-    }
-
     if (riscoMensalCents > 0) {
       const riscoPrincipal = riscoMensalCents * months;
       const ref13 = mulRatioCents(riscoPrincipal, 1, 12);
@@ -494,9 +653,8 @@ export function calculateTrabalhistaLiquidation(
     }
 
     // B5. Acúmulo / Desvio de Função
-    if (b.acumuloDesvioAtivo && b.acumuloDesvioPercentual > 0 && b.acumuloDesvioMeses > 0) {
-      const mensalCents = applyPctCents(salaryCents, b.acumuloDesvioPercentual);
-      const principal = mensalCents * b.acumuloDesvioMeses;
+    if (b.acumuloDesvioAtivo && acumuloMensalCents > 0 && b.acumuloDesvioMeses > 0) {
+      const principal = acumuloMensalCents * b.acumuloDesvioMeses;
       const ref13 = mulRatioCents(principal, 1, 12);
       const refFerias = mulRatioCents(principal, 4, 36);
       const subtotal = principal + ref13 + refFerias;
@@ -508,11 +666,13 @@ export function calculateTrabalhistaLiquidation(
         grupo: 'merito',
         verba: `Plus Salarial — Acúmulo / Desvio de Função (${b.acumuloDesvioPercentual}%) + Reflexos`,
         competenciaOuAvos: `${b.acumuloDesvioMeses} meses`,
-        formula: `(${formatCentsBRL(salaryCents)} × ${b.acumuloDesvioPercentual}% × ${b.acumuloDesvioMeses}m) + 13º/Férias ${formatCentsBRL(ref13 + refFerias)}`,
+        formula: `(${formatCentsBRL(salarioBaseCents)} × ${b.acumuloDesvioPercentual}% × ${b.acumuloDesvioMeses}m) + 13º/Férias ${formatCentsBRL(ref13 + refFerias)}`,
         baseCents: principal,
         abatimentoCents: 0,
         subtotalCents: subtotal,
-        fundamentoLegal: 'Art. 456 e Art. 468 CLT',
+        fundamentoLegal: b.acumuloCompoeBaseRescisoria
+          ? 'Art. 456 e Art. 468 CLT (integra base rescisória)'
+          : 'Art. 456 e Art. 468 CLT',
       });
     }
   }
@@ -542,9 +702,27 @@ export function calculateTrabalhistaLiquidation(
     });
   }
 
-  // ==================== LEQUE D: INDENIZAÇÕES E MULTAS ====================
-  // D1. Seguro-Desemprego Indenizado (Súmula 389 TST)
-  if (d.seguroDesempregoIndenizado && d.seguroDesempregoParcelas > 0 && d.seguroDesempregoValorParcela > 0) {
+  // ==================== LEQUE D: INDENIZAÇÕES, MULTAS E OBRIGAÇÕES DE FAZER ====================
+  const obrigacoesFazerAtivas: string[] = [];
+  if (d.obrigacoesFazerAlvara?.anotacaoCtps) {
+    obrigacoesFazerAtivas.push('Retificação / Anotação e Baixa em CTPS (obrigação de fazer)');
+  }
+  if (d.obrigacoesFazerAlvara?.fgtsDepositoAlvara) {
+    obrigacoesFazerAtivas.push('Depósito / Liberação de FGTS em Conta Vinculada via Alvará (isolado do líquido)');
+  }
+  if (d.obrigacoesFazerAlvara?.seguroDesempregoGuias) {
+    obrigacoesFazerAtivas.push('Entrega de Guias / Alvará para Habilitação no Seguro-Desemprego (sem indenização direta)');
+  }
+  if (d.obrigacoesFazerAlvara?.observacao?.trim()) {
+    obrigacoesFazerAtivas.push(d.obrigacoesFazerAlvara.observacao.trim());
+  }
+
+  // D1. Seguro-Desemprego Indenizado (somente quando convertido em indenização pecuniária direta)
+  if (
+    d.seguroDesempregoIndenizado &&
+    d.seguroDesempregoParcelas > 0 &&
+    d.seguroDesempregoValorParcela > 0
+  ) {
     const parcelaCents = toCents(d.seguroDesempregoValorParcela);
     const totalSeguroCents = parcelaCents * d.seguroDesempregoParcelas;
     linhas.push({
@@ -631,7 +809,7 @@ export function calculateTrabalhistaLiquidation(
   const fgtsContratoBaseCents =
     a.saldoFgtsInformado !== null
       ? toCents(a.saldoFgtsInformado)
-      : applyPctCents(salaryCents * mesesContratoEstimados, 8);
+      : applyPctCents(remuneracaoBaseRescisoriaCents * mesesContratoEstimados, 8);
   const fgtsTotalParaMultaCents = fgtsContratoBaseCents + fgtsRescisoriasCents + fgtsMeritoCents;
   const multaFgtsPct = isSemJustaOuIndireta ? 40 : isAcordo ? 20 : 0;
   const multaFgtsCents = multaFgtsPct > 0 ? applyPctCents(fgtsTotalParaMultaCents, multaFgtsPct) : 0;
@@ -640,7 +818,8 @@ export function calculateTrabalhistaLiquidation(
       id: 'fgts-multa',
       grupo: 'fgts_multas',
       verba: `Multa Rescisória do FGTS (${multaFgtsPct}%)`,
-      competenciaOuAvos: a.saldoFgtsInformado !== null ? 'Extrato informado' : `${mesesContratoEstimados}m estim.`,
+      competenciaOuAvos:
+        a.saldoFgtsInformado !== null ? 'Extrato informado' : `${mesesContratoEstimados} comp.`,
       formula: `${formatCentsBRL(fgtsTotalParaMultaCents)} × ${multaFgtsPct}%`,
       baseCents: fgtsTotalParaMultaCents,
       abatimentoCents: 0,
@@ -649,36 +828,49 @@ export function calculateTrabalhistaLiquidation(
     });
   }
 
-  // Multa Art. 477 §8º CLT
-  if (d.multaArt477 && salaryCents > 0) {
+  // Multa Art. 477 §8º CLT (1 remuneração base)
+  if (d.multaArt477 && remuneracaoBaseRescisoriaCents > 0) {
     linhas.push({
       id: 'multa-art-477',
       grupo: 'fgts_multas',
       verba: 'Multa do Art. 477, §8º, da CLT (Atraso na Quitação)',
       competenciaOuAvos: '1 remuneração',
-      formula: `1 × ${formatCentsBRL(salaryCents)}`,
-      baseCents: salaryCents,
+      formula: `1 × ${formatCentsBRL(remuneracaoBaseRescisoriaCents)}`,
+      baseCents: remuneracaoBaseRescisoriaCents,
       abatimentoCents: 0,
-      subtotalCents: salaryCents,
+      subtotalCents: remuneracaoBaseRescisoriaCents,
       fundamentoLegal: 'Art. 477, §8º, CLT',
     });
   }
 
-  // Multa Art. 467 CLT (50% sobre base incontroversa)
+  // Multa Art. 467 CLT (50% sobre base rescisória incontroversa dinâmica das linhas marcadas)
+  const selectedIds467 = new Set(d.linhasIncontroversasArt467 || []);
+  const linhasRescisoriasMarcadas467 = linhas.filter(
+    (l) => l.grupo === 'rescisoria' && selectedIds467.has(l.id)
+  );
+  const dynamicBase467Cents = linhasRescisoriasMarcadas467.reduce((acc, l) => acc + l.subtotalCents, 0);
+  const baseIncontroversaArt467ComputadaCents =
+    d.baseIncontroversaArt467 !== null ? toCents(d.baseIncontroversaArt467) : dynamicBase467Cents;
+  const linhasIncontroversasArt467Usadas =
+    d.baseIncontroversaArt467 !== null
+      ? ['Base manual informada']
+      : linhasRescisoriasMarcadas467.map(
+          (l) => RESCISORIA_LINE_LABELS[l.id as RescisoriaLineId] || l.verba
+        );
+
   if (d.multaArt467) {
-    const base467Cents =
-      d.baseIncontroversaArt467 !== null
-        ? toCents(d.baseIncontroversaArt467)
-        : verbasRescisoriasBrutoCents;
-    const multa467Cents = applyPctCents(base467Cents, 50);
+    const multa467Cents = applyPctCents(baseIncontroversaArt467ComputadaCents, 50);
     if (multa467Cents > 0) {
       linhas.push({
         id: 'multa-art-467',
         grupo: 'fgts_multas',
         verba: 'Multa do Art. 467 da CLT (50% Verbas Incontroversas)',
-        competenciaOuAvos: d.baseIncontroversaArt467 !== null ? 'Base informada' : 'Base rescisória',
-        formula: `${formatCentsBRL(base467Cents)} × 50%`,
-        baseCents: base467Cents,
+        competenciaOuAvos:
+          d.baseIncontroversaArt467 !== null
+            ? 'Base manual'
+            : `${linhasRescisoriasMarcadas467.length} verba(s) marcada(s)`,
+        formula: `${formatCentsBRL(baseIncontroversaArt467ComputadaCents)} × 50% (${linhasIncontroversasArt467Usadas.join(' + ')})`,
+        baseCents: baseIncontroversaArt467ComputadaCents,
         abatimentoCents: 0,
         subtotalCents: multa467Cents,
         fundamentoLegal: 'Art. 467 CLT',
@@ -686,15 +878,19 @@ export function calculateTrabalhistaLiquidation(
     }
   }
 
-  const fgtsEMultasCents = linhas
-    .filter((l) => l.grupo === 'fgts_multas')
-    .reduce((acc, l) => acc + l.subtotalCents, 0);
-
-  const verbasMeritoReclamacaoCents = linhas
-    .filter((l) => l.grupo === 'merito')
-    .reduce((acc, l) => acc + l.subtotalCents, 0);
+  const fgtsEMultasCents = sumGroupCents(linhas, 'fgts_multas');
+  const verbasMeritoReclamacaoCents = sumGroupCents(linhas, 'merito');
 
   // ==================== LEQUE E: LIQUIDAÇÃO, ENCARGOS E HONORÁRIOS ====================
+  const honorariosBaseLinhas: HonorariosBaseLineSummary[] = linhas
+    .filter((l) => l.grupo === 'rescisoria' || l.grupo === 'fgts_multas' || l.grupo === 'merito')
+    .map((l) => ({
+      id: l.id,
+      grupo: l.grupo,
+      verba: l.verba,
+      subtotalCents: l.subtotalCents,
+    }));
+
   const principalBrutoCents =
     verbasRescisoriasBrutoCents + fgtsEMultasCents + verbasMeritoReclamacaoCents;
 
@@ -705,15 +901,26 @@ export function calculateTrabalhistaLiquidation(
   const jurosMoraCents = applyPctCents(principalCorrigidoCents, jurosTotalPct);
   const totalAtualizadoCents = principalCorrigidoCents + jurosMoraCents;
 
-  // Encargos: INSS Empregado (retido), INSS Patronal (20% isolado), FGTS vinculado (isolado)
+  // Verificação de liquidação posterior à demissão sem atualização monetária
+  const semAtualizacaoMonetaria =
+    e.dataBaseLiquidacao > a.dataDemissao && e.correcaoAcumuladaPct === 0;
+  const avisoAtualizacaoMonetaria = semAtualizacaoMonetaria
+    ? `Liquidação em ${formatIsoBr(e.dataBaseLiquidacao)} (posterior à demissão em ${formatIsoBr(a.dataDemissao)}) sem atualização monetária (correção acumulada = 0%). Informe o índice no Leque E antes de exportar.`
+    : null;
+
+  // Encargos: INSS Empregado (retido), INSS Patronal (20%), FGTS vinculado/alvará (isolado do líquido)
   const baseInssTotalCents =
     saldoSalarioCents + decimoTerceiroCents + baseSalarialMeritoParaInssCents;
   const encargosInssEmpregadoCents =
     calculateProgressiveInssCents(saldoSalarioCents) +
     calculateProgressiveInssCents(decimoTerceiroCents) +
-    applyPctCents(baseSalarialMeritoParaInssCents, 9); // estimativa média sobre mérito mensal
+    applyPctCents(baseSalarialMeritoParaInssCents, 9);
   const encargosInssPatronalCents = applyPctCents(baseInssTotalCents, 20);
-  const encargosFgtsIsoladoCents = fgtsRescisoriasCents + fgtsMeritoCents;
+  const fgtsIsoladoDoLiquido =
+    e.isolarFgtsDepositado || Boolean(d.obrigacoesFazerAlvara?.fgtsDepositoAlvara);
+  const encargosFgtsIsoladoCents = fgtsIsoladoDoLiquido
+    ? fgtsRescisoriasCents + fgtsMeritoCents
+    : 0;
 
   if (encargosInssEmpregadoCents > 0) {
     linhas.push({
@@ -733,7 +940,7 @@ export function calculateTrabalhistaLiquidation(
     linhas.push({
       id: 'enc-inss-patronal',
       grupo: 'encargos',
-      verba: `INSS Patronal (20%)${e.isolarInssPatronal ? ' [Isolado — recolhimento GPS/DARF]' : ''}`,
+      verba: `INSS Patronal (20%)${e.isolarInssPatronal ? ' [Isolado — recolhimento GPS/DARF]' : ' [Integrado ao total da condenação]'}`,
       competenciaOuAvos: '20% s/ base salarial',
       formula: `${formatCentsBRL(baseInssTotalCents)} × 20%`,
       baseCents: baseInssTotalCents,
@@ -743,11 +950,13 @@ export function calculateTrabalhistaLiquidation(
     });
   }
 
-  if (e.isolarFgtsDepositado && encargosFgtsIsoladoCents > 0) {
+  if (fgtsIsoladoDoLiquido && encargosFgtsIsoladoCents > 0) {
     linhas.push({
       id: 'enc-fgts-vinculado',
       grupo: 'encargos',
-      verba: 'FGTS a Depositar em Conta Vinculada [Isolado do Líquido Direto]',
+      verba: d.obrigacoesFazerAlvara?.fgtsDepositoAlvara
+        ? 'FGTS em Conta Vinculada / Alvará [Separado do Líquido Direto]'
+        : 'FGTS a Depositar em Conta Vinculada [Isolado do Líquido Direto]',
       competenciaOuAvos: '8% vinculado',
       formula: `${formatCentsBRL(fgtsRescisoriasCents)} (resc.) + ${formatCentsBRL(fgtsMeritoCents)} (mérito)`,
       baseCents: baseFgtsRescisorias + baseSalarialMeritoParaFgtsCents,
@@ -757,9 +966,10 @@ export function calculateTrabalhistaLiquidation(
     });
   }
 
-  // Honorários Sucumbenciais (Art. 791-A CLT: 5% a 15%)
+  // Honorários Sucumbenciais (Art. 791-A CLT: exatamente percentual * base_computavel)
+  const honorariosBaseComputavelCents = totalAtualizadoCents;
   const honorariosSucumbenciaCents = e.incluirHonorariosSucumbencia
-    ? applyPctCents(totalAtualizadoCents, e.honorariosSucumbenciaPct)
+    ? applyPctCents(honorariosBaseComputavelCents, e.honorariosSucumbenciaPct)
     : 0;
   if (honorariosSucumbenciaCents > 0) {
     linhas.push({
@@ -767,18 +977,24 @@ export function calculateTrabalhistaLiquidation(
       grupo: 'honorarios',
       verba: `Honorários Advocatícios Sucumbenciais (${e.honorariosSucumbenciaPct}%)`,
       competenciaOuAvos: `${e.honorariosSucumbenciaPct}% (faixa 5%–15%)`,
-      formula: `${formatCentsBRL(totalAtualizadoCents)} × ${e.honorariosSucumbenciaPct}%`,
-      baseCents: totalAtualizadoCents,
+      formula: `${formatCentsBRL(honorariosBaseComputavelCents)} × ${e.honorariosSucumbenciaPct}% (${honorariosBaseLinhas.length} verba(s) computável(is))`,
+      baseCents: honorariosBaseComputavelCents,
       abatimentoCents: 0,
       subtotalCents: honorariosSucumbenciaCents,
       fundamentoLegal: 'Art. 791-A da CLT',
     });
   }
 
-  const encargosTotaisCents =
-    encargosInssEmpregadoCents +
-    (e.isolarInssPatronal ? encargosInssPatronalCents : 0) +
-    (e.isolarFgtsDepositado ? encargosFgtsIsoladoCents : 0);
+  // Invariante estrita: subtotal de cada grupo === soma das linhas do grupo
+  const totaisPorGrupoCents: Record<LiquidationGroup, Cents> = {
+    rescisoria: sumGroupCents(linhas, 'rescisoria'),
+    fgts_multas: sumGroupCents(linhas, 'fgts_multas'),
+    merito: sumGroupCents(linhas, 'merito'),
+    encargos: sumGroupCents(linhas, 'encargos'),
+    honorarios: sumGroupCents(linhas, 'honorarios'),
+  };
+
+  const encargosTotaisCents = totaisPorGrupoCents.encargos;
 
   // Total geral liquidado (condenação total para reclamada)
   const totalGeralLiquidadoCents =
@@ -786,42 +1002,57 @@ export function calculateTrabalhistaLiquidation(
     honorariosSucumbenciaCents +
     (e.isolarInssPatronal ? 0 : encargosInssPatronalCents);
 
-  // Crédito líquido direto estimado ao reclamante
+  // Crédito líquido direto ao reclamante (desconta INSS empregado e isola FGTS depositado/alvará)
   const creditoLiquidoReclamanteCents = Math.max(
     0,
     totalAtualizadoCents -
       encargosInssEmpregadoCents -
-      (e.isolarFgtsDepositado ? encargosFgtsIsoladoCents : 0)
+      (fgtsIsoladoDoLiquido ? encargosFgtsIsoladoCents : 0)
   );
 
   return {
     anosCompletos,
     mesesContratoEstimados,
     diasAvisoPrevio,
+    avisoProjetadoAplicado,
     dataFinalProjetada,
     avos13,
     avosFeriasProporcionais,
-    verbasRescisoriasBrutoCents,
-    fgtsEMultasCents,
-    verbasMeritoReclamacaoCents,
+    salarioBaseCents,
+    plusAcumuloBaseRescisoriaCents,
+    adicionalRiscoBaseRescisoriaCents,
+    remuneracaoBaseRescisoriaCents,
+    baseCompostaDescricao,
+    baseIncontroversaArt467ComputadaCents,
+    linhasIncontroversasArt467Usadas,
+    totaisPorGrupoCents,
+    verbasRescisoriasBrutoCents: totaisPorGrupoCents.rescisoria,
+    fgtsEMultasCents: totaisPorGrupoCents.fgts_multas,
+    verbasMeritoReclamacaoCents: totaisPorGrupoCents.merito,
     encargosInssEmpregadoCents,
     encargosInssPatronalCents,
     encargosFgtsIsoladoCents,
+    fgtsIsoladoDoLiquido,
     encargosTotaisCents,
-    honorariosSucumbenciaCents,
+    honorariosBaseLinhas,
+    honorariosBaseComputavelCents,
+    honorariosSucumbenciaCents: totaisPorGrupoCents.honorarios,
     principalBrutoCents,
     correcaoMonetariaCents,
     jurosMoraCents,
     totalAtualizadoCents,
     totalGeralLiquidadoCents,
     creditoLiquidoReclamanteCents,
+    semAtualizacaoMonetaria,
+    avisoAtualizacaoMonetaria,
+    obrigacoesFazerAtivas,
     linhas,
   };
 }
 
 /**
  * Gera memória de cálculo completa formatada para petição / liquidação trabalhista,
- * incluindo trilha de auditoria quando houver extração via PDF.
+ * incluindo obrigações de fazer e trilha de auditoria quando houver extração via PDF.
  */
 export function formatLiquidationForPetition(
   input: TrabalhistaFormValues,
@@ -830,11 +1061,14 @@ export function formatLiquidationForPetition(
 ): string {
   const { contratoRescisao: a, liquidacaoHonorarios: e } = input;
   const lines: string[] = [
-    'MEMÓRIA DE CÁLCULO TRABALHISTA (CLT / LIQUIDAÇÃO) — TORRES & SILVA ADVOGADOS ASSOCIADOS',
+    'MEMÓRIA DE CÁLCULO TRABALHISTA (CLT / PJe-CALC) — TORRES & SILVA ADVOGADOS ASSOCIADOS',
     a.identificacao.trim() ? `Referência: ${a.identificacao.trim()}` : null,
     `Motivo do Desligamento: ${MOTIVO_DESLIGAMENTO_LABELS[a.motivoDesligamento]}`,
-    `Vínculo: ${formatIsoBr(a.dataAdmissao)} a ${formatIsoBr(a.dataDemissao)} (${result.anosCompletos} ano(s) completo(s) | Projeção aviso: ${formatIsoBr(result.dataFinalProjetada)})`,
-    `Salário-Base: ${formatCentsBRL(toCents(a.salarioBase))} | Data-base liquidação: ${formatIsoBr(e.dataBaseLiquidacao)}`,
+    `Vínculo: ${formatIsoBr(a.dataAdmissao)} a ${formatIsoBr(a.dataDemissao)} (${result.anosCompletos} ano(s) completo(s) | ${result.mesesContratoEstimados} competência(s) | Projeção aviso: ${formatIsoBr(result.dataFinalProjetada)})`,
+    `Base Salarial Rescisória: ${result.baseCompostaDescricao} | Data-base liquidação: ${formatIsoBr(e.dataBaseLiquidacao)}`,
+    result.semAtualizacaoMonetaria
+      ? `ATENÇÃO: ${result.avisoAtualizacaoMonetaria}`
+      : null,
     '',
     '=== RESUMO POR BLOCO ===',
     `1. Verbas Rescisórias (Bruto): ${formatCentsBRL(result.verbasRescisoriasBrutoCents)}`,
@@ -847,18 +1081,29 @@ export function formatLiquidationForPetition(
     result.jurosMoraCents > 0
       ? `Juros de Mora (${e.jurosMoraMensalPct}% a.m. × ${e.mesesJurosMora}m): ${formatCentsBRL(result.jurosMoraCents)}`
       : null,
-    `4. Encargos (INSS Empregado: ${formatCentsBRL(result.encargosInssEmpregadoCents)} | INSS Patronal: ${formatCentsBRL(result.encargosInssPatronalCents)} | FGTS Vinc.: ${formatCentsBRL(result.encargosFgtsIsoladoCents)})`,
-    `5. Honorários Sucumbenciais (${e.honorariosSucumbenciaPct}% — Art. 791-A CLT): ${formatCentsBRL(result.honorariosSucumbenciaCents)}`,
+    `4. Encargos (Total: ${formatCentsBRL(result.encargosTotaisCents)} | INSS Empregado: ${formatCentsBRL(result.encargosInssEmpregadoCents)} | INSS Patronal: ${formatCentsBRL(result.encargosInssPatronalCents)} | FGTS Vinc.: ${formatCentsBRL(result.encargosFgtsIsoladoCents)})`,
+    `5. Honorários Sucumbenciais (${e.honorariosSucumbenciaPct}% s/ base ${formatCentsBRL(result.honorariosBaseComputavelCents)} — Art. 791-A CLT): ${formatCentsBRL(result.honorariosSucumbenciaCents)}`,
     '',
     `TOTAL GERAL LIQUIDADO / VALOR DA CAUSA: ${formatCentsBRL(result.totalGeralLiquidadoCents)}`,
-    `CRÉDITO LÍQUIDO ESTIMADO DO RECLAMANTE: ${formatCentsBRL(result.creditoLiquidoReclamanteCents)}`,
+    `CRÉDITO LÍQUIDO DIRETO ESTIMADO DO RECLAMANTE: ${formatCentsBRL(result.creditoLiquidoReclamanteCents)}`,
+  ].filter((x): x is string => x !== null);
+
+  if (result.obrigacoesFazerAtivas.length > 0) {
+    lines.push(
+      '',
+      '=== OBRIGAÇÕES DE FAZER / ALVARÁ (FORA DO CRÉDITO LÍQUIDO DIRETO) ===',
+      ...result.obrigacoesFazerAtivas.map((ob, i) => `${i + 1}. ${ob}`)
+    );
+  }
+
+  lines.push(
     '',
     '=== MEMÓRIA ANALÍTICA AUDITÁVEL ===',
     ...result.linhas.map(
       (l, idx) =>
-        `${idx + 1}. [${LIQUIDATION_GROUP_LABELS[l.grupo]}] ${l.verba} (${l.competenciaOuAvos}) — Fórmula: ${l.formula}${l.abatimentoCents > 0 ? ` | Abatimento: -${formatCentsBRL(l.abatimentoCents)}` : ''} → ${formatCentsBRL(l.subtotalCents)} (${l.fundamentoLegal})`
-    ),
-  ].filter((x): x is string => x !== null);
+        `${idx + 1}. [${LIQUIDATION_GROUP_LABELS[l.grupo]}] ${l.verba} (${l.competenciaOuAvos}) — Base: ${formatCentsBRL(l.baseCents)} | Fórmula: ${l.formula}${l.abatimentoCents > 0 ? ` | Abatimento: -${formatCentsBRL(l.abatimentoCents)}` : ''} → ${formatCentsBRL(l.subtotalCents)} (${l.fundamentoLegal})`
+    )
+  );
 
   if (auditLog) {
     lines.push(

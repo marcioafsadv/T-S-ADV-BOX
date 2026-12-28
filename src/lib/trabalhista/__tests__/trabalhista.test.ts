@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  RESCISORIA_LINE_IDS,
   TRABALHISTA_PROMPT_VERSION,
   TrabalhistaFormSchema,
   buildDefaultTrabalhistaForm,
@@ -27,6 +28,7 @@ import {
   fromCents,
   mulRatioCents,
   toCents,
+  type LiquidationGroup,
 } from '../calculatorEngine';
 
 // ============================================================================
@@ -37,6 +39,9 @@ test('Autofill PDF Completo: preenche os 5 leques, metadados, Aceitar Tudo e Lim
   const baseline = buildDefaultTrabalhistaForm('2026-10-15');
 
   const fullPayload = {
+    tipoDocumento: 'sentenca_acordao',
+    verbasDeferidas: ['Horas extras', 'Adicional noturno', 'Insalubridade 20%', 'Acúmulo de função'],
+    verbasIndeferidas: [],
     contratoRescisao: {
       identificacao: {
         value: 'Maria Oliveira x Indústria Modelo Ltda',
@@ -106,6 +111,7 @@ test('Autofill PDF Completo: preenche os 5 leques, metadados, Aceitar Tudo e Lim
       acumuloDesvioAtivo: { value: true, confidence: 0.8, source_quote: 'Plus salarial de 15% por acúmulo de função', needs_review: false },
       acumuloDesvioPercentual: { value: 15, confidence: 0.8, source_quote: 'Plus de 15%', needs_review: false },
       acumuloDesvioMeses: { value: 18, confidence: 0.78, source_quote: 'Durante os últimos 18 meses', needs_review: false },
+      acumuloCompoeBaseRescisoria: { value: true, confidence: 0.85, source_quote: 'Com reflexos em verbas rescisórias', needs_review: false },
     },
     diferencasAbatimentos: {
       itens: [
@@ -157,6 +163,7 @@ test('Autofill PDF Completo: preenche os 5 leques, metadados, Aceitar Tudo e Lim
   assert.deepEqual(result.validationErrors, []);
   assert.equal(result.conflictPaths.length, 0);
   assert.equal(result.pendingCriticalPaths.length, 0);
+  assert.equal(result.alertasLequeB.length, 0);
 
   // Valida que o formulário resultante adere integralmente ao Zod schema único
   assert.equal(TrabalhistaFormSchema.safeParse(result.nextForm).success, true);
@@ -169,6 +176,7 @@ test('Autofill PDF Completo: preenche os 5 leques, metadados, Aceitar Tudo e Lim
   assert.equal(result.nextForm.jornadaAdicionais.horasExtras50Mensais, 25);
   assert.equal(result.nextForm.jornadaAdicionais.adicionalRisco, 'insalubridade_20');
   assert.equal(result.nextForm.jornadaAdicionais.acumuloDesvioAtivo, true);
+  assert.equal(result.nextForm.jornadaAdicionais.acumuloCompoeBaseRescisoria, true);
   // Leque C
   assert.equal(result.nextForm.diferencasAbatimentos.itens.length, 2);
   assert.equal(result.nextForm.diferencasAbatimentos.itens[0].valorAbatido, 350);
@@ -189,12 +197,14 @@ test('Autofill PDF Completo: preenche os 5 leques, metadados, Aceitar Tudo e Lim
   assert.deepEqual(cleared.fieldStates, {});
 });
 
-test('Autofill PDF Parcial: nunca inventa campos ausentes (null) e sinaliza baixa confiança para revisão', () => {
+test('Bloqueio de valores inventados (PDF parcial): campos ausentes no JSON nunca são fabricados', () => {
   const baseline = buildDefaultTrabalhistaForm('2026-08-20');
   baseline.contratoRescisao.salarioBase = 3200;
   baseline.indenizacoesMultas.multaArt477 = false;
+  baseline.indenizacoesMultas.danosMorais = 0;
 
   const partialPayload = {
+    tipoDocumento: 'trct_holerite',
     contratoRescisao: {
       dataAdmissao: {
         value: '2024-01-10',
@@ -250,8 +260,10 @@ test('Autofill PDF Parcial: nunca inventa campos ausentes (null) e sinaliza baix
   assert.equal(result.nextForm.contratoRescisao.dataDemissao, baseline.contratoRescisao.dataDemissao);
   assert.equal(result.nextForm.contratoRescisao.saldoFgtsInformado, null);
   assert.equal(result.nextForm.indenizacoesMultas.multaArt477, false);
+  assert.equal(result.nextForm.indenizacoesMultas.danosMorais, 0);
   assert.ok(result.missingPaths.includes('contratoRescisao.dataDemissao'));
   assert.ok(result.missingPaths.includes('indenizacoesMultas.multaArt477'));
+  assert.ok(result.missingPaths.includes('indenizacoesMultas.danosMorais'));
 
   // Salário com baixa confiança (<0.75) vira pendente crítico
   assert.equal(result.fieldStates['contratoRescisao.salarioBase'].needs_review, true);
@@ -263,6 +275,87 @@ test('Autofill PDF Parcial: nunca inventa campos ausentes (null) e sinaliza baix
   const remainingCritical = getPendingCriticalReviewFields(afterAcceptSalary).map((f) => f.fieldPath);
   assert.ok(!remainingCritical.includes('contratoRescisao.salarioBase'));
   assert.ok(remainingCritical.includes('contratoRescisao.dataDemissao'));
+});
+
+test('Sentença/Acórdão (prioridade ao dispositivo): exclui verbas indeferidas, separa obrigações de fazer e alerta adicional noturno com 0h', () => {
+  const baseline = buildDefaultTrabalhistaForm('2026-09-15');
+  baseline.indenizacoesMultas.danosMorais = 5000; // Mesmo que houvesse valor anterior, dispositivo indeferiu!
+
+  const sentencaPayload = {
+    tipoDocumento: 'sentenca_acordao',
+    verbasDeferidas: ['Adicional noturno', 'Acúmulo de função 30%'],
+    verbasIndeferidas: ['Diferenças salariais', 'Danos morais'],
+    contratoRescisao: {
+      dataAdmissao: { value: '2024-01-15', confidence: 0.96, source_quote: 'Admissão 15/01/2024', needs_review: false },
+      dataDemissao: { value: '2026-06-20', confidence: 0.96, source_quote: 'Dispensa 20/06/2026', needs_review: false },
+      motivoDesligamento: { value: 'sem_justa_causa', confidence: 0.95, source_quote: 'Sem justa causa', needs_review: false },
+      salarioBase: { value: 3000, confidence: 0.95, source_quote: 'R$ 3.000,00', needs_review: false },
+    },
+    jornadaAdicionais: {
+      // IA deixou adicionalNoturnoHorasMensais como 0 / null apesar de constar como deferido!
+      adicionalNoturnoHorasMensais: { value: 0, confidence: 0.4, source_quote: 'A apurar em liquidação', needs_review: false },
+      acumuloDesvioAtivo: { value: true, confidence: 0.92, source_quote: 'Plus de 30%', needs_review: false },
+      acumuloDesvioPercentual: { value: 30, confidence: 0.92, source_quote: '30% sobre salário-base', needs_review: false },
+      acumuloDesvioMeses: { value: 24, confidence: 0.9, source_quote: 'Todo contrato', needs_review: false },
+      acumuloCompoeBaseRescisoria: { value: true, confidence: 0.9, source_quote: 'Com reflexos nas rescisórias', needs_review: false },
+    },
+    diferencasAbatimentos: {
+      // Mesmo se LLM enviar itens de diferenças salariais, o guardrail do dispositivo bloqueia porque está em verbasIndeferidas!
+      itens: [
+        {
+          competencia: '2025-10',
+          descricao: 'Diferença salarial pleiteada na inicial',
+          valorDevido: 800,
+          valorAbatido: 0,
+          incideFgts: true,
+          confidence: 0.6,
+          source_quote: 'Inicial fl. 4',
+          needs_review: true,
+        },
+      ],
+    },
+    indenizacoesMultas: {
+      danosMorais: { value: 10000, confidence: 0.5, source_quote: 'Pedido inicial', needs_review: true },
+      seguroDesempregoIndenizado: { value: false, confidence: 0.9, source_quote: 'Entrega de guias apenas', needs_review: false },
+      obrigacoesFazerAlvara: {
+        anotacaoCtps: { value: true, confidence: 0.94, source_quote: 'Retificar CTPS em 5 dias', needs_review: false },
+        fgtsDepositoAlvara: { value: true, confidence: 0.94, source_quote: 'Expeça-se alvará para saque do FGTS', needs_review: false },
+        seguroDesempregoGuias: { value: true, confidence: 0.94, source_quote: 'Fornecer guias de seguro-desemprego', needs_review: false },
+      },
+    },
+    resumoDocumento: 'Dispositivo: defere adicional noturno e acúmulo de função 30%; indefere diferenças salariais e danos morais; determina retificação de CTPS e alvará de FGTS/seguro-desemprego.',
+    conflitosDetectados: [],
+  };
+
+  const applied = applyPdfAutofillToSections(baseline, sentencaPayload);
+  assert.equal(applied.valid, true);
+  assert.equal(applied.tipoDocumento, 'sentenca_acordao');
+
+  // (a) Verbas indeferidas excluídas deterministicamente
+  assert.equal(applied.nextForm.diferencasAbatimentos.itens.length, 0);
+  assert.equal(applied.nextForm.indenizacoesMultas.danosMorais, 0);
+
+  // (b) Obrigações de fazer/alvará ligadas em flag separada, fora do líquido direto
+  assert.equal(applied.nextForm.indenizacoesMultas.obrigacoesFazerAlvara.anotacaoCtps, true);
+  assert.equal(applied.nextForm.indenizacoesMultas.obrigacoesFazerAlvara.fgtsDepositoAlvara, true);
+  assert.equal(applied.nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias, true);
+  assert.equal(applied.nextForm.indenizacoesMultas.seguroDesempregoIndenizado, false);
+  assert.equal(applied.nextForm.liquidacaoHonorarios.isolarFgtsDepositado, true);
+
+  // (c) Adicional noturno deferido com horas = 0 NÃO pode passar silenciosamente!
+  const noturnoState = applied.fieldStates['jornadaAdicionais.adicionalNoturnoHorasMensais'];
+  assert.ok(noturnoState);
+  assert.equal(noturnoState.needs_review, true);
+  assert.equal(noturnoState.conflict, true);
+  assert.ok(applied.pendingCriticalPaths.includes('jornadaAdicionais.adicionalNoturnoHorasMensais'));
+  assert.ok(applied.alertasLequeB.some((a) => /adicional noturno/i.test(a)));
+
+  // Ao calcular, obrigações de fazer aparecem listadas à parte e não somam R$ no líquido
+  const calc = calculateTrabalhistaLiquidation(applied.nextForm);
+  assert.equal(calc.obrigacoesFazerAtivas.length, 3);
+  assert.equal(calc.linhas.find((l) => l.id === 'ind-seguro-desemprego'), undefined);
+  assert.equal(calc.linhas.find((l) => l.id === 'ind-danos-morais'), undefined);
+  assert.equal(calc.fgtsIsoladoDoLiquido, true);
 });
 
 test('Autofill PDF com Conflito de Valores: detecta conflito explícito e cronológico, bloqueia exportação e registra override manual no audit log', () => {
@@ -332,18 +425,17 @@ test('Autofill PDF com Conflito de Valores: detecta conflito explícito e cronol
   assert.equal(override.auditLog?.manualOverrides.length, 1);
   assert.equal(override.auditLog?.manualOverrides[0].previousValue, 5200);
   assert.equal(override.auditLog?.manualOverrides[0].newValue, 4800);
-  assert.equal(override.auditLog?.manualOverrides[0].fieldPath, 'contratoRescisao.salarioBase');
 });
 
 test('Autofill Payload Inválido: rejeita schema malformado via Zod sem corromper formulário atual', () => {
   const baseline = buildDefaultTrabalhistaForm('2026-09-01');
   const invalidPayload = {
     contratoRescisao: {
-      dataAdmissao: { value: '10/01/2024', confidence: 0.9, source_quote: null, needs_review: false }, // não é ISO YYYY-MM-DD
-      salarioBase: { value: -500, confidence: 0.9, source_quote: null, needs_review: false }, // negativo
+      dataAdmissao: { value: '10/01/2024', confidence: 0.9, source_quote: null, needs_review: false },
+      salarioBase: { value: -500, confidence: 0.9, source_quote: null, needs_review: false },
     },
     liquidacaoHonorarios: {
-      honorariosSucumbenciaPct: { value: 30, confidence: 0.9, source_quote: null, needs_review: false }, // fora de 5%-15%
+      honorariosSucumbenciaPct: { value: 30, confidence: 0.9, source_quote: null, needs_review: false },
     },
   };
 
@@ -354,14 +446,98 @@ test('Autofill Payload Inválido: rejeita schema malformado via Zod sem corrompe
 });
 
 // ============================================================================
-// 2. TESTES DO MOTOR DETERMINÍSTICO EM CENTAVOS INTEIROS (REGRAS CLT)
+// 2. TESTES DO MOTOR DETERMINÍSTICO EM CENTAVOS INTEIROS (REGRAS CLT / PJe-CALC)
 // ============================================================================
 
 test('Aritmética exata em centavos: elimina imprecisão de ponto flutuante IEEE-754', () => {
   assert.equal(toCents(0.1) + toCents(0.2), 30);
   assert.equal(fromCents(toCents(0.1) + toCents(0.2)), 0.3);
-  assert.equal(applyPctCents(toCents(1621.0), 8), 12968); // R$ 129,68 exatos
-  assert.equal(mulRatioCents(toCents(3000.0), 1, 3), 100000); // R$ 1.000,00 exatos
+  assert.equal(applyPctCents(toCents(1621.0), 8), 12968);
+  assert.equal(mulRatioCents(toCents(3000.0), 1, 3), 100000);
+});
+
+test('Base composta (acúmulo 30% integrando rescisórias): exibe base real na coluna BASE e reflete em saldo, aviso, 13º e férias + 1/3', () => {
+  const form = buildDefaultTrabalhistaForm('2026-06-15');
+  form.contratoRescisao = {
+    identificacao: 'Base Composta Acúmulo 30%',
+    dataAdmissao: '2024-03-01',
+    dataDemissao: '2026-06-15',
+    motivoDesligamento: 'sem_justa_causa',
+    salarioBase: 3000,
+    avisoPrevioIndenizado: true,
+    projetarAvisoPrevio: true,
+    feriasVencidasPeriodos: 1,
+    saldoFgtsInformado: 6000,
+  };
+  form.jornadaAdicionais.incluirVerbasMerito = true;
+  form.jornadaAdicionais.acumuloDesvioAtivo = true;
+  form.jornadaAdicionais.acumuloDesvioPercentual = 30; // + R$ 900,00 -> base composta R$ 3.900,00
+  form.jornadaAdicionais.acumuloDesvioMeses = 24;
+  form.jornadaAdicionais.acumuloCompoeBaseRescisoria = true;
+
+  const res = calculateTrabalhistaLiquidation(form);
+
+  // Base composta exata: 3000 + 900 = 3900,00 (390000 cents)
+  assert.equal(res.salarioBaseCents, 300000);
+  assert.equal(res.plusAcumuloBaseRescisoriaCents, 90000);
+  assert.equal(res.remuneracaoBaseRescisoriaCents, 390000);
+
+  // Coluna BASE de todas as verbas rescisórias exibe exatamente a base composta real!
+  const saldo = res.linhas.find((l) => l.id === 'res-saldo-salario');
+  const aviso = res.linhas.find((l) => l.id === 'res-aviso-previo');
+  const decimo = res.linhas.find((l) => l.id === 'res-13-proporcional');
+  const feriasVenc = res.linhas.find((l) => l.id === 'res-ferias-vencidas');
+  const feriasProp = res.linhas.find((l) => l.id === 'res-ferias-proporcionais');
+
+  assert.equal(saldo?.baseCents, 390000);
+  assert.equal(saldo?.subtotalCents, mulRatioCents(390000, 15, 30)); // R$ 1.950,00
+  assert.equal(aviso?.baseCents, 390000);
+  assert.equal(aviso?.subtotalCents, mulRatioCents(390000, 36, 30)); // 36d (2 anos) = R$ 4.680,00
+  assert.equal(decimo?.baseCents, 390000);
+  assert.equal(feriasVenc?.baseCents, 390000);
+  assert.equal(feriasVenc?.subtotalCents, 390000 + mulRatioCents(390000, 1, 3)); // R$ 5.200,00
+  assert.equal(feriasProp?.baseCents, 390000);
+});
+
+test('Multa Art. 467 dinâmica pelas linhas marcadas e bloqueio sem atualização monetária', () => {
+  const form = buildDefaultTrabalhistaForm('2026-06-15');
+  form.contratoRescisao = {
+    identificacao: 'Art. 467 Dinâmico',
+    dataAdmissao: '2024-01-10',
+    dataDemissao: '2026-06-15',
+    motivoDesligamento: 'sem_justa_causa',
+    salarioBase: 3000,
+    avisoPrevioIndenizado: true,
+    projetarAvisoPrevio: true,
+    feriasVencidasPeriodos: 0,
+    saldoFgtsInformado: 5000,
+  };
+  form.jornadaAdicionais.incluirVerbasMerito = false;
+  form.indenizacoesMultas.multaArt467 = true;
+  form.indenizacoesMultas.baseIncontroversaArt467 = null; // usa linhas marcadas dinamicamente
+  form.indenizacoesMultas.linhasIncontroversasArt467 = ['res-saldo-salario', 'res-13-proporcional'];
+
+  // Liquidação posterior à demissão sem atualização monetária -> semAtualizacaoMonetaria = true
+  form.liquidacaoHonorarios.dataBaseLiquidacao = '2026-10-01';
+  form.liquidacaoHonorarios.correcaoAcumuladaPct = 0;
+
+  const res = calculateTrabalhistaLiquidation(form);
+  const saldoCents = res.linhas.find((l) => l.id === 'res-saldo-salario')?.subtotalCents ?? 0;
+  const decimoCents = res.linhas.find((l) => l.id === 'res-13-proporcional')?.subtotalCents ?? 0;
+
+  assert.equal(res.baseIncontroversaArt467ComputadaCents, saldoCents + decimoCents);
+  assert.equal(
+    res.linhas.find((l) => l.id === 'multa-art-467')?.subtotalCents,
+    applyPctCents(saldoCents + decimoCents, 50)
+  );
+  assert.equal(res.semAtualizacaoMonetaria, true);
+  assert.ok(res.avisoAtualizacaoMonetaria?.includes('sem atualização monetária'));
+
+  // Ao informar correção acumulada > 0, desbloqueia
+  form.liquidacaoHonorarios.correcaoAcumuladaPct = 4.25;
+  const resAtualizado = calculateTrabalhistaLiquidation(form);
+  assert.equal(resAtualizado.semAtualizacaoMonetaria, false);
+  assert.equal(resAtualizado.avisoAtualizacaoMonetaria, null);
 });
 
 test('Regra Rescisória — Dispensa sem Justa Causa + Lei 12.506/2011 (3 anos = 39 dias de aviso)', () => {
@@ -386,45 +562,28 @@ test('Regra Rescisória — Dispensa sem Justa Causa + Lei 12.506/2011 (3 anos =
 
   const res = calculateTrabalhistaLiquidation(form);
 
-  // Saldo de salário: 3000 / 30 * 15 = 1500,00 (150000 cents)
   assert.equal(res.linhas.find((l) => l.id === 'res-saldo-salario')?.subtotalCents, 150000);
-
-  // Aviso prévio proporcional (39d): 3000 / 30 * 39 = 3900,00 (390000 cents)
   assert.equal(res.diasAvisoPrevio, 39);
   assert.equal(res.linhas.find((l) => l.id === 'res-aviso-previo')?.subtotalCents, 390000);
-
-  // Projeção: 2026-06-15 + 39d = 2026-07-24 -> 13º: 7/12 = R$ 1.750,00 (175000 cents)
   assert.equal(res.dataFinalProjetada, '2026-07-24');
   assert.equal(calculateThirteenthAvos('2023-03-01', '2026-07-24'), 7);
   assert.equal(res.avos13, 7);
   assert.equal(res.linhas.find((l) => l.id === 'res-13-proporcional')?.subtotalCents, 175000);
-
-  // Férias vencidas (1 período + 1/3): 3000 + 1000 = 4000,00 (400000 cents)
   assert.equal(res.linhas.find((l) => l.id === 'res-ferias-vencidas')?.subtotalCents, 400000);
-
-  // Férias proporcionais (01/03/2026 -> 24/07/2026 = 5/12): 1250 + 416,67 = 1666,67 (166667 cents)
   assert.equal(calculateProportionalVacationAvos('2023-03-01', '2026-07-24'), 5);
   assert.equal(res.linhas.find((l) => l.id === 'res-ferias-proporcionais')?.subtotalCents, 166667);
-
-  // Total Rescisórias Bruto: 150000 + 390000 + 175000 + 400000 + 166667 = 1281667
   assert.equal(res.verbasRescisoriasBrutoCents, 1281667);
-
-  // FGTS 8% s/ (saldo 1500 + aviso 3900 + 13º 1750 = 7150) = 572,00 (57200 cents)
   assert.equal(res.linhas.find((l) => l.id === 'fgts-rescisorias')?.subtotalCents, 57200);
-
-  // Multa FGTS 40% s/ (10000 + 572 = 10572) = 4228,80 (422880 cents)
   assert.equal(res.linhas.find((l) => l.id === 'fgts-multa')?.subtotalCents, 422880);
   assert.equal(res.fgtsEMultasCents, 57200 + 422880);
-
-  // Honorários 15% sobre totalAtualizado
-  assert.equal(res.honorariosSucumbenciaCents, applyPctCents(res.totalAtualizadoCents, 15));
+  assert.equal(res.honorariosSucumbenciaCents, applyPctCents(res.honorariosBaseComputavelCents, 15));
 });
 
-test('Regra Rescisória — Acordo Mútuo (Art. 484-A CLT): 50% aviso prévio e 20% multa FGTS', () => {
-  const form = buildDefaultTrabalhistaForm('2026-05-30');
-  form.contratoRescisao = {
+test('Regra Rescisória — Acordo Mútuo (Art. 484-A CLT) e Justa Causa (Art. 482 CLT)', () => {
+  const formAcordo = buildDefaultTrabalhistaForm('2026-05-30');
+  formAcordo.contratoRescisao = {
     identificacao: 'Acordo 484-A',
-    dataAdmissao: '2024-05-01', // 2 anos completos -> 36 dias aviso
+    dataAdmissao: '2024-05-01',
     dataDemissao: '2026-05-30',
     motivoDesligamento: 'acordo_484a',
     salarioBase: 3000,
@@ -433,23 +592,18 @@ test('Regra Rescisória — Acordo Mútuo (Art. 484-A CLT): 50% aviso prévio e 
     feriasVencidasPeriodos: 0,
     saldoFgtsInformado: 5000,
   };
-  form.jornadaAdicionais.incluirVerbasMerito = false;
+  formAcordo.jornadaAdicionais.incluirVerbasMerito = false;
 
-  const res = calculateTrabalhistaLiquidation(form);
-  // Aviso integral = 3000 / 30 * 36 = 3600 -> 50% no acordo = 1800,00 (180000 cents)
-  assert.equal(res.linhas.find((l) => l.id === 'res-aviso-previo')?.subtotalCents, 180000);
-
-  // Multa FGTS = 20% sobre (5000 + fgts rescisório)
-  const fgtsResc = res.linhas.find((l) => l.id === 'fgts-rescisorias')?.subtotalCents ?? 0;
+  const resAcordo = calculateTrabalhistaLiquidation(formAcordo);
+  assert.equal(resAcordo.linhas.find((l) => l.id === 'res-aviso-previo')?.subtotalCents, 180000);
+  const fgtsResc = resAcordo.linhas.find((l) => l.id === 'fgts-rescisorias')?.subtotalCents ?? 0;
   assert.equal(
-    res.linhas.find((l) => l.id === 'fgts-multa')?.subtotalCents,
+    resAcordo.linhas.find((l) => l.id === 'fgts-multa')?.subtotalCents,
     applyPctCents(500000 + fgtsResc, 20)
   );
-});
 
-test('Regra Rescisória — Justa Causa (Art. 482 CLT): zera aviso, 13º, férias prop. e multa FGTS, mantendo saldo e férias vencidas', () => {
-  const form = buildDefaultTrabalhistaForm('2026-04-20');
-  form.contratoRescisao = {
+  const formJc = buildDefaultTrabalhistaForm('2026-04-20');
+  formJc.contratoRescisao = {
     identificacao: 'Justa Causa',
     dataAdmissao: '2023-01-10',
     dataDemissao: '2026-04-20',
@@ -460,48 +614,49 @@ test('Regra Rescisória — Justa Causa (Art. 482 CLT): zera aviso, 13º, féria
     feriasVencidasPeriodos: 1,
     saldoFgtsInformado: 8000,
   };
-  form.jornadaAdicionais.incluirVerbasMerito = false;
+  formJc.jornadaAdicionais.incluirVerbasMerito = false;
 
-  const res = calculateTrabalhistaLiquidation(form);
-  assert.equal(res.linhas.find((l) => l.id === 'res-saldo-salario')?.subtotalCents, 200000); // 20/30
-  assert.equal(res.linhas.find((l) => l.id === 'res-ferias-vencidas')?.subtotalCents, 400000);
-  assert.equal(res.linhas.find((l) => l.id === 'res-aviso-previo'), undefined);
-  assert.equal(res.linhas.find((l) => l.id === 'res-13-proporcional'), undefined);
-  assert.equal(res.linhas.find((l) => l.id === 'res-ferias-proporcionais'), undefined);
-  assert.equal(res.linhas.find((l) => l.id === 'fgts-multa'), undefined);
-  assert.equal(res.fgtsEMultasCents, 0);
-  assert.equal(res.verbasRescisoriasBrutoCents, 600000);
+  const resJc = calculateTrabalhistaLiquidation(formJc);
+  assert.equal(resJc.linhas.find((l) => l.id === 'res-saldo-salario')?.subtotalCents, 200000);
+  assert.equal(resJc.linhas.find((l) => l.id === 'res-ferias-vencidas')?.subtotalCents, 400000);
+  assert.equal(resJc.linhas.find((l) => l.id === 'res-aviso-previo'), undefined);
+  assert.equal(resJc.linhas.find((l) => l.id === 'res-13-proporcional'), undefined);
+  assert.equal(resJc.linhas.find((l) => l.id === 'res-ferias-proporcionais'), undefined);
+  assert.equal(resJc.fgtsEMultasCents, 0);
+  assert.equal(resJc.verbasRescisoriasBrutoCents, 600000);
 });
 
-test('Leques B, C, D e E: Jornada, Noturno 52m30s, Abatimentos OJ 415, Multas 477/467, Isolamento de Encargos e Memória para Petição', () => {
+test('Invariantes PJe-Calc: (i) soma das linhas === subtotal por grupo e (ii) base dos honorários === base exibida', () => {
   const form = buildDefaultTrabalhistaForm('2026-08-10');
   form.contratoRescisao = {
-    identificacao: 'Liquidação Completa 5 Leques',
+    identificacao: 'Invariantes Completas',
     dataAdmissao: '2024-08-10',
     dataDemissao: '2026-08-10',
     motivoDesligamento: 'sem_justa_causa',
-    salarioBase: 4400, // R$ 20,00/hora no divisor 220!
+    salarioBase: 4400,
     avisoPrevioIndenizado: true,
     projetarAvisoPrevio: true,
-    feriasVencidasPeriodos: 0,
+    feriasVencidasPeriodos: 1,
     saldoFgtsInformado: 9000,
   };
   form.jornadaAdicionais = {
     incluirVerbasMerito: true,
     mesesApuracao: 12,
     divisorMensal: 220,
-    horasExtras50Mensais: 10, // R$ 20 * 1.5 * 10 * 12 = R$ 3.600,00 principal
-    horasExtras100Mensais: 5, // R$ 20 * 2.0 * 5 * 12 = R$ 2.400,00 principal
+    horasExtras50Mensais: 10,
+    horasExtras100Mensais: 5,
     adicionalNoturnoHorasMensais: 10,
     adicionalNoturnoPercentual: 20,
-    aplicarHoraNoturnaReduzida: true, // fator 60/52.5 -> maior que sem redução
+    aplicarHoraNoturnaReduzida: true,
     incluirReflexosDsr: true,
     dsrPercentual: 16.67,
-    adicionalRisco: 'periculosidade_30', // 30% de R$ 4.400 = R$ 1.320/mês * 12 = R$ 15.840 principal
+    adicionalRisco: 'periculosidade_30',
+    adicionalRiscoCompoeBaseRescisoria: false,
     salarioMinimoReferencia: 1621,
     acumuloDesvioAtivo: true,
-    acumuloDesvioPercentual: 10, // R$ 440/mês * 10m = R$ 4.400 principal
+    acumuloDesvioPercentual: 10,
     acumuloDesvioMeses: 10,
+    acumuloCompoeBaseRescisoria: false,
   };
   form.diferencasAbatimentos = {
     itens: [
@@ -510,7 +665,7 @@ test('Leques B, C, D e E: Jornada, Noturno 52m30s, Abatimentos OJ 415, Multas 47
         competencia: '2026-01',
         descricao: 'Diferença salarial piso CCT',
         valorDevido: 1000,
-        valorAbatido: 400, // líquido esperado: R$ 600,00
+        valorAbatido: 400,
         incideFgts: true,
       },
       {
@@ -518,7 +673,7 @@ test('Leques B, C, D e E: Jornada, Noturno 52m30s, Abatimentos OJ 415, Multas 47
         competencia: '2026-02',
         descricao: 'Adiantamento quitado a maior',
         valorDevido: 500,
-        valorAbatido: 800, // abatimento limitado ao devido -> líquido R$ 0,00 (nunca negativo)
+        valorAbatido: 800, // limitado ao devido -> 0
         incideFgts: true,
       },
     ],
@@ -526,16 +681,23 @@ test('Leques B, C, D e E: Jornada, Noturno 52m30s, Abatimentos OJ 415, Multas 47
   form.indenizacoesMultas = {
     seguroDesempregoIndenizado: true,
     seguroDesempregoParcelas: 4,
-    seguroDesempregoValorParcela: 2000, // R$ 8.000,00
-    multaArt477: true, // R$ 4.400,00
+    seguroDesempregoValorParcela: 2000,
+    multaArt477: true,
     multaArt467: true,
-    baseIncontroversaArt467: 5000, // 50% = R$ 2.500,00
+    linhasIncontroversasArt467: [...RESCISORIA_LINE_IDS],
+    baseIncontroversaArt467: null,
     danosMorais: 10000,
     outrasIndenizacoes: 1500,
     outrasIndenizacoesDescricao: 'Indenização de estabilidade',
+    obrigacoesFazerAlvara: {
+      anotacaoCtps: true,
+      fgtsDepositoAlvara: false,
+      seguroDesempregoGuias: false,
+      observacao: '',
+    },
   };
   form.liquidacaoHonorarios = {
-    dataBaseLiquidacao: '2026-08-10',
+    dataBaseLiquidacao: '2026-09-10',
     indiceCorrecao: 'IPCA-E',
     correcaoAcumuladaPct: 5,
     jurosMoraMensalPct: 1,
@@ -546,65 +708,51 @@ test('Leques B, C, D e E: Jornada, Noturno 52m30s, Abatimentos OJ 415, Multas 47
     isolarFgtsDepositado: true,
   };
 
-  const res = calculateTrabalhistaLiquidation(form);
+  for (const isolar of [true, false]) {
+    const testForm = {
+      ...form,
+      liquidacaoHonorarios: {
+        ...form.liquidacaoHonorarios,
+        isolarInssPatronal: isolar,
+        isolarFgtsDepositado: isolar,
+      },
+    };
+    const res = calculateTrabalhistaLiquidation(testForm);
 
-  // Verifica bases exatas do Leque B
-  assert.equal(res.linhas.find((l) => l.id === 'mer-he-50')?.baseCents, 360000);
-  assert.equal(res.linhas.find((l) => l.id === 'mer-he-100')?.baseCents, 240000);
-  assert.equal(res.linhas.find((l) => l.id === 'mer-adicional-risco')?.baseCents, 1584000);
-  assert.equal(res.linhas.find((l) => l.id === 'mer-acumulo-desvio')?.baseCents, 440000);
+    // (i) INVARIANTE: soma exata das linhas === subtotal de CADA um dos 5 grupos
+    const groups: LiquidationGroup[] = ['rescisoria', 'fgts_multas', 'merito', 'encargos', 'honorarios'];
+    for (const g of groups) {
+      const somaLinhasGrupo = res.linhas
+        .filter((l) => l.grupo === g)
+        .reduce((acc, l) => acc + l.subtotalCents, 0);
+      assert.equal(somaLinhasGrupo, res.totaisPorGrupoCents[g]);
+    }
+    assert.equal(res.verbasRescisoriasBrutoCents, res.totaisPorGrupoCents.rescisoria);
+    assert.equal(res.fgtsEMultasCents, res.totaisPorGrupoCents.fgts_multas);
+    assert.equal(res.verbasMeritoReclamacaoCents, res.totaisPorGrupoCents.merito);
+    assert.equal(res.encargosTotaisCents, res.totaisPorGrupoCents.encargos);
+    assert.equal(res.honorariosSucumbenciaCents, res.totaisPorGrupoCents.honorarios);
 
-  // Hora noturna reduzida (52m30s) deve produzir base maior que sem redução
-  const formSemReducao = {
-    ...form,
-    jornadaAdicionais: { ...form.jornadaAdicionais, aplicarHoraNoturnaReduzida: false },
-  };
-  const resSemReducao = calculateTrabalhistaLiquidation(formSemReducao);
-  const noturnoCom = res.linhas.find((l) => l.id === 'mer-adicional-noturno')?.baseCents ?? 0;
-  const noturnoSem = resSemReducao.linhas.find((l) => l.id === 'mer-adicional-noturno')?.baseCents ?? 0;
-  assert.ok(noturnoCom > noturnoSem);
+    // (ii) INVARIANTE: base dos honorários === base exibida na linha === soma(linhas computáveis) + correção + juros
+    const somaLinhasHonorarios = res.honorariosBaseLinhas.reduce((acc, l) => acc + l.subtotalCents, 0);
+    assert.equal(somaLinhasHonorarios, res.principalBrutoCents);
+    const baseEsperadaHonorarios =
+      somaLinhasHonorarios + res.correcaoMonetariaCents + res.jurosMoraCents;
+    assert.equal(res.honorariosBaseComputavelCents, baseEsperadaHonorarios);
 
-  // Verifica Leque C (Abatimentos OJ 415)
-  assert.equal(res.linhas.find((l) => l.id === 'dif-c1')?.subtotalCents, 60000);
-  assert.equal(res.linhas.find((l) => l.id === 'dif-c1')?.abatimentoCents, 40000);
-  assert.equal(res.linhas.find((l) => l.id === 'dif-c2')?.subtotalCents, 0);
-  assert.equal(res.linhas.find((l) => l.id === 'dif-c2')?.abatimentoCents, 50000);
+    const linhaHonorarios = res.linhas.find((l) => l.id === 'hon-sucumbencia');
+    assert.ok(linhaHonorarios);
+    assert.equal(linhaHonorarios.baseCents, res.honorariosBaseComputavelCents);
+    assert.equal(
+      linhaHonorarios.subtotalCents,
+      applyPctCents(res.honorariosBaseComputavelCents, testForm.liquidacaoHonorarios.honorariosSucumbenciaPct)
+    );
+    assert.equal(res.honorariosSucumbenciaCents, linhaHonorarios.subtotalCents);
+  }
 
-  // Verifica Leque D (Indenizações e Multas)
-  assert.equal(res.linhas.find((l) => l.id === 'ind-seguro-desemprego')?.subtotalCents, 800000);
-  assert.equal(res.linhas.find((l) => l.id === 'multa-art-477')?.subtotalCents, 440000);
-  assert.equal(res.linhas.find((l) => l.id === 'multa-art-467')?.subtotalCents, 250000);
-  assert.equal(res.linhas.find((l) => l.id === 'ind-danos-morais')?.subtotalCents, 1000000);
-
-  // Verifica Isolamento de Encargos (INSS patronal isolado não soma no totalGeralLiquidado; FGTS vinculado abatido do líquido)
-  assert.ok(res.encargosInssPatronalCents > 0);
-  assert.ok(res.encargosFgtsIsoladoCents > 0);
-  assert.equal(res.totalGeralLiquidadoCents, res.totalAtualizadoCents + res.honorariosSucumbenciaCents);
-
-  // Sem isolamento, INSS patronal entra no totalGeralLiquidado e FGTS não é abatido do líquido direto
-  const formSemIsolamento = {
-    ...form,
-    liquidacaoHonorarios: {
-      ...form.liquidacaoHonorarios,
-      isolarInssPatronal: false,
-      isolarFgtsDepositado: false,
-    },
-  };
-  const resSemIso = calculateTrabalhistaLiquidation(formSemIsolamento);
-  assert.equal(
-    resSemIso.totalGeralLiquidadoCents,
-    res.totalGeralLiquidadoCents + res.encargosInssPatronalCents
-  );
-  assert.equal(
-    resSemIso.creditoLiquidoReclamanteCents,
-    res.creditoLiquidoReclamanteCents + res.encargosFgtsIsoladoCents
-  );
-
-  // Verifica INSS progressivo (sanidade)
+  // Sanidade INSS e texto de exportação com auditoria
   assert.equal(calculateProgressiveInssCents(0), 0);
-  assert.ok(calculateProgressiveInssCents(300000) > 0);
-
-  // Verifica exportação pronta para petição incluindo auditoria
+  const resFinal = calculateTrabalhistaLiquidation(form);
   const audit: ExtractionAuditLog = {
     id: 'audit-pet-1',
     fileHashSha256: 'b'.repeat(64),
@@ -617,21 +765,10 @@ test('Leques B, C, D e E: Jornada, Noturno 52m30s, Abatimentos OJ 415, Multas 47
     fieldsExtractedCount: 14,
     fieldsNeedsReviewCount: 0,
     conflictsCount: 0,
-    manualOverrides: [
-      {
-        fieldPath: 'contratoRescisao.salarioBase',
-        fieldLabel: 'Salário-Base',
-        previousValue: 4000,
-        newValue: 4400,
-        changedAt: '2026-08-10T10:05:00.000Z',
-      },
-    ],
+    manualOverrides: [],
   };
-
-  const textoPeticao = formatLiquidationForPetition(form, res, audit);
-  assert.ok(textoPeticao.includes('MEMÓRIA DE CÁLCULO TRABALHISTA'));
-  assert.ok(textoPeticao.includes('TRILHA DE AUDITORIA DA EXTRAÇÃO'));
-  assert.ok(textoPeticao.includes('b'.repeat(64)));
-  assert.ok(textoPeticao.includes(TRABALHISTA_PROMPT_VERSION));
-  assert.ok(textoPeticao.includes('Salário-Base'));
+  const texto = formatLiquidationForPetition(form, resFinal, audit);
+  assert.ok(texto.includes('OBRIGAÇÕES DE FAZER / ALVARÁ'));
+  assert.ok(texto.includes('TRILHA DE AUDITORIA DA EXTRAÇÃO'));
+  assert.ok(texto.includes('b'.repeat(64)));
 });

@@ -5,6 +5,7 @@ import {
   type AiFieldMeta,
   type CompetenciaDiferenca,
   type ExtractionAuditLog,
+  type TipoDocumentoClt,
   type TrabalhistaFormValues,
   type TrabalhistaPdfAutofillPayload,
 } from './schema';
@@ -37,6 +38,10 @@ export interface AutofillApplyResult {
   missingPaths: string[];
   conflictPaths: string[];
   pendingCriticalPaths: string[];
+  tipoDocumento: TipoDocumentoClt;
+  verbasDeferidas: string[];
+  verbasIndeferidas: string[];
+  alertasLequeB: string[];
   resumoDocumento: string | null;
   conflitosDetectados: string[];
 }
@@ -48,16 +53,60 @@ function cloneForm(form: TrabalhistaFormValues): TrabalhistaFormValues {
     diferencasAbatimentos: {
       itens: form.diferencasAbatimentos.itens.map((it) => ({ ...it })),
     },
-    indenizacoesMultas: { ...form.indenizacoesMultas },
+    indenizacoesMultas: {
+      ...form.indenizacoesMultas,
+      linhasIncontroversasArt467: [...form.indenizacoesMultas.linhasIncontroversasArt467],
+      obrigacoesFazerAlvara: { ...form.indenizacoesMultas.obrigacoesFazerAlvara },
+    },
     liquidacaoHonorarios: { ...form.liquidacaoHonorarios },
   };
+}
+
+function normalizeMatchText(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function listMatchesAny(list: string[], pattern: RegExp): boolean {
+  return list.some((item) => pattern.test(normalizeMatchText(item)));
+}
+
+/**
+ * Detecta se uma verba aparece como deferida no dispositivo/resumo da IA
+ * (sem ter sido listada como indeferida nem precedida por negativa de improcedência).
+ */
+function isVerbaDeferidaInDecision(
+  verbasDeferidas: string[],
+  verbasIndeferidas: string[],
+  resumoDocumento: string | null,
+  pattern: RegExp
+): boolean {
+  if (listMatchesAny(verbasIndeferidas, pattern)) return false;
+  if (listMatchesAny(verbasDeferidas, pattern)) return true;
+  if (!resumoDocumento) return false;
+
+  const normResumo = normalizeMatchText(resumoDocumento);
+  if (!pattern.test(normResumo)) return false;
+
+  // Verifica se a menção no resumo não está em cláusula de indeferimento
+  const clauses = normResumo.split(/[.;,\n]/);
+  return clauses.some(
+    (clause) =>
+      pattern.test(clause) &&
+      !/(indeferid|improcedent|rejeitad|nao devid|afastad|excluid|sem condenacao)/.test(clause)
+  );
 }
 
 /**
  * Aplica o payload JSON validado da extração PDF em TODOS os 5 leques de uma vez.
  * - Valida estritamente via Zod.
- * - Nunca inventa valores ausentes: se `value === null/undefined`, preserva o valor anterior e lista em `missingPaths`.
- * - Marca `needs_review` automaticamente para confiança < 0.75 ou quando há `conflict: true`.
+ * - Em sentença/acórdão, prioriza o dispositivo: bloqueia inclusão de verbas indeferidas
+ *   e separa obrigações de fazer/alvará do crédito líquido direto.
+ * - Nunca inventa valores ausentes: `value === null/undefined` preserva o valor anterior e registra em `missingPaths`.
+ * - Se uma verba de jornada constar como deferida (ex.: adicional noturno) mas horas = 0,
+ *   força `needs_review = true`, `conflict = true` e gera alerta explícito no Leque B.
  */
 export function applyPdfAutofillToSections(
   currentForm: TrabalhistaFormValues,
@@ -76,6 +125,10 @@ export function applyPdfAutofillToSections(
       missingPaths: [],
       conflictPaths: [],
       pendingCriticalPaths: [],
+      tipoDocumento: 'outro',
+      verbasDeferidas: [],
+      verbasIndeferidas: [],
+      alertasLequeB: [],
       resumoDocumento: null,
       conflitosDetectados: [],
     };
@@ -87,14 +140,36 @@ export function applyPdfAutofillToSections(
   const appliedPaths: string[] = [];
   const missingPaths: string[] = [];
   const conflictPaths: string[] = [];
+  const alertasLequeB: string[] = [];
+
+  const isSentencaOuAcordao = payload.tipoDocumento === 'sentenca_acordao';
+  const verbasDeferidas = payload.verbasDeferidas ?? [];
+  const verbasIndeferidas = payload.verbasIndeferidas ?? [];
+  const resumoDocumento = payload.resumoDocumento ?? null;
+
+  // Guardrails de indeferimento quando o documento é Sentença / Acórdão
+  const danosMoraisIndeferidos =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /dano[s]?\s*mora|extrapatrimoni/);
+  const diferencasIndeferidas =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /diferenca[s]?\s*salaria|equiparacao/);
+  const multa477Indeferida =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /477/);
+  const multa467Indeferida =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /467/);
+  const heIndeferidas =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /hora[s]?\s*extra/);
+  const noturnoIndeferido =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /adicional\s*noturno|noturno/);
+  const riscoIndeferido =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /insalubridade|periculosidade/);
+  const acumuloIndeferido =
+    isSentencaOuAcordao && listMatchesAny(verbasIndeferidas, /acumulo|desvio\s*de\s*funcao/);
 
   const processField = <T,>(
-    section: keyof TrabalhistaFormValues,
-    key: string,
+    fieldPath: string,
     meta: AiFieldMeta<T> | undefined,
     assign: (val: T) => void
   ) => {
-    const fieldPath = `${section}.${key}`;
     if (!meta) return;
 
     const isCritical = CRITICAL_FIELD_PATHS.has(fieldPath);
@@ -116,7 +191,7 @@ export function applyPdfAutofillToSections(
           isCritical,
           aiValue: null,
         };
-        if (meta.conflict) conflictPaths.push(fieldPath);
+        if (meta.conflict && !conflictPaths.includes(fieldPath)) conflictPaths.push(fieldPath);
       }
       return;
     }
@@ -128,7 +203,7 @@ export function applyPdfAutofillToSections(
     const hasConflict = Boolean(meta.conflict);
     const needsReview = Boolean(meta.needs_review) || lowConfidence || hasConflict;
 
-    if (hasConflict) conflictPaths.push(fieldPath);
+    if (hasConflict && !conflictPaths.includes(fieldPath)) conflictPaths.push(fieldPath);
 
     fieldStates[fieldPath] = {
       fieldPath,
@@ -147,31 +222,31 @@ export function applyPdfAutofillToSections(
   // Leque (a): Contrato e Rescisão
   const a = payload.contratoRescisao;
   if (a) {
-    processField('contratoRescisao', 'identificacao', a.identificacao, (v) => {
+    processField('contratoRescisao.identificacao', a.identificacao, (v) => {
       nextForm.contratoRescisao.identificacao = v;
     });
-    processField('contratoRescisao', 'dataAdmissao', a.dataAdmissao, (v) => {
+    processField('contratoRescisao.dataAdmissao', a.dataAdmissao, (v) => {
       nextForm.contratoRescisao.dataAdmissao = v;
     });
-    processField('contratoRescisao', 'dataDemissao', a.dataDemissao, (v) => {
+    processField('contratoRescisao.dataDemissao', a.dataDemissao, (v) => {
       nextForm.contratoRescisao.dataDemissao = v;
     });
-    processField('contratoRescisao', 'motivoDesligamento', a.motivoDesligamento, (v) => {
+    processField('contratoRescisao.motivoDesligamento', a.motivoDesligamento, (v) => {
       nextForm.contratoRescisao.motivoDesligamento = v;
     });
-    processField('contratoRescisao', 'salarioBase', a.salarioBase, (v) => {
+    processField('contratoRescisao.salarioBase', a.salarioBase, (v) => {
       nextForm.contratoRescisao.salarioBase = v;
     });
-    processField('contratoRescisao', 'avisoPrevioIndenizado', a.avisoPrevioIndenizado, (v) => {
+    processField('contratoRescisao.avisoPrevioIndenizado', a.avisoPrevioIndenizado, (v) => {
       nextForm.contratoRescisao.avisoPrevioIndenizado = v;
     });
-    processField('contratoRescisao', 'projetarAvisoPrevio', a.projetarAvisoPrevio, (v) => {
+    processField('contratoRescisao.projetarAvisoPrevio', a.projetarAvisoPrevio, (v) => {
       nextForm.contratoRescisao.projetarAvisoPrevio = v;
     });
-    processField('contratoRescisao', 'feriasVencidasPeriodos', a.feriasVencidasPeriodos, (v) => {
+    processField('contratoRescisao.feriasVencidasPeriodos', a.feriasVencidasPeriodos, (v) => {
       nextForm.contratoRescisao.feriasVencidasPeriodos = v;
     });
-    processField('contratoRescisao', 'saldoFgtsInformado', a.saldoFgtsInformado, (v) => {
+    processField('contratoRescisao.saldoFgtsInformado', a.saldoFgtsInformado, (v) => {
       nextForm.contratoRescisao.saldoFgtsInformado = v;
     });
   }
@@ -179,72 +254,105 @@ export function applyPdfAutofillToSections(
   // Leque (b): Jornada e Adicionais
   const b = payload.jornadaAdicionais;
   if (b) {
-    processField('jornadaAdicionais', 'mesesApuracao', b.mesesApuracao, (v) => {
+    processField('jornadaAdicionais.mesesApuracao', b.mesesApuracao, (v) => {
       nextForm.jornadaAdicionais.mesesApuracao = v;
     });
-    processField('jornadaAdicionais', 'divisorMensal', b.divisorMensal, (v) => {
+    processField('jornadaAdicionais.divisorMensal', b.divisorMensal, (v) => {
       nextForm.jornadaAdicionais.divisorMensal = v;
     });
-    processField('jornadaAdicionais', 'horasExtras50Mensais', b.horasExtras50Mensais, (v) => {
-      nextForm.jornadaAdicionais.horasExtras50Mensais = v;
-      if (v > 0) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
-    });
-    processField('jornadaAdicionais', 'horasExtras100Mensais', b.horasExtras100Mensais, (v) => {
-      nextForm.jornadaAdicionais.horasExtras100Mensais = v;
-      if (v > 0) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
-    });
-    processField(
-      'jornadaAdicionais',
-      'adicionalNoturnoHorasMensais',
-      b.adicionalNoturnoHorasMensais,
-      (v) => {
-        nextForm.jornadaAdicionais.adicionalNoturnoHorasMensais = v;
+
+    if (!heIndeferidas) {
+      processField('jornadaAdicionais.horasExtras50Mensais', b.horasExtras50Mensais, (v) => {
+        nextForm.jornadaAdicionais.horasExtras50Mensais = v;
         if (v > 0) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
-      }
-    );
-    processField(
-      'jornadaAdicionais',
-      'adicionalNoturnoPercentual',
-      b.adicionalNoturnoPercentual,
-      (v) => {
-        nextForm.jornadaAdicionais.adicionalNoturnoPercentual = v;
-      }
-    );
-    processField(
-      'jornadaAdicionais',
-      'aplicarHoraNoturnaReduzida',
-      b.aplicarHoraNoturnaReduzida,
-      (v) => {
-        nextForm.jornadaAdicionais.aplicarHoraNoturnaReduzida = v;
-      }
-    );
-    processField('jornadaAdicionais', 'incluirReflexosDsr', b.incluirReflexosDsr, (v) => {
+      });
+      processField('jornadaAdicionais.horasExtras100Mensais', b.horasExtras100Mensais, (v) => {
+        nextForm.jornadaAdicionais.horasExtras100Mensais = v;
+        if (v > 0) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
+      });
+    } else {
+      nextForm.jornadaAdicionais.horasExtras50Mensais = 0;
+      nextForm.jornadaAdicionais.horasExtras100Mensais = 0;
+    }
+
+    if (!noturnoIndeferido) {
+      processField(
+        'jornadaAdicionais.adicionalNoturnoHorasMensais',
+        b.adicionalNoturnoHorasMensais,
+        (v) => {
+          nextForm.jornadaAdicionais.adicionalNoturnoHorasMensais = v;
+          if (v > 0) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
+        }
+      );
+      processField(
+        'jornadaAdicionais.adicionalNoturnoPercentual',
+        b.adicionalNoturnoPercentual,
+        (v) => {
+          nextForm.jornadaAdicionais.adicionalNoturnoPercentual = v;
+        }
+      );
+      processField(
+        'jornadaAdicionais.aplicarHoraNoturnaReduzida',
+        b.aplicarHoraNoturnaReduzida,
+        (v) => {
+          nextForm.jornadaAdicionais.aplicarHoraNoturnaReduzida = v;
+        }
+      );
+    } else {
+      nextForm.jornadaAdicionais.adicionalNoturnoHorasMensais = 0;
+    }
+
+    processField('jornadaAdicionais.incluirReflexosDsr', b.incluirReflexosDsr, (v) => {
       nextForm.jornadaAdicionais.incluirReflexosDsr = v;
     });
-    processField('jornadaAdicionais', 'adicionalRisco', b.adicionalRisco, (v) => {
-      nextForm.jornadaAdicionais.adicionalRisco = v;
-      if (v !== 'nenhum') nextForm.jornadaAdicionais.incluirVerbasMerito = true;
-    });
-    processField('jornadaAdicionais', 'acumuloDesvioAtivo', b.acumuloDesvioAtivo, (v) => {
-      nextForm.jornadaAdicionais.acumuloDesvioAtivo = v;
-      if (v) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
-    });
-    processField(
-      'jornadaAdicionais',
-      'acumuloDesvioPercentual',
-      b.acumuloDesvioPercentual,
-      (v) => {
+
+    if (!riscoIndeferido) {
+      processField('jornadaAdicionais.adicionalRisco', b.adicionalRisco, (v) => {
+        nextForm.jornadaAdicionais.adicionalRisco = v;
+        if (v !== 'nenhum') nextForm.jornadaAdicionais.incluirVerbasMerito = true;
+      });
+      processField(
+        'jornadaAdicionais.adicionalRiscoCompoeBaseRescisoria',
+        b.adicionalRiscoCompoeBaseRescisoria,
+        (v) => {
+          nextForm.jornadaAdicionais.adicionalRiscoCompoeBaseRescisoria = v;
+        }
+      );
+    } else {
+      nextForm.jornadaAdicionais.adicionalRisco = 'nenhum';
+      nextForm.jornadaAdicionais.adicionalRiscoCompoeBaseRescisoria = false;
+    }
+
+    if (!acumuloIndeferido) {
+      processField('jornadaAdicionais.acumuloDesvioAtivo', b.acumuloDesvioAtivo, (v) => {
+        nextForm.jornadaAdicionais.acumuloDesvioAtivo = v;
+        if (v) nextForm.jornadaAdicionais.incluirVerbasMerito = true;
+      });
+      processField('jornadaAdicionais.acumuloDesvioPercentual', b.acumuloDesvioPercentual, (v) => {
         nextForm.jornadaAdicionais.acumuloDesvioPercentual = v;
-      }
-    );
-    processField('jornadaAdicionais', 'acumuloDesvioMeses', b.acumuloDesvioMeses, (v) => {
-      nextForm.jornadaAdicionais.acumuloDesvioMeses = v;
-    });
+      });
+      processField('jornadaAdicionais.acumuloDesvioMeses', b.acumuloDesvioMeses, (v) => {
+        nextForm.jornadaAdicionais.acumuloDesvioMeses = v;
+      });
+      processField(
+        'jornadaAdicionais.acumuloCompoeBaseRescisoria',
+        b.acumuloCompoeBaseRescisoria,
+        (v) => {
+          nextForm.jornadaAdicionais.acumuloCompoeBaseRescisoria = v;
+        }
+      );
+    } else {
+      nextForm.jornadaAdicionais.acumuloDesvioAtivo = false;
+      nextForm.jornadaAdicionais.acumuloCompoeBaseRescisoria = false;
+    }
   }
 
   // Leque (c): Diferenças e Abatimentos por Competência
   const cItens = payload.diferencasAbatimentos?.itens;
-  if (Array.isArray(cItens) && cItens.length > 0) {
+  if (diferencasIndeferidas) {
+    // Dispositivo indeferiu diferenças salariais: nunca incluir itens indevidamente
+    nextForm.diferencasAbatimentos.itens = [];
+  } else if (Array.isArray(cItens) && cItens.length > 0) {
     const mappedItens: CompetenciaDiferenca[] = cItens.map((it, idx) => ({
       id: `ai-comp-${it.competencia}-${idx}`,
       competencia: it.competencia,
@@ -272,51 +380,115 @@ export function applyPdfAutofillToSections(
     };
   }
 
-  // Leque (d): Indenizações e Multas
+  // Leque (d): Indenizações, Multas e Obrigações de Fazer / Alvará
   const d = payload.indenizacoesMultas;
   if (d) {
+    // Obrigações de Fazer / Alvará (separadas do crédito líquido direto)
+    const obr = d.obrigacoesFazerAlvara;
+    if (obr) {
+      processField(
+        'indenizacoesMultas.obrigacoesFazerAlvara.anotacaoCtps',
+        obr.anotacaoCtps,
+        (v) => {
+          nextForm.indenizacoesMultas.obrigacoesFazerAlvara.anotacaoCtps = v;
+        }
+      );
+      processField(
+        'indenizacoesMultas.obrigacoesFazerAlvara.fgtsDepositoAlvara',
+        obr.fgtsDepositoAlvara,
+        (v) => {
+          nextForm.indenizacoesMultas.obrigacoesFazerAlvara.fgtsDepositoAlvara = v;
+          if (v) nextForm.liquidacaoHonorarios.isolarFgtsDepositado = true;
+        }
+      );
+      processField(
+        'indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias',
+        obr.seguroDesempregoGuias,
+        (v) => {
+          nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias = v;
+        }
+      );
+      processField(
+        'indenizacoesMultas.obrigacoesFazerAlvara.observacao',
+        obr.observacao,
+        (v) => {
+          nextForm.indenizacoesMultas.obrigacoesFazerAlvara.observacao = v;
+        }
+      );
+    }
+
+    // Se sentença determinou apenas entrega de guias do seguro-desemprego (obrigação de fazer),
+    // mantém seguroDesempregoIndenizado desligado do líquido por padrão
+    const onlySeguroGuias =
+      isSentencaOuAcordao &&
+      nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias &&
+      d.seguroDesempregoIndenizado?.value !== true;
+
+    if (!onlySeguroGuias) {
+      processField(
+        'indenizacoesMultas.seguroDesempregoIndenizado',
+        d.seguroDesempregoIndenizado,
+        (v) => {
+          nextForm.indenizacoesMultas.seguroDesempregoIndenizado = v;
+        }
+      );
+    } else {
+      nextForm.indenizacoesMultas.seguroDesempregoIndenizado = false;
+    }
+
     processField(
-      'indenizacoesMultas',
-      'seguroDesempregoIndenizado',
-      d.seguroDesempregoIndenizado,
-      (v) => {
-        nextForm.indenizacoesMultas.seguroDesempregoIndenizado = v;
-      }
-    );
-    processField(
-      'indenizacoesMultas',
-      'seguroDesempregoParcelas',
+      'indenizacoesMultas.seguroDesempregoParcelas',
       d.seguroDesempregoParcelas,
       (v) => {
         nextForm.indenizacoesMultas.seguroDesempregoParcelas = v;
       }
     );
     processField(
-      'indenizacoesMultas',
-      'seguroDesempregoValorParcela',
+      'indenizacoesMultas.seguroDesempregoValorParcela',
       d.seguroDesempregoValorParcela,
       (v) => {
         nextForm.indenizacoesMultas.seguroDesempregoValorParcela = v;
       }
     );
-    processField('indenizacoesMultas', 'multaArt477', d.multaArt477, (v) => {
-      nextForm.indenizacoesMultas.multaArt477 = v;
-    });
-    processField('indenizacoesMultas', 'multaArt467', d.multaArt467, (v) => {
-      nextForm.indenizacoesMultas.multaArt467 = v;
-    });
-    processField('indenizacoesMultas', 'baseIncontroversaArt467', d.baseIncontroversaArt467, (v) => {
-      nextForm.indenizacoesMultas.baseIncontroversaArt467 = v;
-    });
-    processField('indenizacoesMultas', 'danosMorais', d.danosMorais, (v) => {
-      nextForm.indenizacoesMultas.danosMorais = v;
-    });
-    processField('indenizacoesMultas', 'outrasIndenizacoes', d.outrasIndenizacoes, (v) => {
+
+    if (!multa477Indeferida) {
+      processField('indenizacoesMultas.multaArt477', d.multaArt477, (v) => {
+        nextForm.indenizacoesMultas.multaArt477 = v;
+      });
+    } else {
+      nextForm.indenizacoesMultas.multaArt477 = false;
+    }
+
+    if (!multa467Indeferida) {
+      processField('indenizacoesMultas.multaArt467', d.multaArt467, (v) => {
+        nextForm.indenizacoesMultas.multaArt467 = v;
+      });
+      processField(
+        'indenizacoesMultas.baseIncontroversaArt467',
+        d.baseIncontroversaArt467,
+        (v) => {
+          nextForm.indenizacoesMultas.baseIncontroversaArt467 = v;
+        }
+      );
+    } else {
+      nextForm.indenizacoesMultas.multaArt467 = false;
+      nextForm.indenizacoesMultas.baseIncontroversaArt467 = null;
+    }
+
+    if (danosMoraisIndeferidos) {
+      // Dispositivo indeferiu danos morais: garante 0 e não inventa valor
+      nextForm.indenizacoesMultas.danosMorais = 0;
+    } else {
+      processField('indenizacoesMultas.danosMorais', d.danosMorais, (v) => {
+        nextForm.indenizacoesMultas.danosMorais = v;
+      });
+    }
+
+    processField('indenizacoesMultas.outrasIndenizacoes', d.outrasIndenizacoes, (v) => {
       nextForm.indenizacoesMultas.outrasIndenizacoes = v;
     });
     processField(
-      'indenizacoesMultas',
-      'outrasIndenizacoesDescricao',
+      'indenizacoesMultas.outrasIndenizacoesDescricao',
       d.outrasIndenizacoesDescricao,
       (v) => {
         nextForm.indenizacoesMultas.outrasIndenizacoesDescricao = v;
@@ -327,27 +499,108 @@ export function applyPdfAutofillToSections(
   // Leque (e): Parâmetros de Liquidação e Honorários
   const e = payload.liquidacaoHonorarios;
   if (e) {
-    processField('liquidacaoHonorarios', 'dataBaseLiquidacao', e.dataBaseLiquidacao, (v) => {
+    processField('liquidacaoHonorarios.dataBaseLiquidacao', e.dataBaseLiquidacao, (v) => {
       nextForm.liquidacaoHonorarios.dataBaseLiquidacao = v;
     });
-    processField('liquidacaoHonorarios', 'indiceCorrecao', e.indiceCorrecao, (v) => {
+    processField('liquidacaoHonorarios.indiceCorrecao', e.indiceCorrecao, (v) => {
       nextForm.liquidacaoHonorarios.indiceCorrecao = v;
     });
     processField(
-      'liquidacaoHonorarios',
-      'honorariosSucumbenciaPct',
+      'liquidacaoHonorarios.honorariosSucumbenciaPct',
       e.honorariosSucumbenciaPct,
       (v) => {
         nextForm.liquidacaoHonorarios.honorariosSucumbenciaPct = v;
       }
     );
     processField(
-      'liquidacaoHonorarios',
-      'incluirHonorariosSucumbencia',
+      'liquidacaoHonorarios.incluirHonorariosSucumbencia',
       e.incluirHonorariosSucumbencia,
       (v) => {
         nextForm.liquidacaoHonorarios.incluirHonorariosSucumbencia = v;
       }
+    );
+  }
+
+  // ============================================================================
+  // GUARDRAILS DE CONSISTÊNCIA — PROIBIR VERBA DEFERIDA COM HORAS = 0 SILENCIOSA
+  // ============================================================================
+  const flagLequeBZeroWarning = (fieldPath: string, message: string) => {
+    const prev = fieldStates[fieldPath];
+    fieldStates[fieldPath] = {
+      fieldPath,
+      label: FIELD_FRIENDLY_LABELS[fieldPath] || fieldPath,
+      status: 'needs_review',
+      confidence: prev?.confidence ?? 0,
+      source_quote: prev?.source_quote ?? resumoDocumento,
+      needs_review: true,
+      conflict: true,
+      conflict_note: message,
+      isCritical: true,
+      aiValue: prev?.aiValue ?? 0,
+    };
+    if (!conflictPaths.includes(fieldPath)) conflictPaths.push(fieldPath);
+    alertasLequeB.push(message);
+  };
+
+  if (
+    isVerbaDeferidaInDecision(
+      verbasDeferidas,
+      verbasIndeferidas,
+      resumoDocumento,
+      /adicional\s*noturno|horas?\s*noturnas?/
+    ) &&
+    nextForm.jornadaAdicionais.adicionalNoturnoHorasMensais <= 0
+  ) {
+    flagLequeBZeroWarning(
+      'jornadaAdicionais.adicionalNoturnoHorasMensais',
+      'Adicional noturno consta como deferido, mas as horas noturnas mensais estão em 0h. Preencha a quantidade apurada no Leque B antes de exportar.'
+    );
+  }
+
+  if (
+    isVerbaDeferidaInDecision(
+      verbasDeferidas,
+      verbasIndeferidas,
+      resumoDocumento,
+      /horas?\s*extras?/
+    ) &&
+    nextForm.jornadaAdicionais.horasExtras50Mensais <= 0 &&
+    nextForm.jornadaAdicionais.horasExtras100Mensais <= 0
+  ) {
+    flagLequeBZeroWarning(
+      'jornadaAdicionais.horasExtras50Mensais',
+      'Horas extras constam como deferidas, mas HE 50% e HE 100% estão em 0h/mês. Informe a quantidade apurada no Leque B.'
+    );
+  }
+
+  if (
+    isVerbaDeferidaInDecision(
+      verbasDeferidas,
+      verbasIndeferidas,
+      resumoDocumento,
+      /insalubridade|periculosidade/
+    ) &&
+    nextForm.jornadaAdicionais.adicionalRisco === 'nenhum'
+  ) {
+    flagLequeBZeroWarning(
+      'jornadaAdicionais.adicionalRisco',
+      'Insalubridade ou periculosidade consta como deferida, mas o adicional está em "Nenhum" no Leque B.'
+    );
+  }
+
+  if (
+    isVerbaDeferidaInDecision(
+      verbasDeferidas,
+      verbasIndeferidas,
+      resumoDocumento,
+      /acumulo\s*de\s*funcao|desvio\s*de\s*funcao|plus\s*salarial/
+    ) &&
+    (!nextForm.jornadaAdicionais.acumuloDesvioAtivo ||
+      nextForm.jornadaAdicionais.acumuloDesvioPercentual <= 0)
+  ) {
+    flagLequeBZeroWarning(
+      'jornadaAdicionais.acumuloDesvioAtivo',
+      'Acúmulo ou desvio de função consta como deferido, mas está desativado ou com 0% no Leque B.'
     );
   }
 
@@ -381,8 +634,15 @@ export function applyPdfAutofillToSections(
     missingPaths,
     conflictPaths,
     pendingCriticalPaths,
-    resumoDocumento: payload.resumoDocumento ?? null,
-    conflitosDetectados: payload.conflitosDetectados ?? [],
+    tipoDocumento: payload.tipoDocumento ?? 'outro',
+    verbasDeferidas,
+    verbasIndeferidas,
+    alertasLequeB,
+    resumoDocumento,
+    conflitosDetectados: [
+      ...(payload.conflitosDetectados ?? []),
+      ...alertasLequeB,
+    ],
   };
 }
 

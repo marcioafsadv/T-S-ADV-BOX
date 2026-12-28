@@ -8,7 +8,22 @@ import { z } from 'zod';
  * ============================================================================
  */
 
-export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.0.0';
+export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.1.0';
+
+export const TipoDocumentoCltSchema = z.enum([
+  'sentenca_acordao',
+  'peticao_inicial',
+  'trct_holerite',
+  'outro',
+]);
+export type TipoDocumentoClt = z.infer<typeof TipoDocumentoCltSchema>;
+
+export const TIPO_DOCUMENTO_LABELS: Record<TipoDocumentoClt, string> = {
+  sentenca_acordao: 'Sentença / Acórdão (Prioridade ao Dispositivo)',
+  peticao_inicial: 'Petição Inicial / Liquidação de Pedidos',
+  trct_holerite: 'TRCT / Holerite / Extrato',
+  outro: 'Outro Documento Trabalhista',
+};
 
 export const MotivoDesligamentoSchema = z.enum([
   'sem_justa_causa',
@@ -53,6 +68,23 @@ export const DivisorMensalSchema = z.union([
 ]);
 export type DivisorMensal = z.infer<typeof DivisorMensalSchema>;
 
+export const RESCISORIA_LINE_IDS = [
+  'res-saldo-salario',
+  'res-aviso-previo',
+  'res-13-proporcional',
+  'res-ferias-vencidas',
+  'res-ferias-proporcionais',
+] as const;
+export type RescisoriaLineId = (typeof RESCISORIA_LINE_IDS)[number];
+
+export const RESCISORIA_LINE_LABELS: Record<RescisoriaLineId, string> = {
+  'res-saldo-salario': 'Saldo de Salário',
+  'res-aviso-previo': 'Aviso Prévio Indenizado',
+  'res-13-proporcional': '13º Salário Proporcional',
+  'res-ferias-vencidas': 'Férias Vencidas + 1/3',
+  'res-ferias-proporcionais': 'Férias Proporcionais + 1/3',
+};
+
 const IsoDateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD');
 
 /** Leque (a): Contrato e Rescisão */
@@ -81,10 +113,12 @@ export const JornadaAdicionaisSchema = z.object({
   incluirReflexosDsr: z.boolean(),
   dsrPercentual: z.number().min(0).max(50), // padrão 16.67% (1/6)
   adicionalRisco: AdicionalRiscoSchema,
+  adicionalRiscoCompoeBaseRescisoria: z.boolean().default(false),
   salarioMinimoReferencia: z.number().min(0),
   acumuloDesvioAtivo: z.boolean(),
   acumuloDesvioPercentual: z.number().min(0).max(100),
   acumuloDesvioMeses: z.number().int().min(0).max(60),
+  acumuloCompoeBaseRescisoria: z.boolean().default(false),
 });
 
 /** Leque (c): Diferenças e Abatimentos por Competência */
@@ -102,6 +136,15 @@ export const DiferencasAbatimentosSchema = z.object({
   itens: z.array(CompetenciaDiferencaSchema),
 });
 
+/** Obrigações de Fazer / Alvará — separadas da indenização direta e desligadas do líquido por padrão */
+export const ObrigacoesFazerAlvaraSchema = z.object({
+  anotacaoCtps: z.boolean().default(false),
+  fgtsDepositoAlvara: z.boolean().default(false),
+  seguroDesempregoGuias: z.boolean().default(false),
+  observacao: z.string().default(''),
+});
+export type ObrigacoesFazerAlvara = z.infer<typeof ObrigacoesFazerAlvaraSchema>;
+
 /** Leque (d): Indenizações e Multas */
 export const IndenizacoesMultasSchema = z.object({
   seguroDesempregoIndenizado: z.boolean(),
@@ -109,10 +152,17 @@ export const IndenizacoesMultasSchema = z.object({
   seguroDesempregoValorParcela: z.number().min(0),
   multaArt477: z.boolean(),
   multaArt467: z.boolean(),
-  baseIncontroversaArt467: z.number().min(0).nullable(), // null = usa bruto rescisório
+  linhasIncontroversasArt467: z.array(z.string()).default([...RESCISORIA_LINE_IDS]),
+  baseIncontroversaArt467: z.number().min(0).nullable(), // null = soma dinâmica das linhas marcadas
   danosMorais: z.number().min(0),
   outrasIndenizacoes: z.number().min(0),
   outrasIndenizacoesDescricao: z.string().default('Outras indenizações'),
+  obrigacoesFazerAlvara: ObrigacoesFazerAlvaraSchema.default({
+    anotacaoCtps: false,
+    fgtsDepositoAlvara: false,
+    seguroDesempregoGuias: false,
+    observacao: '',
+  }),
 });
 
 /** Leque (e): Parâmetros de Liquidação e Honorários */
@@ -176,6 +226,9 @@ const AiCompetenciaItemSchema = z.object({
 });
 
 export const TrabalhistaPdfAutofillPayloadSchema = z.object({
+  tipoDocumento: TipoDocumentoCltSchema.optional().default('outro'),
+  verbasDeferidas: z.array(z.string()).optional().default([]),
+  verbasIndeferidas: z.array(z.string()).optional().default([]),
   contratoRescisao: z
     .object({
       identificacao: makeAiFieldSchema(z.string()).optional(),
@@ -200,9 +253,11 @@ export const TrabalhistaPdfAutofillPayloadSchema = z.object({
       aplicarHoraNoturnaReduzida: makeAiFieldSchema(z.boolean()).optional(),
       incluirReflexosDsr: makeAiFieldSchema(z.boolean()).optional(),
       adicionalRisco: makeAiFieldSchema(AdicionalRiscoSchema).optional(),
+      adicionalRiscoCompoeBaseRescisoria: makeAiFieldSchema(z.boolean()).optional(),
       acumuloDesvioAtivo: makeAiFieldSchema(z.boolean()).optional(),
       acumuloDesvioPercentual: makeAiFieldSchema(z.number().min(0).max(100)).optional(),
       acumuloDesvioMeses: makeAiFieldSchema(z.number().int().min(0).max(60)).optional(),
+      acumuloCompoeBaseRescisoria: makeAiFieldSchema(z.boolean()).optional(),
     })
     .optional(),
   diferencasAbatimentos: z
@@ -221,6 +276,14 @@ export const TrabalhistaPdfAutofillPayloadSchema = z.object({
       danosMorais: makeAiFieldSchema(z.number().min(0)).optional(),
       outrasIndenizacoes: makeAiFieldSchema(z.number().min(0)).optional(),
       outrasIndenizacoesDescricao: makeAiFieldSchema(z.string()).optional(),
+      obrigacoesFazerAlvara: z
+        .object({
+          anotacaoCtps: makeAiFieldSchema(z.boolean()).optional(),
+          fgtsDepositoAlvara: makeAiFieldSchema(z.boolean()).optional(),
+          seguroDesempregoGuias: makeAiFieldSchema(z.boolean()).optional(),
+          observacao: makeAiFieldSchema(z.string()).optional(),
+        })
+        .optional(),
     })
     .optional(),
   liquidacaoHonorarios: z
@@ -242,6 +305,10 @@ export const CRITICAL_FIELD_PATHS = new Set<string>([
   'contratoRescisao.dataDemissao',
   'contratoRescisao.motivoDesligamento',
   'contratoRescisao.salarioBase',
+  'jornadaAdicionais.adicionalNoturnoHorasMensais',
+  'jornadaAdicionais.horasExtras50Mensais',
+  'jornadaAdicionais.adicionalRisco',
+  'jornadaAdicionais.acumuloDesvioAtivo',
   'indenizacoesMultas.danosMorais',
   'indenizacoesMultas.multaArt467',
   'indenizacoesMultas.multaArt477',
@@ -267,9 +334,11 @@ export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
   'jornadaAdicionais.aplicarHoraNoturnaReduzida': 'Hora Noturna Reduzida (52m30s)',
   'jornadaAdicionais.incluirReflexosDsr': 'Reflexos em DSR',
   'jornadaAdicionais.adicionalRisco': 'Insalubridade / Periculosidade',
+  'jornadaAdicionais.adicionalRiscoCompoeBaseRescisoria': 'Adicional de Risco compõe Base Rescisória',
   'jornadaAdicionais.acumuloDesvioAtivo': 'Acúmulo / Desvio de Função',
   'jornadaAdicionais.acumuloDesvioPercentual': 'Percentual Acúmulo/Desvio',
   'jornadaAdicionais.acumuloDesvioMeses': 'Meses Acúmulo/Desvio',
+  'jornadaAdicionais.acumuloCompoeBaseRescisoria': 'Acúmulo/Desvio compõe Base Rescisória',
   'diferencasAbatimentos.itens': 'Tabela de Diferenças e Abatimentos',
   'indenizacoesMultas.seguroDesempregoIndenizado': 'Seguro-Desemprego Indenizado',
   'indenizacoesMultas.seguroDesempregoParcelas': 'Parcelas Seguro-Desemprego',
@@ -280,6 +349,9 @@ export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
   'indenizacoesMultas.danosMorais': 'Danos Morais',
   'indenizacoesMultas.outrasIndenizacoes': 'Outras Indenizações',
   'indenizacoesMultas.outrasIndenizacoesDescricao': 'Descrição Outras Indenizações',
+  'indenizacoesMultas.obrigacoesFazerAlvara.anotacaoCtps': 'Obrigação de Fazer — Retificação/Anotação CTPS',
+  'indenizacoesMultas.obrigacoesFazerAlvara.fgtsDepositoAlvara': 'Obrigação de Fazer — FGTS em Conta / Alvará',
+  'indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias': 'Obrigação de Fazer — Guias Seguro-Desemprego',
   'liquidacaoHonorarios.dataBaseLiquidacao': 'Data-Base da Liquidação',
   'liquidacaoHonorarios.indiceCorrecao': 'Índice de Correção',
   'liquidacaoHonorarios.honorariosSucumbenciaPct': 'Honorários Sucumbenciais (Art. 791-A)',
@@ -342,10 +414,12 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       incluirReflexosDsr: true,
       dsrPercentual: 16.67,
       adicionalRisco: 'nenhum',
+      adicionalRiscoCompoeBaseRescisoria: false,
       salarioMinimoReferencia: 1621,
       acumuloDesvioAtivo: false,
       acumuloDesvioPercentual: 20,
       acumuloDesvioMeses: 24,
+      acumuloCompoeBaseRescisoria: false,
     },
     diferencasAbatimentos: {
       itens: [],
@@ -356,10 +430,17 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       seguroDesempregoValorParcela: 2313.74,
       multaArt477: false,
       multaArt467: false,
+      linhasIncontroversasArt467: [...RESCISORIA_LINE_IDS],
       baseIncontroversaArt467: null,
       danosMorais: 0,
       outrasIndenizacoes: 0,
       outrasIndenizacoesDescricao: 'Outras indenizações',
+      obrigacoesFazerAlvara: {
+        anotacaoCtps: false,
+        fgtsDepositoAlvara: false,
+        seguroDesempregoGuias: false,
+        observacao: '',
+      },
     },
     liquidacaoHonorarios: {
       dataBaseLiquidacao: ref,

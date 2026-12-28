@@ -8,6 +8,7 @@ import {
   TRABALHISTA_PROMPT_VERSION,
   TrabalhistaPdfAutofillPayloadSchema,
   type ExtractionAuditLog,
+  type TipoDocumentoClt,
   type TrabalhistaPdfAutofillPayload,
 } from '@/lib/trabalhista/schema';
 
@@ -44,7 +45,7 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
       const compressedSize = buf.readUInt32LE(cursor + 20);
       const nameLen = buf.readUInt16LE(cursor + 28);
       const extraLen = buf.readUInt32LE(cursor + 30);
-      const commentLen = buf.readUInt16LE(cursor + 32);
+      const commentLen = buf.readUInt32LE(cursor + 32);
       const localHeaderOffset = buf.readUInt32LE(cursor + 42);
       const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
 
@@ -82,27 +83,39 @@ function extractTextFromDocxBuffer(buf: Buffer): string {
 }
 
 function buildStrictCltExtractionPrompt(): string {
-  return `Você é um perito contador trabalhista e advogado especialista em CLT e liquidação de sentenças no Brasil (Prompt ${TRABALHISTA_PROMPT_VERSION}).
+  return `Você é um perito contador trabalhista sênior especialista em CLT e PJe-Calc no Brasil (Prompt ${TRABALHISTA_PROMPT_VERSION}).
 
 TAREFA:
 Extraia dados objetivos do documento trabalhista enviado (Sentença, Acórdão TRT/TST, TRCT, CTPS, Contracheque ou Petição Inicial) para preencher os 5 leques da Calculadora Trabalhista.
 
 REGRAS ABSOLUTAS (INVIOLÁVEIS):
-1. NUNCA INVENTE, PRESUMA OU ESTIME VALORES AUSENTES NO DOCUMENTO.
+1. CLASSIFICAÇÃO DO DOCUMENTO E PRIORIDADE AO DISPOSITIVO:
+   - Identifique "tipoDocumento": "sentenca_acordao", "peticao_inicial", "trct_holerite" ou "outro".
+   - QUANDO FOR SENTENÇA OU ACÓRDÃO ("sentenca_acordao"):
+     a) PRIORIZE O DISPOSITIVO ("Ante o exposto, julgo procedente em parte...") para definir o que foi DEFERIDO vs. INDEFERIDO.
+     b) Liste em "verbasDeferidas" apenas o que foi efetivamente concedido no dispositivo e em "verbasIndeferidas" o que foi julgado improcedente/indeferido.
+     c) NUNCA inclua verbas INDEFERIDAS nos campos de cálculo (ex.: se diferenças salariais foram indeferidas -> "diferencasAbatimentos.itens": []; se danos morais foram indeferidos ou não concedidos -> "danosMorais.value": null).
+     d) OBRIGAÇÕES DE FAZER / ALVARÁ vs. INDENIZAÇÃO DIRETA: se a decisão determinou retificação/anotação de CTPS, depósito/liberação de alvará de FGTS ou entrega de guias de seguro-desemprego (sem converter em pagamento pecuniário substitutivo), marque em "indenizacoesMultas.obrigacoesFazerAlvara" e mantenha "seguroDesempregoIndenizado.value": false.
+     e) Se o dispositivo deferiu reflexos de plus salarial (acúmulo/desvio de função) ou adicional de insalubridade/periculosidade em verbas rescisórias, marque "acumuloCompoeBaseRescisoria" / "adicionalRiscoCompoeBaseRescisoria" como true.
+2. NUNCA INVENTE, PRESUMA OU ESTIME VALORES AUSENTES NO DOCUMENTO:
    - Se um campo NÃO constar explicitamente no texto/PDF, retorne: { "value": null, "confidence": 0, "source_quote": null, "needs_review": true }.
-   - Para flags booleanas (ex.: multaArt477, multaArt467, seguroDesempregoIndenizado, acumuloDesvioAtivo): se o documento não mencionar deferimento/ocorrência, retorne { "value": false, "confidence": 0, "source_quote": null, "needs_review": false }.
-2. Para CADA campo encontrado, preencha obrigatoriamente:
+   - ATENÇÃO CRÍTICA: se uma verba de jornada (ex.: adicional noturno ou horas extras) foi DEFERIDA no dispositivo mas SEM quantidade mensal explícita ("a apurar em liquidação conforme cartões de ponto"), NÃO retorne 0 silenciosamente: retorne { "value": null, "confidence": 0.4, "source_quote": "trecho do dispositivo", "needs_review": true }.
+   - Para flags booleanas não mencionadas ou indeferidas, retorne { "value": false, "confidence": 0, "source_quote": null, "needs_review": false }.
+3. Para CADA campo encontrado, preencha obrigatoriamente:
    - "value": valor tipado (datas em "YYYY-MM-DD", valores monetários como number puro sem R$, ex: 3250.50).
    - "confidence": número de 0 a 1 refletindo sua certeza objetiva.
-   - "source_quote": trecho literal curto (máx. 140 caracteres) + página se visível (ex: "Pág. 3: 'salário base de R$ 3.500,00'").
-   - "needs_review": true se houver qualquer ambiguidade, confiança < 0.80, cálculo implícito ou divergência.
-   - "conflict": true SE o documento apresentar dois ou mais valores divergentes para o mesmo campo (ex: salário no TRCT vs. sentença).
+   - "source_quote": trecho literal curto (máx. 140 caracteres) + página se visível (ex: "Dispositivo pág. 8: 'condeno em acúmulo de função de 30% com reflexos'").
+   - "needs_review": true se houver ambiguidade, confiança < 0.80, cálculo implícito ou divergência.
+   - "conflict": true SE houver dois ou mais valores divergentes para o mesmo campo.
    - "conflict_note": breve explicação da divergência quando conflict = true (ou null).
-3. Responda EXCLUSIVAMENTE com um objeto JSON válido aderente ao schema abaixo (sem markdown):
+4. Responda EXCLUSIVAMENTE com um objeto JSON válido aderente ao schema abaixo (sem markdown):
 
 {
+  "tipoDocumento": "sentenca_acordao|peticao_inicial|trct_holerite|outro",
+  "verbasDeferidas": ["Lista curta das verbas deferidas no dispositivo (ex: 'Adicional noturno', 'Acúmulo de função 30%')"],
+  "verbasIndeferidas": ["Lista curta das verbas julgadas improcedentes/indeferidas (ex: 'Danos morais', 'Diferenças salariais')"],
   "contratoRescisao": {
-    "identificacao": { "value": "string|null (Reclamante x Reclamada - nº processo se constar)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "identificacao": { "value": "string|null", "confidence": 0, "source_quote": null, "needs_review": false },
     "dataAdmissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "dataDemissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "motivoDesligamento": { "value": "sem_justa_causa|rescisao_indireta|acordo_484a|pedido_demissao|justa_causa|null", "confidence": 0, "source_quote": null, "needs_review": true },
@@ -122,9 +135,11 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
     "aplicarHoraNoturnaReduzida": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "incluirReflexosDsr": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "adicionalRisco": { "value": "nenhum|insalubridade_10|insalubridade_20|insalubridade_40|periculosidade_30|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "adicionalRiscoCompoeBaseRescisoria": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
     "acumuloDesvioAtivo": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
     "acumuloDesvioPercentual": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
-    "acumuloDesvioMeses": { "value": "number(0..60)|null", "confidence": 0, "source_quote": null, "needs_review": true }
+    "acumuloDesvioMeses": { "value": "number(0..60)|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "acumuloCompoeBaseRescisoria": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false }
   },
   "diferencasAbatimentos": {
     "itens": [
@@ -135,7 +150,7 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
         "valorAbatido": 0,
         "incideFgts": true,
         "confidence": 0.85,
-        "source_quote": "trecho da tabela/holerite",
+        "source_quote": "trecho da tabela/dispositivo",
         "needs_review": true
       }
     ]
@@ -149,7 +164,13 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
     "baseIncontroversaArt467": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "danosMorais": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "outrasIndenizacoes": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true },
-    "outrasIndenizacoesDescricao": { "value": "string|null", "confidence": 0, "source_quote": null, "needs_review": true }
+    "outrasIndenizacoesDescricao": { "value": "string|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "obrigacoesFazerAlvara": {
+      "anotacaoCtps": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+      "fgtsDepositoAlvara": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+      "seguroDesempregoGuias": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": false },
+      "observacao": { "value": "string|null", "confidence": 0, "source_quote": null, "needs_review": false }
+    }
   },
   "liquidacaoHonorarios": {
     "dataBaseLiquidacao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
@@ -157,15 +178,20 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
     "honorariosSucumbenciaPct": { "value": "number(5..15)|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "incluirHonorariosSucumbencia": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true }
   },
-  "resumoDocumento": "Resumo técnico objetivo em 2-3 frases do que foi deferido ou encontrado no documento",
+  "resumoDocumento": "Resumo técnico objetivo em 2-3 frases do que foi efetivamente deferido no dispositivo ou encontrado no documento",
   "conflitosDetectados": ["Lista de eventuais divergências encontradas no documento (vazia se não houver)"]
 }`;
 }
 
-/** Normaliza pequenos deslizes comuns de LLMs (ex: string numérica ou divisor fora do literal) antes do Zod */
+/** Normaliza pequenos deslizes comuns de LLMs antes da validação estrita via Zod */
 function sanitizeRawGeminiJson(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object') return {};
   const obj = raw as Record<string, unknown>;
+
+  const validDocTypes = new Set(['sentenca_acordao', 'peticao_inicial', 'trct_holerite', 'outro']);
+  if (typeof obj.tipoDocumento !== 'string' || !validDocTypes.has(obj.tipoDocumento)) {
+    obj.tipoDocumento = 'outro';
+  }
 
   const validDivisors = new Set([220, 200, 180, 150]);
   const j = obj.jornadaAdicionais as Record<string, Record<string, unknown>> | undefined;
@@ -206,13 +232,53 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
     return Number.isFinite(n) ? n : null;
   };
 
+  const tipoDocumento: TipoDocumentoClt =
+    /ante o exposto|julgo\s+(?:parcialmente\s+)?procedente|acordam\s+os\s+desembargadores|dispositivo/i.test(text)
+      ? 'sentenca_acordao'
+      : /reclama[çc][ãa]o trabalhista|dos pedidos|requer a proced[êe]ncia/i.test(text)
+        ? 'peticao_inicial'
+        : /termo de rescis[ãa]o|trct|holerite/i.test(text)
+          ? 'trct_holerite'
+          : 'outro';
+
+  // Prioriza trecho do dispositivo em sentenças/acórdãos
+  const dispositivoMatch = text.match(/(?:ante o exposto|dispositivo|isso posto)[\s\S]{0,6000}$/i);
+  const analysisScope = tipoDocumento === 'sentenca_acordao' && dispositivoMatch ? dispositivoMatch[0] : text;
+
+  const verbasDeferidas: string[] = [];
+  const verbasIndeferidas: string[] = [];
+
+  if (/adicional noturno/i.test(analysisScope)) {
+    if (/indefir[eo].{0,45}adicional noturno|improcedente.{0,45}adicional noturno/i.test(analysisScope)) {
+      verbasIndeferidas.push('Adicional noturno');
+    } else {
+      verbasDeferidas.push('Adicional noturno');
+    }
+  }
+  if (/danos?\s*morais?/i.test(analysisScope)) {
+    if (/indefir[eo].{0,45}danos?\s*morais?|improcedente.{0,45}danos?\s*morais?/i.test(analysisScope)) {
+      verbasIndeferidas.push('Danos morais');
+    } else {
+      verbasDeferidas.push('Danos morais');
+    }
+  }
+  if (/diferen[çc]as?\s+salariais?/i.test(analysisScope)) {
+    if (/indefir[eo].{0,45}diferen[çc]as?\s+salariais?|improcedente.{0,45}diferen[çc]as?\s+salariais?/i.test(analysisScope)) {
+      verbasIndeferidas.push('Diferenças salariais');
+    } else {
+      verbasDeferidas.push('Diferenças salariais');
+    }
+  }
+
   const cnj = text.match(/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/)?.[0] || null;
   const admMatch = text.match(/admiss[ãa]o[^0-9]{0,25}(\d{2}\/\d{2}\/\d{4})/i);
   const demMatch = text.match(/(?:demiss[ãa]o|dispensa|sa[íi]da)[^0-9]{0,25}(\d{2}\/\d{2}\/\d{4})/i);
   const salMatches = Array.from(
     text.matchAll(/(?:sal[áa]rio|remunera[çc][ãa]o)[^R$]{0,30}R\$\s*([\d.]+,\d{2})/gi)
   );
-  const moralMatch = text.match(/danos?\s*morais?[^R$]{0,40}R\$\s*([\d.]+,\d{2})/i);
+  const moralMatch = verbasIndeferidas.includes('Danos morais')
+    ? null
+    : analysisScope.match(/danos?\s*morais?[^R$]{0,40}R\$\s*([\d.]+,\d{2})/i);
 
   const brToIso = (m: RegExpMatchArray | null) => {
     if (!m?.[1]) return null;
@@ -225,7 +291,14 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
   );
   const hasSalaryConflict = uniqueSalaries.length > 1;
 
+  const hasCtpsObligation = /retifica[çc][ãa]o.{0,20}ctps|anota[çc][ãa]o.{0,20}ctps|baixa.{0,15}ctps/i.test(analysisScope);
+  const hasFgtsAlvara = /alvar[áa].{0,30}fgts|depositar.{0,25}fgts.{0,25}conta vinculada/i.test(analysisScope);
+  const hasSeguroGuias = /guias?.{0,30}seguro[- ]desemprego|alvar[áa].{0,30}seguro[- ]desemprego/i.test(analysisScope);
+
   return {
+    tipoDocumento,
+    verbasDeferidas,
+    verbasIndeferidas,
     contratoRescisao: {
       identificacao: {
         value: cnj ? `Processo ${cnj}` : null,
@@ -262,16 +335,16 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
           : null,
       },
       motivoDesligamento: {
-        value: /rescis[ãa]o indireta/i.test(text)
+        value: /rescis[ãa]o indireta/i.test(analysisScope)
           ? 'rescisao_indireta'
-          : /justa causa/i.test(text) && !/sem justa causa/i.test(text)
+          : /justa causa/i.test(analysisScope) && !/sem justa causa/i.test(analysisScope)
             ? 'justa_causa'
-            : /pedido de demiss[ãa]o/i.test(text)
+            : /pedido de demiss[ãa]o/i.test(analysisScope)
               ? 'pedido_demissao'
-              : /sem justa causa/i.test(text)
+              : /sem justa causa/i.test(analysisScope)
                 ? 'sem_justa_causa'
                 : null,
-        confidence: /justa causa|rescis[ãa]o indireta|pedido de demiss/i.test(text) ? 0.75 : 0,
+        confidence: /justa causa|rescis[ãa]o indireta|pedido de demiss/i.test(analysisScope) ? 0.75 : 0,
         source_quote: null,
         needs_review: true,
         conflict: false,
@@ -280,18 +353,18 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
     },
     indenizacoesMultas: {
       multaArt477: {
-        value: /477/i.test(text),
-        confidence: /477/i.test(text) ? 0.75 : 0,
-        source_quote: /477/i.test(text) ? 'Menção ao art. 477 da CLT no texto' : null,
-        needs_review: /477/i.test(text),
+        value: /477/i.test(analysisScope) && !/indefir[eo].{0,35}477/i.test(analysisScope),
+        confidence: /477/i.test(analysisScope) ? 0.75 : 0,
+        source_quote: /477/i.test(analysisScope) ? 'Menção ao art. 477 da CLT no dispositivo/texto' : null,
+        needs_review: /477/i.test(analysisScope),
         conflict: false,
         conflict_note: null,
       },
       multaArt467: {
-        value: /467/i.test(text),
-        confidence: /467/i.test(text) ? 0.75 : 0,
-        source_quote: /467/i.test(text) ? 'Menção ao art. 467 da CLT no texto' : null,
-        needs_review: /467/i.test(text),
+        value: /467/i.test(analysisScope) && !/indefir[eo].{0,35}467/i.test(analysisScope),
+        confidence: /467/i.test(analysisScope) ? 0.75 : 0,
+        source_quote: /467/i.test(analysisScope) ? 'Menção ao art. 467 da CLT no dispositivo/texto' : null,
+        needs_review: /467/i.test(analysisScope),
         conflict: false,
         conflict_note: null,
       },
@@ -299,9 +372,35 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
         value: moralMatch ? parsePt(moralMatch[1]) : null,
         confidence: moralMatch ? 0.75 : 0,
         source_quote: moralMatch ? moralMatch[0].slice(0, 120) : null,
-        needs_review: true,
+        needs_review: Boolean(moralMatch),
         conflict: false,
         conflict_note: null,
+      },
+      obrigacoesFazerAlvara: {
+        anotacaoCtps: {
+          value: hasCtpsObligation,
+          confidence: hasCtpsObligation ? 0.8 : 0,
+          source_quote: hasCtpsObligation ? 'Anotação/retificação CTPS identificada no texto' : null,
+          needs_review: hasCtpsObligation,
+          conflict: false,
+          conflict_note: null,
+        },
+        fgtsDepositoAlvara: {
+          value: hasFgtsAlvara,
+          confidence: hasFgtsAlvara ? 0.8 : 0,
+          source_quote: hasFgtsAlvara ? 'FGTS em conta vinculada / alvará identificado no texto' : null,
+          needs_review: hasFgtsAlvara,
+          conflict: false,
+          conflict_note: null,
+        },
+        seguroDesempregoGuias: {
+          value: hasSeguroGuias,
+          confidence: hasSeguroGuias ? 0.8 : 0,
+          source_quote: hasSeguroGuias ? 'Entrega de guias / alvará de seguro-desemprego identificado' : null,
+          needs_review: hasSeguroGuias,
+          conflict: false,
+          conflict_note: null,
+        },
       },
     },
     resumoDocumento:
@@ -325,6 +424,8 @@ function summarizePayloadCounts(payload: TrabalhistaPdfAutofillPayload) {
         if (f.value !== null && f.value !== undefined) extracted += 1;
         if (f.needs_review) needsReview += 1;
         if (f.conflict) conflicts += 1;
+      } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+        walk(val as Record<string, unknown>);
       }
     }
   };
@@ -402,7 +503,7 @@ export async function POST(request: Request) {
     const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
     let validatedPayload: TrabalhistaPdfAutofillPayload;
     let engine: 'gemini' | 'local' = 'local';
-    let modelUsed = 'local-heuristic-v1';
+    let modelUsed = 'local-heuristic-v2';
 
     if (geminiKey) {
       const prompt = buildStrictCltExtractionPrompt();
