@@ -100,6 +100,10 @@ export default function PrazosPanel({
   const [searchTerm, setSearchTerm] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
+  const [periodPreset, setPeriodPreset] = useState<'all' | 0 | 7 | 15 | 30 | 90 | -1>('all');
+  const [periodDirection, setPeriodDirection] = useState<'proximos' | 'ultimos'>('proximos');
+  const [dateStart, setDateStart] = useState('');
+  const [dateEnd, setDateEnd] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const handleCopyProcessNumber = (e: React.MouseEvent, key: string, processNumber: string) => {
@@ -116,16 +120,7 @@ export default function PrazosPanel({
   const toggleKpiFilter = (
     target: 'vencidos' | 'hoje' | 'proximos7' | 'audiencias_mes' | 'cumpridos'
   ) => {
-    setSelectedDateKey(null);
     setKpiFilter((prev) => (prev === target ? 'all' : target));
-  };
-
-  const KPI_FILTER_LABELS: Record<Exclude<typeof kpiFilter, 'all'>, string> = {
-    vencidos: 'Vencidos',
-    hoje: 'Vencem Hoje',
-    proximos7: 'Próximos 7 Dias',
-    audiencias_mes: 'Audiências no Mês',
-    cumpridos: 'Cumpridos',
   };
 
   const now = useMemo(() => new Date(), []);
@@ -133,6 +128,63 @@ export default function PrazosPanel({
   const [calYear, setCalYear] = useState<number>(() => new Date().getFullYear());
 
   const todayKey = toDateKey(now);
+  const hasDateFilter = Boolean(dateStart || dateEnd || selectedDateKey);
+
+  const KPI_FILTER_LABELS: Record<Exclude<typeof kpiFilter, 'all'>, string> = {
+    vencidos: 'Vencidos',
+    hoje: 'Vencem Hoje',
+    proximos7: 'Próximos 7 Dias',
+    audiencias_mes: hasDateFilter ? 'Audiências no Período' : 'Audiências no Mês',
+    cumpridos: 'Cumpridos',
+  };
+
+  const applyPeriodPreset = (
+    days: 'all' | 0 | 7 | 15 | 30 | 90,
+    directionOverride?: 'proximos' | 'ultimos'
+  ) => {
+    setSelectedDateKey(null);
+    if (days === 'all') {
+      setPeriodPreset('all');
+      setDateStart('');
+      setDateEnd('');
+      return;
+    }
+    if (days === 0) {
+      setPeriodPreset(0);
+      setDateStart(todayKey);
+      setDateEnd(todayKey);
+      return;
+    }
+    const effectiveDir =
+      directionOverride ??
+      (kpiFilter === 'cumpridos' || kpiFilter === 'vencidos' ? 'ultimos' : periodDirection);
+    setPeriodDirection(effectiveDir);
+    setPeriodPreset(days);
+
+    const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const offsetDate = new Date(anchor);
+    if (effectiveDir === 'ultimos') {
+      offsetDate.setDate(anchor.getDate() - days);
+      setDateStart(toDateKey(offsetDate));
+      setDateEnd(todayKey);
+    } else {
+      offsetDate.setDate(anchor.getDate() + days);
+      setDateStart(todayKey);
+      setDateEnd(toDateKey(offsetDate));
+    }
+  };
+
+  const handleTogglePeriodDirection = (dir: 'proximos' | 'ultimos') => {
+    setPeriodDirection(dir);
+    if (
+      periodPreset === 7 ||
+      periodPreset === 15 ||
+      periodPreset === 30 ||
+      periodPreset === 90
+    ) {
+      applyPeriodPreset(periodPreset, dir);
+    }
+  };
 
   // Map rápido de número de processo (formatado e só dígitos) -> processo completo (partes + cliente)
   const processLawsuitMap = useMemo(() => {
@@ -188,6 +240,13 @@ export default function PrazosPanel({
           : '';
 
       const fulfillment = resolveFulfillment(d);
+      let completedDateKey = '';
+      if (fulfillment?.completedAt) {
+        const cdt = new Date(fulfillment.completedAt);
+        if (!Number.isNaN(cdt.getTime())) {
+          completedDateKey = toDateKey(cdt);
+        }
+      }
 
       return {
         ...d,
@@ -195,6 +254,7 @@ export default function PrazosPanel({
         horario,
         localDate,
         dateKey,
+        completedDateKey,
         clienteNome,
         autorNome,
         reuNome,
@@ -207,27 +267,44 @@ export default function PrazosPanel({
     });
   }, [deadlines, processLawsuitMap, lawyerNameMap]);
 
-  // KPIs
+  // Base filtrada pelo período selecionado (alimenta TODOS os 5 cards KPI + agenda)
+  const periodEnriched = useMemo(() => {
+    if (!dateStart && !dateEnd && !selectedDateKey) return enriched;
+
+    const minDate = dateStart && dateEnd && dateStart > dateEnd ? dateEnd : dateStart;
+    const maxDate = dateStart && dateEnd && dateStart > dateEnd ? dateStart : dateEnd;
+
+    const matchesKey = (key: string) => {
+      if (!key) return false;
+      if (selectedDateKey) return key === selectedDateKey;
+      if (minDate && key < minDate) return false;
+      if (maxDate && key > maxDate) return false;
+      return true;
+    };
+
+    return enriched.filter(
+      (d) => matchesKey(d.dateKey) || (d.status === 'CONCLUIDO' && matchesKey(d.completedDateKey))
+    );
+  }, [enriched, dateStart, dateEnd, selectedDateKey]);
+
+  // KPIs (reagem ao filtro de período selecionado)
   const kpis = useMemo(() => {
-    const pending = enriched.filter((d) => d.status === 'PENDENTE');
+    const pending = periodEnriched.filter((d) => d.status === 'PENDENTE');
     const vencidos = pending.filter((d) => d.statusBucket === 'vencido');
     const hoje = pending.filter((d) => d.statusBucket === 'hoje');
     const hojeAudiencias = hoje.filter((d) => d.tipo === 'AUDIENCIA').length;
     const hojePrazos = hoje.filter((d) => d.tipo === 'PRAZO').length;
     const proximos7 = pending.filter((d) => d.statusBucket === 'proximos7');
 
-    const audienciasMes = enriched.filter(
-      (d) =>
-        d.tipo === 'AUDIENCIA' &&
-        d.localDate.getMonth() === now.getMonth() &&
-        d.localDate.getFullYear() === now.getFullYear()
+    const audienciasMes = periodEnriched.filter((d) =>
+      hasDateFilter
+        ? d.tipo === 'AUDIENCIA'
+        : d.tipo === 'AUDIENCIA' &&
+          d.localDate.getMonth() === now.getMonth() &&
+          d.localDate.getFullYear() === now.getFullYear()
     );
     const audienciasMesPendentes = audienciasMes.filter((d) => d.status === 'PENDENTE').length;
-    const cumpridosList = enriched.filter((d) => d.status === 'CONCLUIDO');
-    const cumpridos = cumpridosList.length;
-    const cumpridosPendentesAuditoria = cumpridosList.filter(
-      (d) => d.fulfillment?.auditStatus !== 'auditado_ok'
-    ).length;
+    const cumpridos = periodEnriched.filter((d) => d.status === 'CONCLUIDO').length;
 
     return {
       totalAbertos: pending.length,
@@ -239,14 +316,13 @@ export default function PrazosPanel({
       audienciasMes: audienciasMes.length,
       audienciasMesPendentes,
       cumpridos,
-      cumpridosPendentesAuditoria,
     };
-  }, [enriched, now]);
+  }, [periodEnriched, hasDateFilter, now]);
 
-  // Em aberto por responsável
+  // Em aberto por responsável (respeita o período selecionado)
   const openByLawyer = useMemo(() => {
     const counts = new Map<string, { id: string; name: string; count: number }>();
-    enriched
+    periodEnriched
       .filter((d) => d.status === 'PENDENTE')
       .forEach((d) => {
         const key = d.responsavel_id || '__none__';
@@ -262,12 +338,12 @@ export default function PrazosPanel({
         }
       });
     return Array.from(counts.values()).sort((a, b) => b.count - a.count);
-  }, [enriched]);
+  }, [periodEnriched]);
 
   // Filtrados
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return enriched.filter((d) => {
+    return periodEnriched.filter((d) => {
       if (kpiFilter === 'vencidos' && !(d.status === 'PENDENTE' && d.statusBucket === 'vencido')) {
         return false;
       }
@@ -279,11 +355,11 @@ export default function PrazosPanel({
       }
       if (
         kpiFilter === 'audiencias_mes' &&
-        !(
-          d.tipo === 'AUDIENCIA' &&
-          d.localDate.getMonth() === now.getMonth() &&
-          d.localDate.getFullYear() === now.getFullYear()
-        )
+        !(hasDateFilter
+          ? d.tipo === 'AUDIENCIA'
+          : d.tipo === 'AUDIENCIA' &&
+            d.localDate.getMonth() === now.getMonth() &&
+            d.localDate.getFullYear() === now.getFullYear())
       ) {
         return false;
       }
@@ -296,21 +372,20 @@ export default function PrazosPanel({
         if (lawyerFilter === '__none__' && d.responsavel_id) return false;
         if (lawyerFilter !== '__none__' && d.responsavel_id !== lawyerFilter) return false;
       }
-      if (selectedDateKey && d.dateKey !== selectedDateKey) return false;
       if (q) {
         const hay = `${d.displayTitle} ${d.titulo} ${d.processo_numero} ${d.clienteNome} ${d.autorNome} ${d.reuNome} ${d.responsavelNome} ${d.fulfillment?.protocolNumber || ''} ${d.fulfillment?.completedBy || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [enriched, kpiFilter, now, priorityFilter, typeFilter, lawyerFilter, selectedDateKey, searchTerm]);
+  }, [periodEnriched, kpiFilter, hasDateFilter, now, priorityFilter, typeFilter, lawyerFilter, searchTerm]);
 
   const effectiveShowCompleted =
     showCompleted || kpiFilter === 'cumpridos' || kpiFilter === 'audiencias_mes';
 
   const hasAnyActiveFilter =
     kpiFilter !== 'all' ||
-    selectedDateKey !== null ||
+    hasDateFilter ||
     priorityFilter !== 'all' ||
     typeFilter !== 'all' ||
     lawyerFilter !== 'all' ||
@@ -319,6 +394,9 @@ export default function PrazosPanel({
   const clearAllFilters = () => {
     setKpiFilter('all');
     setSelectedDateKey(null);
+    setPeriodPreset('all');
+    setDateStart('');
+    setDateEnd('');
     setPriorityFilter('all');
     setTypeFilter('all');
     setLawyerFilter('all');
@@ -717,6 +795,118 @@ export default function PrazosPanel({
         </div>
       </div>
 
+      {/* Filtro Global de Período (aplica em TODOS os 5 cards KPI e na agenda) */}
+      <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+              <CalendarIcon className="h-3.5 w-3.5 text-[#b8975a]" />
+              Período:
+            </span>
+
+            <button
+              type="button"
+              onClick={() => applyPeriodPreset('all')}
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                periodPreset === 'all' && !hasDateFilter
+                  ? 'bg-[#b8975a] text-[#111111] border-[#b8975a]'
+                  : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              Todos
+            </button>
+
+            {(
+              [
+                { days: 0, label: 'Hoje' },
+                { days: 7, label: '7 dias' },
+                { days: 15, label: '15 dias' },
+                { days: 30, label: '30 dias' },
+                { days: 90, label: '90 dias' },
+              ] as const
+            ).map((p) => (
+              <button
+                key={p.days}
+                type="button"
+                onClick={() => applyPeriodPreset(p.days)}
+                className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border cursor-pointer transition-colors ${
+                  periodPreset === p.days
+                    ? 'bg-[#b8975a] text-[#111111] border-[#b8975a]'
+                    : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+
+            {/* Direção dos atalhos de dias (Próximos vs Últimos) */}
+            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-800 ml-0.5">
+              <button
+                type="button"
+                onClick={() => handleTogglePeriodDirection('proximos')}
+                title="Atalhos de 7/15/30/90 dias para frente (prazos futuros)"
+                className={`px-2 py-1 text-[10px] font-bold rounded-md cursor-pointer transition-colors ${
+                  periodDirection === 'proximos'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                }`}
+              >
+                Próximos
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTogglePeriodDirection('ultimos')}
+                title="Atalhos de 7/15/30/90 dias para trás (vencidos e cumpridos)"
+                className={`px-2 py-1 text-[10px] font-bold rounded-md cursor-pointer transition-colors ${
+                  periodDirection === 'ultimos'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                }`}
+              >
+                Últimos
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="date"
+              aria-label="Data inicial do período"
+              value={dateStart}
+              onChange={(e) => {
+                setSelectedDateKey(null);
+                setPeriodPreset(-1);
+                setDateStart(e.target.value);
+              }}
+              className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 outline-none focus:border-[#b8975a]"
+            />
+            <span className="text-xs text-slate-400">a</span>
+            <input
+              type="date"
+              aria-label="Data final do período"
+              value={dateEnd}
+              onChange={(e) => {
+                setSelectedDateKey(null);
+                setPeriodPreset(-1);
+                setDateEnd(e.target.value);
+              }}
+              className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 outline-none focus:border-[#b8975a]"
+            />
+            {hasDateFilter && (
+              <button
+                type="button"
+                onClick={() => applyPeriodPreset('all')}
+                title="Limpar filtro de período"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Limpar</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* 5 KPI Cards Clicáveis (Filtro rápido por categoria/período) */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
         <button
@@ -817,7 +1007,7 @@ export default function PrazosPanel({
         >
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Audiências no Mês
+              {hasDateFilter ? 'Audiências no Período' : 'Audiências no Mês'}
             </span>
             {kpiFilter === 'audiencias_mes' && (
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 text-white">
@@ -887,12 +1077,19 @@ export default function PrazosPanel({
                   </button>
                 )}
 
-                {selectedDateKey && (
+                {hasDateFilter && (
                   <button
-                    onClick={() => setSelectedDateKey(null)}
+                    type="button"
+                    onClick={() => applyPeriodPreset('all')}
                     className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30 cursor-pointer"
                   >
-                    <span>Dia: {parseLocalDate(selectedDateKey).toLocaleDateString('pt-BR')}</span>
+                    <span>
+                      {selectedDateKey
+                        ? `Dia: ${parseLocalDate(selectedDateKey).toLocaleDateString('pt-BR')}`
+                        : dateStart && dateEnd && dateStart === dateEnd
+                          ? `Dia: ${parseLocalDate(dateStart).toLocaleDateString('pt-BR')}`
+                          : `Período: ${dateStart ? parseLocalDate(dateStart).toLocaleDateString('pt-BR') : '...'} a ${dateEnd ? parseLocalDate(dateEnd).toLocaleDateString('pt-BR') : '...'}`}
+                    </span>
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
@@ -1135,8 +1332,17 @@ export default function PrazosPanel({
                   <button
                     key={cell.key}
                     onClick={() => {
-                      setKpiFilter('all');
-                      setSelectedDateKey((prev) => (prev === cell.key ? null : cell.key));
+                      if (selectedDateKey === cell.key) {
+                        setSelectedDateKey(null);
+                        setDateStart('');
+                        setDateEnd('');
+                        setPeriodPreset('all');
+                      } else {
+                        setSelectedDateKey(cell.key);
+                        setDateStart(cell.key);
+                        setDateEnd(cell.key);
+                        setPeriodPreset(cell.key === todayKey ? 0 : -1);
+                      }
                     }}
                     className={`relative h-9 rounded-lg flex flex-col items-center justify-center text-xs transition-all cursor-pointer ${
                       isSelected
