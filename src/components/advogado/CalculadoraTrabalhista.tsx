@@ -64,6 +64,7 @@ import {
   formatYmBr,
   type LiquidationGroup,
 } from '@/lib/trabalhista/calculatorEngine';
+import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
 import { parseMoneyInput } from '@/lib/retainerPlans';
 
 type LequeId = 'A' | 'B' | 'C' | 'D' | 'E';
@@ -172,6 +173,7 @@ export default function CalculadoraTrabalhista() {
   const [pendingExportAction, setPendingExportAction] = useState<'copy' | 'print' | null>(null);
   const [copied, setCopied] = useState(false);
   const [seguroDuplicidadeConfirmada, setSeguroDuplicidadeConfirmada] = useState(false);
+  const [pjePreviewHtml, setPjePreviewHtml] = useState<string | null>(null);
 
   // Assistente rápido de apuração de horas noturnas por competência (Leque B)
   const [showNightAssistant, setShowNightAssistant] = useState(false);
@@ -423,6 +425,36 @@ export default function CalculadoraTrabalhista() {
     );
   };
 
+  const triggerPjeIframePrint = (html: string) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      window.print();
+      return;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      }
+    }, 250);
+  };
+
   // Exportação protegida por revisão de campos críticos
   const executeExport = (action: 'copy' | 'print') => {
     if (action === 'copy') {
@@ -431,7 +463,8 @@ export default function CalculadoraTrabalhista() {
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
     } else {
-      window.print();
+      const html = buildPjeCalcPrintableHtml(form, result, auditLog);
+      setPjePreviewHtml(html);
     }
     setPendingExportAction(null);
   };
@@ -862,7 +895,7 @@ export default function CalculadoraTrabalhista() {
             className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-sm cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />
-            <span>Imprimir / PDF</span>
+            <span>Imprimir / PDF (PJe-Calc)</span>
           </button>
         </div>
       </div>
@@ -3102,6 +3135,49 @@ export default function CalculadoraTrabalhista() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: PRÉ-VISUALIZAÇÃO & IMPRESSÃO PLANILHA PJe-CALC ==================== */}
+      {pjePreviewHtml && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl w-full max-w-6xl h-[90vh] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
+              <div>
+                <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Printer className="h-4 w-4 text-[#b8975a]" />
+                  <span>Planilha de Cálculo — Padrão PJe-Calc (A4 Paisagem)</span>
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Página 1: Resumo Oficial + Créditos/Descontos + Débitos por Credor + Critérios Legais • Página 2: Memória Analítica + SHA-256
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => triggerPjeIframePrint(pjePreviewHtml)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Imprimir / Salvar PDF (A4 Paisagem)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPjePreviewHtml(null)}
+                  className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-200 dark:bg-slate-950 p-3 overflow-hidden">
+              <iframe
+                title="Pré-visualização Planilha de Cálculo PJe-Calc"
+                srcDoc={pjePreviewHtml}
+                className="w-full h-full rounded-xl bg-white shadow-lg border border-slate-300"
+              />
             </div>
           </div>
         </div>

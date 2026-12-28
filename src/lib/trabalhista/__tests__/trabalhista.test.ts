@@ -36,6 +36,10 @@ import {
   toCents,
   type LiquidationGroup,
 } from '../calculatorEngine';
+import {
+  buildPjeCalcPrintableHtml,
+  buildPjeCalcSummaryData,
+} from '../pjeCalcReport';
 
 // ============================================================================
 // 1. TESTES DO PARSER / ADAPTER DE AUTOFILL PDF -> 5 LEQUES
@@ -1212,4 +1216,88 @@ test('Assistente Noturno por competência: data excluída específica (2023-11-0
   assert.equal(lineOverride.auditBadge, 'Override manual (h/mês)');
   assert.equal(resOverride.reconciliacao.diferencaResidualTotalGeralCents, 0);
   assert.equal(resOverride.reconciliacao.diferencaResidualLiquidoCents, 0);
+});
+
+test('Planilha de Impressão PJe-Calc (A4 Paisagem): rateio sem resíduo, fechamento de Créditos/Descontos/Débitos e HTML completo', () => {
+  const form = buildDefaultTrabalhistaForm('2026-11-01');
+  form.contratoRescisao = {
+    ...form.contratoRescisao,
+    identificacao: 'Maria Exemplo da Silva x Comércio Fictício Exemplo Ltda — 0001234-98.2025.5.15.0001',
+    dataAdmissao: '2023-02-01',
+    dataDemissao: '2024-12-20',
+    motivoDesligamento: 'sem_justa_causa',
+    salarioBase: 3200,
+    avisoPrevioIndenizado: true,
+    projetarAvisoPrevio: true,
+    decimoTerceiroAnosAnterioresQuitado: false,
+  };
+  form.jornadaAdicionais.incluirVerbasMerito = true;
+  form.jornadaAdicionais.adicionalRisco = 'insalubridade_20';
+  form.indenizacoesMultas.danosMorais = 5000;
+  form.liquidacaoHonorarios = {
+    ...form.liquidacaoHonorarios,
+    dataBaseLiquidacao: '2026-11-01',
+    regimeAtualizacao: 'adc58_stf',
+    indiceCorrecao: 'SELIC',
+    correcaoAcumuladaPct: 6.73, // número quebrado para estressar rateio sem resíduo!
+    jurosMoraMensalPct: 0.5,
+    mesesJurosMora: 3,
+    honorariosSucumbenciaPct: 10,
+    isolarInssPatronal: true,
+    isolarFgtsDepositado: true,
+  };
+
+  const res = calculateTrabalhistaLiquidation(form);
+  const pje = buildPjeCalcSummaryData(form, res);
+
+  // Metadados parseados corretamente
+  assert.equal(pje.numeroProcesso, '0001234-98.2025.5.15.0001');
+  assert.equal(pje.reclamante, 'MARIA EXEMPLO DA SILVA');
+  assert.equal(pje.reclamado, 'COMÉRCIO FICTÍCIO EXEMPLO LTDA');
+
+  // Rateio de correção e juros fecha rigorosamente no centavo (sem resíduo)
+  assert.equal(pje.totalValorCorrigidoCents, res.principalBrutoCents + res.correcaoMonetariaCents);
+  assert.equal(pje.totalJurosCents, res.jurosMoraCents);
+  assert.equal(pje.totalBrutoReclamanteCents, res.totalAtualizadoCents);
+
+  // Quadro Esquerdo (Créditos e Descontos) fecha exatamente no líquido
+  assert.equal(
+    pje.creditosVerbasCents + pje.creditosFgtsCents + pje.creditosIndenizacoesCents,
+    pje.brutoDevidoReclamanteCents
+  );
+  assert.equal(
+    pje.brutoDevidoReclamanteCents - pje.totalDescontosReclamanteCents,
+    pje.liquidoDevidoReclamanteCents
+  );
+  assert.equal(pje.liquidoDevidoReclamanteCents, res.creditoLiquidoReclamanteCents);
+
+  // Quadro Direito (Débitos do Reclamado por Credor + Custas 2%) fecha exatamente
+  assert.equal(
+    pje.subtotalDebitosReclamadoCents + pje.custasJudiciaisCents,
+    pje.totalDevidoReclamadoCents
+  );
+  assert.ok(pje.percentualRemuneratoriasTributaveis > 0 && pje.percentualRemuneratoriasTributaveis <= 100);
+
+  // HTML pronto para A4 paisagem com todas as seções oficiais
+  const html = buildPjeCalcPrintableHtml(form, res, {
+    id: 'audit-pje-1',
+    fileHashSha256: 'c'.repeat(64),
+    fileName: 'sentenca_pje.pdf',
+    fileSizeBytes: 120000,
+    promptVersion: TRABALHISTA_PROMPT_VERSION,
+    engine: 'gemini',
+    modelUsed: 'gemini-3.5-flash-lite',
+    extractedAt: '2026-11-01T12:00:00.000Z',
+    fieldsExtractedCount: 10,
+    fieldsNeedsReviewCount: 0,
+    conflictsCount: 0,
+    manualOverrides: [],
+  });
+  assert.ok(html.includes('size: A4 landscape'));
+  assert.ok(html.includes('PLANILHA DE CÁLCULO'));
+  assert.ok(html.includes('Resumo do Cálculo'));
+  assert.ok(html.includes('Descrição de Créditos e Descontos do Reclamante'));
+  assert.ok(html.includes('Descrição de Débitos do Reclamado por Credor'));
+  assert.ok(html.includes('Critério de Cálculo e Fundamentação Legal'));
+  assert.ok(html.includes('c'.repeat(64)));
 });
