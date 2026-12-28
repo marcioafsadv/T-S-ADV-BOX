@@ -35,6 +35,10 @@ export interface PjeCalcReportData {
   numeroCalculo: string;
   reclamante: string;
   reclamado: string;
+  comarca: string;
+  vara: string;
+  advogados: string;
+  valorCausaCents: Cents | null;
   periodoCalculo: string;
   dataAdmissaoBr: string;
   dataDemissaoBr: string;
@@ -187,8 +191,22 @@ export function buildPjeCalcSummaryData(
   form: TrabalhistaFormValues,
   result: TrabalhistaLiquidationResult
 ): PjeCalcReportData {
-  const { contratoRescisao: a, liquidacaoHonorarios: e } = form;
+  const { dadosProcessuais: dp, contratoRescisao: a, liquidacaoHonorarios: e } = form;
   const parsed = parseIdentificacaoPartes(a.identificacao);
+  const numeroProcesso = dp?.numeroProcesso?.trim() || parsed.numeroProcesso;
+  const reclamante = dp?.reclamante?.trim()
+    ? dp.reclamante.trim().toUpperCase()
+    : parsed.reclamante;
+  const reclamado = dp?.reclamada?.trim()
+    ? dp.reclamada.trim().toUpperCase()
+    : parsed.reclamado;
+  const comarca = dp?.comarca?.trim() || '';
+  const vara = dp?.vara?.trim() || '';
+  const advogados = dp?.advogados?.trim() || '';
+  const valorCausaCents =
+    dp?.valorCausa !== null && dp?.valorCausa !== undefined && dp.valorCausa > 0
+      ? Math.round(dp.valorCausa * 100)
+      : null;
 
   const principalLines = result.linhas.filter(
     (l) => l.grupo === 'rescisoria' || l.grupo === 'fgts_multas' || l.grupo === 'merito'
@@ -287,7 +305,7 @@ export function buildPjeCalcSummaryData(
   }
 
   return {
-    numeroProcesso: parsed.numeroProcesso,
+    numeroProcesso,
     numeroCalculo: String(
       Math.abs(
         `${a.dataAdmissao}${a.dataDemissao}${result.totalGeralLiquidadoCents}`
@@ -295,8 +313,12 @@ export function buildPjeCalcSummaryData(
           .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 9999, 100)
       )
     ),
-    reclamante: parsed.reclamante,
-    reclamado: parsed.reclamado,
+    reclamante,
+    reclamado,
+    comarca,
+    vara,
+    advogados,
+    valorCausaCents,
     periodoCalculo: `${formatIsoBr(a.dataAdmissao)} a ${formatIsoBr(a.dataDemissao)}`,
     dataAdmissaoBr: formatIsoBr(a.dataAdmissao),
     dataDemissaoBr: formatIsoBr(a.dataDemissao),
@@ -587,10 +609,20 @@ export function buildPjeCalcPrintableHtml(
     <div class="party-meta">
       <div class="party-row">
         <span>Reclamante: <strong>${escapeHtml(data.reclamante)}</strong></span>
+        ${data.vara ? `<span>Vara: <strong>${escapeHtml(data.vara)}</strong></span>` : ''}
       </div>
       <div class="party-row">
         <span>Reclamado: <strong>${escapeHtml(data.reclamado)}</strong></span>
+        ${data.comarca ? `<span>Comarca: <strong>${escapeHtml(data.comarca)}</strong></span>` : ''}
       </div>
+      ${
+        data.advogados || data.valorCausaCents !== null
+          ? `<div class="party-row">
+        ${data.advogados ? `<span>Advogado(s): <strong>${escapeHtml(data.advogados)}</strong></span>` : '<span></span>'}
+        ${data.valorCausaCents !== null ? `<span>Valor da Causa: <strong>R$ ${formatNumberPje(data.valorCausaCents)}</strong></span>` : ''}
+      </div>`
+          : ''
+      }
       <div class="party-row">
         <span>Período do Cálculo: <strong>${escapeHtml(data.periodoCalculo)}</strong></span>
         <span>Projeção Aviso: <strong>${escapeHtml(formatIsoBr(result.dataFinalProjetada))}</strong></span>

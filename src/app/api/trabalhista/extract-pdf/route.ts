@@ -120,6 +120,15 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
   "tipoDocumento": "sentenca_acordao|peticao_inicial|trct_holerite|outro",
   "verbasDeferidas": ["Lista curta das verbas deferidas no dispositivo (ex: 'Adicional noturno', 'Acúmulo de função 30%')"],
   "verbasIndeferidas": ["Lista curta das verbas julgadas improcedentes/indeferidas (ex: 'Danos morais', 'Diferenças salariais')"],
+  "dadosProcessuais": {
+    "reclamante": { "value": "string|null (Nome completo do reclamante / autor)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "reclamada": { "value": "string|null (Razão social ou nome completo do reclamado / réu principal)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "numeroProcesso": { "value": "string|null (Número CNJ completo ex: 0010208-55.2024.5.15.0003)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "comarca": { "value": "string|null (Comarca / Cidade-UF / TRT ex: Sorocaba/SP - TRT 15ª Região)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "vara": { "value": "string|null (Vara do Trabalho ex: 3ª Vara do Trabalho de Sorocaba)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "advogados": { "value": "string|null (Nome(s) e OAB(s) do(s) advogado(s) do reclamante se constar)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "valorCausa": { "value": "number|null (Valor dado à causa na inicial/sentença em R$)", "confidence": 0, "source_quote": null, "needs_review": false }
+  },
   "contratoRescisao": {
     "identificacao": { "value": "string|null", "confidence": 0, "source_quote": null, "needs_review": false },
     "dataAdmissao": { "value": "YYYY-MM-DD|null", "confidence": 0, "source_quote": null, "needs_review": true },
@@ -283,6 +292,10 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
   }
 
   const cnj = text.match(/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/)?.[0] || null;
+  const reclMatch = text.match(/reclamante\s*[:\-]\s*([^\n\r;]{3,100})/i);
+  const rcdaMatch = text.match(/reclamad[ao]\s*[:\-]\s*([^\n\r;]{3,100})/i);
+  const varaMatch = text.match(/(\d+[ªa]?\s+vara\s+do\s+trabalho[^\n\r,]{0,60})/i);
+  const valorCausaMatch = text.match(/valor\s+da\s+causa[^R$]{0,25}R\$\s*([\d.]+,\d{2})/i);
   const admMatch = text.match(/admiss[ãa]o[^0-9]{0,25}(\d{2}\/\d{2}\/\d{4})/i);
   const demMatch = text.match(/(?:demiss[ãa]o|dispensa|sa[íi]da)[^0-9]{0,25}(\d{2}\/\d{2}\/\d{4})/i);
   const salMatches = Array.from(
@@ -319,6 +332,48 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
     tipoDocumento,
     verbasDeferidas,
     verbasIndeferidas,
+    dadosProcessuais: {
+      reclamante: {
+        value: reclMatch?.[1]?.trim() || null,
+        confidence: reclMatch ? 0.85 : 0,
+        source_quote: reclMatch ? reclMatch[0].slice(0, 120) : null,
+        needs_review: !reclMatch,
+        conflict: false,
+        conflict_note: null,
+      },
+      reclamada: {
+        value: rcdaMatch?.[1]?.trim() || null,
+        confidence: rcdaMatch ? 0.85 : 0,
+        source_quote: rcdaMatch ? rcdaMatch[0].slice(0, 120) : null,
+        needs_review: !rcdaMatch,
+        conflict: false,
+        conflict_note: null,
+      },
+      numeroProcesso: {
+        value: cnj,
+        confidence: cnj ? 0.95 : 0,
+        source_quote: cnj,
+        needs_review: false,
+        conflict: false,
+        conflict_note: null,
+      },
+      vara: {
+        value: varaMatch?.[1]?.trim() || null,
+        confidence: varaMatch ? 0.85 : 0,
+        source_quote: varaMatch ? varaMatch[1].slice(0, 120) : null,
+        needs_review: false,
+        conflict: false,
+        conflict_note: null,
+      },
+      valorCausa: {
+        value: valorCausaMatch ? parsePt(valorCausaMatch[1]) : null,
+        confidence: valorCausaMatch ? 0.8 : 0,
+        source_quote: valorCausaMatch ? valorCausaMatch[0].slice(0, 120) : null,
+        needs_review: false,
+        conflict: false,
+        conflict_note: null,
+      },
+    },
     contratoRescisao: {
       identificacao: {
         value: cnj ? `Processo ${cnj}` : null,
@@ -483,6 +538,7 @@ function summarizePayloadCounts(payload: TrabalhistaPdfAutofillPayload) {
     }
   };
 
+  walk(payload.dadosProcessuais as Record<string, unknown> | undefined);
   walk(payload.contratoRescisao as Record<string, unknown> | undefined);
   walk(payload.jornadaAdicionais as Record<string, unknown> | undefined);
   walk(payload.indenizacoesMultas as Record<string, unknown> | undefined);

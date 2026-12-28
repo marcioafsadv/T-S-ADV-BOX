@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Plus,
   Upload,
@@ -22,6 +23,9 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
+  Calculator,
+  Printer,
+  ExternalLink,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl } from '@/lib/businessDays';
@@ -33,6 +37,14 @@ import {
   serializeFolderProfile,
   type ClientFolderProfile,
 } from '@/lib/clientFolderProfile';
+import {
+  deleteSavedCalculation,
+  extractCalculationsFromFolder,
+  setPendingCalculationToOpen,
+  type SavedTrabalhistaCalculation,
+} from '@/lib/trabalhista/calculationHistory';
+import { calculateTrabalhistaLiquidation, formatCentsBRL } from '@/lib/trabalhista/calculatorEngine';
+import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
 import type { ClientFolder, ClienteCadastrado, FolderChecklistItem, FolderFileItem } from '@/lib/types';
 
 const STORAGE_KEY = 'ts_advbox_client_folders_v1';
@@ -188,11 +200,14 @@ function computeStandardName(
 }
 
 export default function PastaClienteOrganizer() {
+  const router = useRouter();
   const [folders, setFolders] = useState<ClientFolder[]>([]);
   const [clients, setClients] = useState<ClienteCadastrado[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
+  const [pjePreviewHtml, setPjePreviewHtml] = useState<string | null>(null);
+  const [calcRefreshTick, setCalcRefreshTick] = useState(0);
 
   // Guardamos objetos File reais em memória durante a sessão para permitir download renomeado!
   const fileBlobsRef = useRef<Map<string, File>>(new Map());
@@ -675,6 +690,67 @@ export default function PastaClienteOrganizer() {
     if (!selectedFolder) return [];
     return selectedFolder.checklist.filter((c) => !c.checked);
   }, [selectedFolder]);
+
+  const folderSavedCalculations = useMemo(() => {
+    void calcRefreshTick;
+    if (!selectedFolder) return [];
+    return extractCalculationsFromFolder(selectedFolder);
+  }, [selectedFolder, calcRefreshTick]);
+
+  const folderDocumentFiles = useMemo(() => {
+    if (!selectedFolder) return [];
+    return (selectedFolder.files || []).filter((f) => f.kind !== 'clt_calculation');
+  }, [selectedFolder]);
+
+  const handlePreviewSavedCalc = (calc: SavedTrabalhistaCalculation) => {
+    const res = calculateTrabalhistaLiquidation(calc.form);
+    const html = buildPjeCalcPrintableHtml(calc.form, res, calc.auditLog);
+    setPjePreviewHtml(html);
+  };
+
+  const handlePrintPreviewHtml = (html: string) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      return;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      }
+    }, 250);
+  };
+
+  const handleReopenCalculation = (calc: SavedTrabalhistaCalculation) => {
+    setPendingCalculationToOpen(calc);
+    router.push('/advogado/calculadoras');
+  };
+
+  const handleDeleteFolderCalc = async (calc: SavedTrabalhistaCalculation) => {
+    if (!selectedFolder) return;
+    await deleteSavedCalculation(calc.id, selectedFolder.id);
+    const nextFiles = (selectedFolder.files || []).filter((f) => f.id !== `clt-calc-${calc.id}`);
+    setFolders((prev) =>
+      prev.map((f) => (f.id === selectedFolder.id ? { ...f, files: nextFiles } : f))
+    );
+    setCalcRefreshTick((t) => t + 1);
+  };
 
   const whatsAppMessage = useMemo(() => {
     if (!selectedFolder) return '';
@@ -1569,7 +1645,7 @@ export default function PastaClienteOrganizer() {
                       </div>
                     </div>
 
-                    {selectedFolder.files.length === 0 ? (
+                    {folderDocumentFiles.length === 0 ? (
                       <div
                         onClick={() => fileInputRef.current?.click()}
                         className="p-8 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl text-center cursor-pointer hover:border-[#b8975a] transition-colors"
@@ -1584,7 +1660,7 @@ export default function PastaClienteOrganizer() {
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        {selectedFolder.files.map((fileItem) => (
+                        {folderDocumentFiles.map((fileItem) => (
                           <div
                             key={fileItem.id}
                             className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
@@ -1622,6 +1698,105 @@ export default function PastaClienteOrganizer() {
                               <button
                                 onClick={() => handleRemoveFile(fileItem.id)}
                                 title="Remover arquivo"
+                                className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Histórico de Cálculos Trabalhistas (PJe-Calc) salvos nesta Pasta */}
+                  <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Calculator className="h-4 w-4 text-[#b8975a]" />
+                        <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                          Histórico de Cálculos Trabalhistas (PJe-Calc)
+                        </h3>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                          {folderSavedCalculations.length} salvo(s)
+                        </span>
+                      </div>
+                      <Link
+                        href="/advogado/calculadoras"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>Novo Cálculo CLT</span>
+                      </Link>
+                    </div>
+
+                    {folderSavedCalculations.length === 0 ? (
+                      <div className="p-5 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                        Nenhum cálculo salvo na pasta deste cliente ainda. Ao salvar na <strong>Calculadora Trabalhista</strong>, o histórico e a Planilha PJe-Calc aparecem aqui automaticamente.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {folderSavedCalculations.map((calc) => (
+                          <div
+                            key={calc.id}
+                            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  {calc.title}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-mono">
+                                  {new Date(calc.savedAt).toLocaleString('pt-BR')}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                                {calc.dadosProcessuais?.reclamada && (
+                                  <span>
+                                    <strong>Reclamada:</strong> {calc.dadosProcessuais.reclamada}
+                                  </span>
+                                )}
+                                {calc.dadosProcessuais?.vara && (
+                                  <span>
+                                    <strong>Vara:</strong> {calc.dadosProcessuais.vara}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] pt-0.5">
+                                <span className="text-slate-600 dark:text-slate-300">
+                                  Bruto: <strong>{formatCentsBRL(calc.summary.brutoReclamanteCents)}</strong>
+                                </span>
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                  Líquido: <strong>{formatCentsBRL(calc.summary.liquidoReclamanteCents)}</strong>
+                                </span>
+                                <span className="text-slate-900 dark:text-white">
+                                  Total Reclamado:{' '}
+                                  <strong>{formatCentsBRL(calc.summary.totalDevidoReclamadoCents)}</strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handlePreviewSavedCalc(calc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
+                              >
+                                <Printer className="h-3.5 w-3.5" />
+                                <span>Planilha PJe-Calc</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleReopenCalculation(calc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                <span>Reabrir</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteFolderCalc(calc)}
+                                title="Remover do histórico"
                                 className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1801,6 +1976,44 @@ export default function PastaClienteOrganizer() {
                 Criar Pasta com Checklist
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Visualização & Impressão da Planilha PJe-Calc salva na Pasta */}
+      {pjePreviewHtml && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl w-full max-w-6xl h-[90vh] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
+              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Printer className="h-4 w-4 text-[#b8975a]" />
+                <span>Planilha de Cálculo PJe-Calc — Pasta de {selectedFolder?.client_name}</span>
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handlePrintPreviewHtml(pjePreviewHtml)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Imprimir / Salvar PDF (A4 Paisagem)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPjePreviewHtml(null)}
+                  className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-200 dark:bg-slate-950 p-3 overflow-hidden">
+              <iframe
+                title="Planilha PJe-Calc salva na pasta"
+                srcDoc={pjePreviewHtml}
+                className="w-full h-full rounded-xl bg-white shadow-lg border border-slate-300"
+              />
+            </div>
           </div>
         </div>
       )}

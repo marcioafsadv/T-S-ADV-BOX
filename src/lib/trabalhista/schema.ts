@@ -8,7 +8,7 @@ import { z } from 'zod';
  * ============================================================================
  */
 
-export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.3.0';
+export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.4.0';
 
 export const TipoDocumentoCltSchema = z.enum([
   'sentenca_acordao',
@@ -103,6 +103,21 @@ export const FGTS_RESCISORIO_DEFAULT_LINE_IDS: RescisoriaLineId[] = [
 
 const IsoDateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD');
 const YearMonthStringSchema = z.string().regex(/^\d{4}-\d{2}$/, 'Competência deve estar em YYYY-MM');
+
+/** Dados Processuais do Cálculo (cabeçalho estilo PJe-Calc, integrado ao cadastro de clientes e pasta) */
+export const DadosProcessuaisSchema = z.object({
+  reclamante: z.string().default(''),
+  reclamada: z.string().default(''),
+  numeroProcesso: z.string().default(''),
+  comarca: z.string().default(''),
+  vara: z.string().default(''),
+  advogados: z.string().default(''),
+  valorCausa: z.number().min(0).nullable().default(null),
+  linkedClientId: z.string().nullable().optional().default(null),
+  linkedFolderId: z.string().nullable().optional().default(null),
+  linkedLawsuitId: z.string().nullable().optional().default(null),
+});
+export type DadosProcessuais = z.infer<typeof DadosProcessuaisSchema>;
 
 /** Leque (a): Contrato e Rescisão */
 export const ContratoRescisaoSchema = z.object({
@@ -220,6 +235,18 @@ export const LiquidacaoHonorariosSchema = z.object({
 
 /** Schema completo da Calculadora Trabalhista (Fonte Única de Verdade) */
 export const TrabalhistaFormSchema = z.object({
+  dadosProcessuais: DadosProcessuaisSchema.default({
+    reclamante: '',
+    reclamada: '',
+    numeroProcesso: '',
+    comarca: '',
+    vara: '',
+    advogados: '',
+    valorCausa: null,
+    linkedClientId: null,
+    linkedFolderId: null,
+    linkedLawsuitId: null,
+  }),
   contratoRescisao: ContratoRescisaoSchema,
   jornadaAdicionais: JornadaAdicionaisSchema,
   diferencasAbatimentos: DiferencasAbatimentosSchema,
@@ -269,6 +296,17 @@ export const TrabalhistaPdfAutofillPayloadSchema = z.object({
   tipoDocumento: TipoDocumentoCltSchema.optional().default('outro'),
   verbasDeferidas: z.array(z.string()).optional().default([]),
   verbasIndeferidas: z.array(z.string()).optional().default([]),
+  dadosProcessuais: z
+    .object({
+      reclamante: makeAiFieldSchema(z.string()).optional(),
+      reclamada: makeAiFieldSchema(z.string()).optional(),
+      numeroProcesso: makeAiFieldSchema(z.string()).optional(),
+      comarca: makeAiFieldSchema(z.string()).optional(),
+      vara: makeAiFieldSchema(z.string()).optional(),
+      advogados: makeAiFieldSchema(z.string()).optional(),
+      valorCausa: makeAiFieldSchema(z.number().min(0)).optional(),
+    })
+    .optional(),
   contratoRescisao: z
     .object({
       identificacao: makeAiFieldSchema(z.string()).optional(),
@@ -362,6 +400,13 @@ export const CRITICAL_FIELD_PATHS = new Set<string>([
 ]);
 
 export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
+  'dadosProcessuais.reclamante': 'Reclamante',
+  'dadosProcessuais.reclamada': 'Reclamada',
+  'dadosProcessuais.numeroProcesso': 'Número do Processo',
+  'dadosProcessuais.comarca': 'Comarca',
+  'dadosProcessuais.vara': 'Vara do Trabalho',
+  'dadosProcessuais.advogados': 'Nome dos Advogados',
+  'dadosProcessuais.valorCausa': 'Valor da Causa',
   'contratoRescisao.identificacao': 'Identificação do Cálculo',
   'contratoRescisao.dataAdmissao': 'Data de Admissão',
   'contratoRescisao.dataDemissao': 'Data de Demissão',
@@ -445,6 +490,18 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
   const admDay = String(Math.min(28, d)).padStart(2, '0');
 
   return {
+    dadosProcessuais: {
+      reclamante: '',
+      reclamada: '',
+      numeroProcesso: '',
+      comarca: '',
+      vara: '',
+      advogados: '',
+      valorCausa: null,
+      linkedClientId: null,
+      linkedFolderId: null,
+      linkedLawsuitId: null,
+    },
     contratoRescisao: {
       identificacao: '',
       dataAdmissao: `${admYear}-${admMonth}-${admDay}`,

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Briefcase,
   Clock,
@@ -24,6 +24,12 @@ import {
   Scale,
   Info,
   FileCheck2,
+  Save,
+  History,
+  FolderCheck,
+  UserCheck,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   MOTIVO_DESLIGAMENTO_LABELS,
@@ -65,6 +71,20 @@ import {
   type LiquidationGroup,
 } from '@/lib/trabalhista/calculatorEngine';
 import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
+import {
+  consumePendingCalculationToOpen,
+  deleteSavedCalculation,
+  findMatchingUnifiedClient,
+  loadAllSavedCalculations,
+  saveCalculationToClientFolder,
+  type SavedTrabalhistaCalculation,
+} from '@/lib/trabalhista/calculationHistory';
+import {
+  loadUnifiedClientDirectory,
+  type UnifiedClientLawsuit,
+  type UnifiedClientRecord,
+} from '@/lib/unifiedClientDirectory';
+import { readOfficeConfigLocal } from '@/lib/officeConfig';
 import { parseMoneyInput } from '@/lib/retainerPlans';
 
 type LequeId = 'A' | 'B' | 'C' | 'D' | 'E';
@@ -175,6 +195,124 @@ export default function CalculadoraTrabalhista() {
   const [seguroDuplicidadeConfirmada, setSeguroDuplicidadeConfirmada] = useState(false);
   const [pjePreviewHtml, setPjePreviewHtml] = useState<string | null>(null);
 
+  // Integração com Diretório Unificado de Clientes, Dados Processuais e Histórico na Pasta do Cliente
+  const [clientDirectory, setClientDirectory] = useState<UnifiedClientRecord[]>([]);
+  const [selectedClientKey, setSelectedClientKey] = useState('');
+  const [selectedLawsuitId, setSelectedLawsuitId] = useState('');
+  const [autoMatchedClientBanner, setAutoMatchedClientBanner] = useState<string | null>(null);
+  const [showDadosProcessuais, setShowDadosProcessuais] = useState(true);
+  const [currentSavedCalcId, setCurrentSavedCalcId] = useState<string | null>(null);
+  const [savingToFolder, setSavingToFolder] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [savedHistory, setSavedHistory] = useState<SavedTrabalhistaCalculation[]>([]);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [defaultOfficeLawyers, setDefaultOfficeLawyers] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      const [dir, list] = await Promise.all([
+        loadUnifiedClientDirectory().catch(() => [] as UnifiedClientRecord[]),
+        loadAllSavedCalculations().catch(() => [] as SavedTrabalhistaCalculation[]),
+      ]);
+      if (!active) return;
+      setClientDirectory(dir);
+      setSavedHistory(list);
+
+      const officeCfg = readOfficeConfigLocal();
+      const lawyersStr = officeCfg.partners_representation || officeCfg.lawyer_name || '';
+      setDefaultOfficeLawyers(lawyersStr);
+
+      const pending = consumePendingCalculationToOpen();
+      if (pending?.form) {
+        setForm(pending.form);
+        setAuditLog(pending.auditLog || null);
+        setCurrentSavedCalcId(pending.id);
+        setAutoMatchedClientBanner(`Cálculo reaberto da Pasta de ${pending.clientName}`);
+      } else if (lawyersStr) {
+        setForm((prev) =>
+          prev.dadosProcessuais.advogados
+            ? prev
+            : {
+                ...prev,
+                dadosProcessuais: {
+                  ...prev.dadosProcessuais,
+                  advogados: lawyersStr,
+                },
+              }
+        );
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectedClientRecord = useMemo(
+    () => clientDirectory.find((c) => c.key === selectedClientKey) || null,
+    [clientDirectory, selectedClientKey]
+  );
+
+  const applyClientAndLawsuitToForm = (
+    client: UnifiedClientRecord,
+    lawsuit: UnifiedClientLawsuit | null
+  ) => {
+    setSelectedClientKey(client.key);
+    setSelectedLawsuitId(lawsuit?.id || '');
+    const reclamadaInferred =
+      lawsuit?.passive_parties ||
+      client.opposingParty ||
+      '';
+    const numeroProc = lawsuit?.process_number || '';
+    const comarcaVal = lawsuit?.comarca || '';
+    const varaVal = lawsuit?.court || '';
+    const valorCausaVal =
+      lawsuit?.value_of_cause !== null && lawsuit?.value_of_cause !== undefined
+        ? Number(lawsuit.value_of_cause)
+        : null;
+
+    setForm((prev) => ({
+      ...prev,
+      dadosProcessuais: {
+        ...prev.dadosProcessuais,
+        reclamante: client.fullName || prev.dadosProcessuais.reclamante,
+        reclamada: reclamadaInferred || prev.dadosProcessuais.reclamada,
+        numeroProcesso: numeroProc || prev.dadosProcessuais.numeroProcesso,
+        comarca: comarcaVal || prev.dadosProcessuais.comarca,
+        vara: varaVal || prev.dadosProcessuais.vara,
+        advogados: prev.dadosProcessuais.advogados || defaultOfficeLawyers,
+        valorCausa: valorCausaVal ?? prev.dadosProcessuais.valorCausa,
+        linkedClientId: client.clientId || null,
+        linkedFolderId: client.folderId || null,
+        linkedLawsuitId: lawsuit?.id || null,
+      },
+      contratoRescisao: {
+        ...prev.contratoRescisao,
+        identificacao:
+          numeroProc
+            ? `${client.fullName}${reclamadaInferred ? ` x ${reclamadaInferred}` : ''} — ${numeroProc}`
+            : client.fullName,
+      },
+    }));
+    setAutoMatchedClientBanner(
+      client.folderId
+        ? `Vinculado ao cliente ${client.fullName} (Pasta existente localizada)`
+        : `Vinculado ao cliente ${client.fullName} (uma Pasta Trabalhista será criada ao salvar)`
+    );
+  };
+
+  const handleLoadFromHistory = (calc: SavedTrabalhistaCalculation) => {
+    setForm(calc.form);
+    setAuditLog(calc.auditLog || null);
+    setCurrentSavedCalcId(calc.id);
+    setAiFieldStates({});
+    setAiResumo(null);
+    setAiConflicts([]);
+    setAutoMatchedClientBanner(`Cálculo carregado do histórico (${calc.clientName})`);
+    setShowHistoryModal(false);
+  };
+
   // Assistente rápido de apuração de horas noturnas por competência (Leque B)
   const [showNightAssistant, setShowNightAssistant] = useState(false);
   const [newExcludedDate, setNewExcludedDate] = useState('');
@@ -220,6 +358,38 @@ export default function CalculadoraTrabalhista() {
 
   // Motor determinístico puro (centavos inteiros)
   const result = useMemo(() => calculateTrabalhistaLiquidation(form), [form]);
+
+  const handleSaveToClientFolder = async () => {
+    setSavingToFolder(true);
+    setSaveFeedback(null);
+    try {
+      const savedRes = await saveCalculationToClientFolder({
+        form,
+        result,
+        auditLog,
+        existingCalcId: currentSavedCalcId,
+      });
+      setCurrentSavedCalcId(savedRes.saved.id);
+      setForm((prev) => ({
+        ...prev,
+        dadosProcessuais: {
+          ...prev.dadosProcessuais,
+          linkedFolderId: savedRes.folderId,
+        },
+      }));
+      const refreshed = await loadAllSavedCalculations();
+      setSavedHistory(refreshed);
+      const folderMsg = savedRes.folderCreated
+        ? `Nova Pasta Trabalhista criada e cálculo salvo para ${savedRes.saved.clientName}!`
+        : `Cálculo salvo no histórico da Pasta de ${savedRes.saved.clientName}!`;
+      setSaveFeedback(folderMsg);
+      setTimeout(() => setSaveFeedback(null), 5000);
+    } catch (err: unknown) {
+      setExtractError(err instanceof Error ? err.message : 'Erro ao salvar cálculo na Pasta do Cliente.');
+    } finally {
+      setSavingToFolder(false);
+    }
+  };
 
   const pendingCriticalFields = useMemo(
     () => getPendingCriticalReviewFields(aiFieldStates),
@@ -318,7 +488,62 @@ export default function CalculadoraTrabalhista() {
         throw new Error(`Validação Zod falhou: ${applied.validationErrors.join('; ')}`);
       }
 
-      setForm(applied.nextForm);
+      // Reconhecimento automático: cruza Reclamante ou CNJ extraído do PDF com o Diretório Unificado
+      let enrichedForm = applied.nextForm;
+      const matched = findMatchingUnifiedClient(clientDirectory, {
+        reclamante: enrichedForm.dadosProcessuais.reclamante,
+        numeroProcesso: enrichedForm.dadosProcessuais.numeroProcesso,
+      });
+      if (matched) {
+        setSelectedClientKey(matched.client.key);
+        setSelectedLawsuitId(matched.lawsuit?.id || '');
+        enrichedForm = {
+          ...enrichedForm,
+          dadosProcessuais: {
+            ...enrichedForm.dadosProcessuais,
+            reclamante: enrichedForm.dadosProcessuais.reclamante || matched.client.fullName,
+            reclamada:
+              enrichedForm.dadosProcessuais.reclamada ||
+              matched.lawsuit?.passive_parties ||
+              matched.client.opposingParty ||
+              '',
+            numeroProcesso:
+              enrichedForm.dadosProcessuais.numeroProcesso ||
+              matched.lawsuit?.process_number ||
+              '',
+            comarca:
+              enrichedForm.dadosProcessuais.comarca || matched.lawsuit?.comarca || '',
+            vara: enrichedForm.dadosProcessuais.vara || matched.lawsuit?.court || '',
+            advogados: enrichedForm.dadosProcessuais.advogados || defaultOfficeLawyers,
+            valorCausa:
+              enrichedForm.dadosProcessuais.valorCausa ??
+              (matched.lawsuit?.value_of_cause ? Number(matched.lawsuit.value_of_cause) : null),
+            linkedClientId: matched.client.clientId || null,
+            linkedFolderId: matched.client.folderId || null,
+            linkedLawsuitId: matched.lawsuit?.id || null,
+          },
+        };
+        setAutoMatchedClientBanner(
+          matched.client.folderId
+            ? `Cliente reconhecido automaticamente via PDF: ${matched.client.fullName} (Pasta vinculada!)`
+            : `Cliente reconhecido automaticamente via PDF: ${matched.client.fullName}`
+        );
+      } else {
+        enrichedForm = {
+          ...enrichedForm,
+          dadosProcessuais: {
+            ...enrichedForm.dadosProcessuais,
+            advogados: enrichedForm.dadosProcessuais.advogados || defaultOfficeLawyers,
+          },
+        };
+        if (enrichedForm.dadosProcessuais.reclamante) {
+          setAutoMatchedClientBanner(
+            `Dados processuais extraídos do PDF para ${enrichedForm.dadosProcessuais.reclamante} — clique em "Salvar na Pasta" para criar o dossiê.`
+          );
+        }
+      }
+
+      setForm(enrichedForm);
       setAiFieldStates(applied.fieldStates);
       setAiTipoDocumento(applied.tipoDocumento);
       setAiVerbasDeferidas(applied.verbasDeferidas);
@@ -851,6 +1076,259 @@ export default function CalculadoraTrabalhista() {
         )}
       </div>
 
+      {/* ==================== 1B. DADOS PROCESSUAIS DO CÁLCULO (PADRÃO PJe-CALC + DIRETÓRIO DE CLIENTES) ==================== */}
+      <div className="no-print bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <Scale className="h-4 w-4 text-[#b8975a]" />
+            <h2 className="text-xs sm:text-sm font-serif font-bold text-slate-900 dark:text-white">
+              Dados Processuais do Cálculo (Cabeçalho PJe-Calc &amp; Vínculo com Pasta do Cliente)
+            </h2>
+            {form.dadosProcessuais.linkedFolderId && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                <FolderCheck className="h-3 w-3" />
+                <span>Pasta vinculada</span>
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowDadosProcessuais((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            <span>{showDadosProcessuais ? 'Recolher' : 'Expandir'}</span>
+            {showDadosProcessuais ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+
+        {showDadosProcessuais && (
+          <div className="p-4 space-y-3.5">
+            {/* Seletor unificado: reconhece clientes já cadastrados em qualquer aba */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800">
+              <div className="lg:col-span-7">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Vincular Cliente já cadastrado no T&amp;S ADV BOX ({clientDirectory.length} disponível(is))
+                </label>
+                <select
+                  value={selectedClientKey}
+                  onChange={(e) => {
+                    const key = e.target.value;
+                    if (!key) {
+                      setSelectedClientKey('');
+                      setSelectedLawsuitId('');
+                      return;
+                    }
+                    const found = clientDirectory.find((c) => c.key === key);
+                    if (found) applyClientAndLawsuitToForm(found, found.lawsuits[0] || null);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                >
+                  <option value="">— Selecionar cliente cadastrado (ou preencher via PDF / manual) —</option>
+                  {clientDirectory.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.fullName}
+                      {c.lawsuits.length > 0 ? ` • ${c.lawsuits.length} processo(s)` : ''}
+                      {c.folderId ? ' • Pasta ativa' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="lg:col-span-5">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Processo Ativo Vinculado
+                </label>
+                <select
+                  disabled={!selectedClientRecord || selectedClientRecord.lawsuits.length === 0}
+                  value={selectedLawsuitId}
+                  onChange={(e) => {
+                    if (!selectedClientRecord) return;
+                    const ls =
+                      selectedClientRecord.lawsuits.find((l) => l.id === e.target.value) || null;
+                    applyClientAndLawsuitToForm(selectedClientRecord, ls);
+                  }}
+                  className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700 disabled:opacity-50"
+                >
+                  {!selectedClientRecord || selectedClientRecord.lawsuits.length === 0 ? (
+                    <option value="">Nenhum processo ativo vinculado</option>
+                  ) : (
+                    selectedClientRecord.lawsuits.map((ls) => (
+                      <option key={ls.id} value={ls.id}>
+                        {ls.process_number} {ls.court ? `(${ls.court})` : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              {autoMatchedClientBanner && (
+                <div className="lg:col-span-12 flex items-center gap-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 px-3 py-1.5 rounded-lg">
+                  <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>{autoMatchedClientBanner}</span>
+                </div>
+              )}
+            </div>
+
+            {/* 7 Campos Processuais Obrigatórios */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Reclamante
+                </label>
+                <input
+                  type="text"
+                  value={form.dadosProcessuais.reclamante}
+                  onChange={(e) => updateField('dadosProcessuais', 'reclamante', e.target.value)}
+                  placeholder="Nome completo do Reclamante"
+                  className={`w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.reclamante')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.reclamante']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Reclamada
+                </label>
+                <input
+                  type="text"
+                  value={form.dadosProcessuais.reclamada}
+                  onChange={(e) => updateField('dadosProcessuais', 'reclamada', e.target.value)}
+                  placeholder="Razão Social / Nome da Reclamada"
+                  className={`w-full px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.reclamada')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.reclamada']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Número do Processo (CNJ)
+                </label>
+                <input
+                  type="text"
+                  value={form.dadosProcessuais.numeroProcesso}
+                  onChange={(e) => updateField('dadosProcessuais', 'numeroProcesso', e.target.value)}
+                  placeholder="0000000-00.2025.5.15.0001"
+                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.numeroProcesso')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.numeroProcesso']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500">
+                    Valor da Causa (R$)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateField(
+                        'dadosProcessuais',
+                        'valorCausa',
+                        Math.round(result.totalGeralLiquidadoCents) / 100
+                      )
+                    }
+                    className="text-[9px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                  >
+                    = Total Liquidado
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.dadosProcessuais.valorCausa ?? ''}
+                  onChange={(e) =>
+                    updateField(
+                      'dadosProcessuais',
+                      'valorCausa',
+                      e.target.value.trim() === '' ? null : parseMoneyInput(e.target.value)
+                    )
+                  }
+                  placeholder={formatCentsBRL(result.totalGeralLiquidadoCents)}
+                  className={`w-full px-3 py-2 text-xs font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.valorCausa')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.valorCausa']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Comarca
+                </label>
+                <input
+                  type="text"
+                  value={form.dadosProcessuais.comarca}
+                  onChange={(e) => updateField('dadosProcessuais', 'comarca', e.target.value)}
+                  placeholder="Ex: Sorocaba/SP — TRT 15ª Região"
+                  className={`w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.comarca')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.comarca']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Vara do Trabalho
+                </label>
+                <input
+                  type="text"
+                  value={form.dadosProcessuais.vara}
+                  onChange={(e) => updateField('dadosProcessuais', 'vara', e.target.value)}
+                  placeholder="Ex: 3ª Vara do Trabalho de Sorocaba"
+                  className={`w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.vara')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.vara']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Nome dos Advogados
+                </label>
+                <input
+                  type="text"
+                  value={form.dadosProcessuais.advogados}
+                  onChange={(e) => updateField('dadosProcessuais', 'advogados', e.target.value)}
+                  placeholder="Ex: ANTONIO WASHINGTON DE SOUZA TORRES (OAB/SP 432.030) e MARCIO AUGUSTO FERREIRA DA SILVA (OAB/SP 385.787)"
+                  className={`w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border outline-none ${getInputRingClass('dadosProcessuais.advogados')}`}
+                />
+                <AiFieldMetaBadge
+                  state={aiFieldStates['dadosProcessuais.advogados']}
+                  onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {saveFeedback && (
+        <div className="no-print p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <FolderCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+            <span>{saveFeedback}</span>
+          </span>
+          <button type="button" onClick={() => setSaveFeedback(null)} className="cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* ==================== 2. BARRA DE AÇÕES + 5 BLOCOS TOTAIS ==================== */}
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-slate-500">
@@ -865,7 +1343,13 @@ export default function CalculadoraTrabalhista() {
           <button
             type="button"
             onClick={() => {
-              setForm(buildDefaultTrabalhistaForm());
+              const fresh = buildDefaultTrabalhistaForm();
+              fresh.dadosProcessuais.advogados = defaultOfficeLawyers;
+              setForm(fresh);
+              setSelectedClientKey('');
+              setSelectedLawsuitId('');
+              setCurrentSavedCalcId(null);
+              setAutoMatchedClientBanner(null);
               setAiFieldStates({});
               setBaselineBeforeAi(null);
               setAiTipoDocumento(null);
@@ -880,6 +1364,23 @@ export default function CalculadoraTrabalhista() {
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Novo Cálculo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowHistoryModal(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
+          >
+            <History className="h-3.5 w-3.5 text-[#b8975a]" />
+            <span>Histórico ({savedHistory.length})</span>
+          </button>
+          <button
+            type="button"
+            disabled={savingToFolder}
+            onClick={handleSaveToClientFolder}
+            className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer disabled:opacity-60"
+          >
+            {savingToFolder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            <span>{savingToFolder ? 'Salvando...' : 'Salvar na Pasta'}</span>
           </button>
           <button
             type="button"
@@ -3136,6 +3637,90 @@ export default function CalculadoraTrabalhista() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: HISTÓRICO DE CÁLCULOS SALVOS ==================== */}
+      {showHistoryModal && (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-2xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <History className="h-4 w-4 text-[#b8975a]" />
+                <span>Histórico de Cálculos Trabalhistas Salvos ({savedHistory.length})</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {savedHistory.length === 0 ? (
+              <div className="p-8 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-400">
+                Nenhum cálculo salvo ainda. Clique em <strong>Salvar na Pasta</strong> para registrar o histórico dentro da Pasta do Cliente.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {savedHistory.map((calc) => (
+                  <div
+                    key={calc.id}
+                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {calc.title}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        Salvo em {new Date(calc.savedAt).toLocaleString('pt-BR')}
+                        {calc.dadosProcessuais?.reclamada ? ` • Reclamada: ${calc.dadosProcessuais.reclamada}` : ''}
+                      </span>
+                      <div className="flex flex-wrap gap-3 text-[11px]">
+                        <span>
+                          Bruto: <strong>{formatCentsBRL(calc.summary.brutoReclamanteCents)}</strong>
+                        </span>
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          Líquido: <strong>{formatCentsBRL(calc.summary.liquidoReclamanteCents)}</strong>
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleLoadFromHistory(calc)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 text-[#e2c690] text-[11px] font-bold cursor-pointer"
+                      >
+                        Carregar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const calcRes = calculateTrabalhistaLiquidation(calc.form);
+                          setPjePreviewHtml(buildPjeCalcPrintableHtml(calc.form, calcRes, calc.auditLog));
+                          setShowHistoryModal(false);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#b8975a] text-[#111111] text-[11px] font-bold cursor-pointer"
+                      >
+                        PJe-Calc
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteSavedCalculation(calc.id, calc.folderId);
+                          setSavedHistory((prev) => prev.filter((c) => c.id !== calc.id));
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

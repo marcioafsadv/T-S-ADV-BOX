@@ -49,6 +49,18 @@ export interface AutofillApplyResult {
 
 function cloneForm(form: TrabalhistaFormValues): TrabalhistaFormValues {
   return {
+    dadosProcessuais: {
+      reclamante: form.dadosProcessuais?.reclamante ?? '',
+      reclamada: form.dadosProcessuais?.reclamada ?? '',
+      numeroProcesso: form.dadosProcessuais?.numeroProcesso ?? '',
+      comarca: form.dadosProcessuais?.comarca ?? '',
+      vara: form.dadosProcessuais?.vara ?? '',
+      advogados: form.dadosProcessuais?.advogados ?? '',
+      valorCausa: form.dadosProcessuais?.valorCausa ?? null,
+      linkedClientId: form.dadosProcessuais?.linkedClientId ?? null,
+      linkedFolderId: form.dadosProcessuais?.linkedFolderId ?? null,
+      linkedLawsuitId: form.dadosProcessuais?.linkedLawsuitId ?? null,
+    },
     contratoRescisao: { ...form.contratoRescisao },
     jornadaAdicionais: {
       ...form.jornadaAdicionais,
@@ -226,11 +238,42 @@ export function applyPdfAutofillToSections(
     };
   };
 
+  // Dados Processuais (Reclamante, Reclamada, Processo, Comarca, Vara, Advogados, Valor da Causa)
+  const dp = payload.dadosProcessuais;
+  if (dp) {
+    processField('dadosProcessuais.reclamante', dp.reclamante, (v) => {
+      nextForm.dadosProcessuais.reclamante = v;
+    });
+    processField('dadosProcessuais.reclamada', dp.reclamada, (v) => {
+      nextForm.dadosProcessuais.reclamada = v;
+    });
+    processField('dadosProcessuais.numeroProcesso', dp.numeroProcesso, (v) => {
+      nextForm.dadosProcessuais.numeroProcesso = v;
+    });
+    processField('dadosProcessuais.comarca', dp.comarca, (v) => {
+      nextForm.dadosProcessuais.comarca = v;
+    });
+    processField('dadosProcessuais.vara', dp.vara, (v) => {
+      nextForm.dadosProcessuais.vara = v;
+    });
+    processField('dadosProcessuais.advogados', dp.advogados, (v) => {
+      nextForm.dadosProcessuais.advogados = v;
+    });
+    processField('dadosProcessuais.valorCausa', dp.valorCausa, (v) => {
+      nextForm.dadosProcessuais.valorCausa = v;
+    });
+  }
+
   // Leque (a): Contrato e Rescisão
   const a = payload.contratoRescisao;
   if (a) {
     processField('contratoRescisao.identificacao', a.identificacao, (v) => {
       nextForm.contratoRescisao.identificacao = v;
+      // Fallback: se numeroProcesso não veio separado mas existe CNJ em identificacao, preenche automaticamente
+      if (!nextForm.dadosProcessuais.numeroProcesso) {
+        const cnj = v.match(/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/)?.[0];
+        if (cnj) nextForm.dadosProcessuais.numeroProcesso = cnj;
+      }
     });
     processField('contratoRescisao.dataAdmissao', a.dataAdmissao, (v) => {
       nextForm.contratoRescisao.dataAdmissao = v;

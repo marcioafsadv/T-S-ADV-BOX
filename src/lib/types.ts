@@ -217,6 +217,8 @@ export interface FolderFileItem {
   sizeKb: number;
   checklistItemId: string | null;
   uploadedAt: string;
+  kind?: 'document' | 'clt_calculation';
+  calculationSnapshot?: Record<string, unknown>;
 }
 
 export interface ClientFolder {

@@ -1301,3 +1301,52 @@ test('Planilha de Impressão PJe-Calc (A4 Paisagem): rateio sem resíduo, fecham
   assert.ok(html.includes('Critério de Cálculo e Fundamentação Legal'));
   assert.ok(html.includes('c'.repeat(64)));
 });
+
+test('Dados Processuais via autofill PDF preenchem Reclamante, Reclamada, Processo, Comarca, Vara, Advogados e Valor da Causa na Planilha PJe-Calc', () => {
+  const baseline = buildDefaultTrabalhistaForm('2026-12-28');
+
+  const applied = applyPdfAutofillToSections(baseline, {
+    tipoDocumento: 'sentenca_acordao',
+    verbasDeferidas: ['Saldo de salário', 'Aviso prévio'],
+    verbasIndeferidas: [],
+    dadosProcessuais: {
+      reclamante: { value: 'João da Silva Santos', confidence: 0.98, source_quote: 'Reclamante: João da Silva Santos', needs_review: false },
+      reclamada: { value: 'Transportadora Modelo Ltda', confidence: 0.97, source_quote: 'Reclamada: Transportadora Modelo Ltda', needs_review: false },
+      numeroProcesso: { value: '0010208-55.2024.5.15.0003', confidence: 0.99, source_quote: 'ATOrd 0010208-55.2024.5.15.0003', needs_review: false },
+      comarca: { value: 'Sorocaba/SP — TRT 15ª Região', confidence: 0.95, source_quote: 'Comarca de Sorocaba/SP', needs_review: false },
+      vara: { value: '3ª Vara do Trabalho de Sorocaba', confidence: 0.96, source_quote: '3ª Vara do Trabalho de Sorocaba', needs_review: false },
+      advogados: { value: 'MARCIO AUGUSTO FERREIRA DA SILVA (OAB/SP 385.787)', confidence: 0.94, source_quote: 'Dr. Márcio Silva', needs_review: false },
+      valorCausa: { value: 68469.86, confidence: 0.93, source_quote: 'Valor da causa R$ 68.469,86', needs_review: false },
+    },
+    contratoRescisao: {
+      dataAdmissao: { value: '2023-07-01', confidence: 0.97, source_quote: '01/07/2023', needs_review: false },
+      dataDemissao: { value: '2024-01-10', confidence: 0.97, source_quote: '10/01/2024', needs_review: false },
+      salarioBase: { value: 3900, confidence: 0.95, source_quote: 'R$ 3.900,00', needs_review: false },
+    },
+  });
+
+  assert.equal(applied.valid, true);
+  assert.equal(applied.nextForm.dadosProcessuais.reclamante, 'João da Silva Santos');
+  assert.equal(applied.nextForm.dadosProcessuais.reclamada, 'Transportadora Modelo Ltda');
+  assert.equal(applied.nextForm.dadosProcessuais.numeroProcesso, '0010208-55.2024.5.15.0003');
+  assert.equal(applied.nextForm.dadosProcessuais.comarca, 'Sorocaba/SP — TRT 15ª Região');
+  assert.equal(applied.nextForm.dadosProcessuais.vara, '3ª Vara do Trabalho de Sorocaba');
+  assert.equal(applied.nextForm.dadosProcessuais.valorCausa, 68469.86);
+
+  const calc = calculateTrabalhistaLiquidation(applied.nextForm);
+  const pje = buildPjeCalcSummaryData(applied.nextForm, calc);
+  assert.equal(pje.reclamante, 'JOÃO DA SILVA SANTOS');
+  assert.equal(pje.reclamado, 'TRANSPORTADORA MODELO LTDA');
+  assert.equal(pje.numeroProcesso, '0010208-55.2024.5.15.0003');
+  assert.equal(pje.comarca, 'Sorocaba/SP — TRT 15ª Região');
+  assert.equal(pje.vara, '3ª Vara do Trabalho de Sorocaba');
+  assert.equal(pje.valorCausaCents, 6846986);
+
+  const html = buildPjeCalcPrintableHtml(applied.nextForm, calc, null);
+  assert.ok(html.includes('JOÃO DA SILVA SANTOS'));
+  assert.ok(html.includes('TRANSPORTADORA MODELO LTDA'));
+  assert.ok(html.includes('3ª Vara do Trabalho de Sorocaba'));
+  assert.ok(html.includes('Sorocaba/SP — TRT 15ª Região'));
+  assert.ok(html.includes('68.469,86'));
+  assert.ok(!html.includes('RECLAMANTE (NÃO INFORMADO)'));
+});

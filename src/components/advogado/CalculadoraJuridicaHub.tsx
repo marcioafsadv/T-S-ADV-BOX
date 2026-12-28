@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Scale, Shield, Landmark, Briefcase, Calculator } from 'lucide-react';
 import CalculadoraAtualizacao from '@/components/advogado/CalculadoraAtualizacao';
 import CalculadoraPenal from '@/components/advogado/CalculadoraPenal';
@@ -53,6 +53,23 @@ const CALCULATOR_MODULES: Array<{
 
 export default function CalculadoraJuridicaHub() {
   const [activeArea, setActiveArea] = useState<CalculatorArea>('civel');
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        if (sessionStorage.getItem('ts_advbox_clt_pending_open_calc_v1')) {
+          setActiveArea('trabalhista');
+        }
+      } catch {
+        // ignora
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <main className="flex-grow p-4 sm:p-6 space-y-5 overflow-y-auto">
