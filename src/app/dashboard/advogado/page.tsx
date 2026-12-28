@@ -29,7 +29,11 @@ import {
   RefreshCw,
   FileSignature,
   Search,
-  Copy
+  Copy,
+  Camera,
+  Sparkles,
+  Loader2,
+  Image as ImageIcon
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
@@ -182,6 +186,14 @@ export default function LawyerDashboard() {
   const [procPassiveParties, setProcPassiveParties] = useState<string>('');
   const [showEsajPasteBox, setShowEsajPasteBox] = useState(false);
   const [esajPasteText, setEsajPasteText] = useState('');
+  const [importPasteMode, setImportPasteMode] = useState<'screenshot' | 'text'>('screenshot');
+  const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
+  const [isExtractingScreenshot, setIsExtractingScreenshot] = useState(false);
+  const [screenshotFeedback, setScreenshotFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [isDraggingScreenshot, setIsDraggingScreenshot] = useState(false);
 
   // Estados do Drawer Lateral de Detalhes do Processo
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
@@ -1132,6 +1144,172 @@ export default function LawyerDashboard() {
     }
   };
 
+  const applyExtractedLawsuitFields = (parsed: {
+    process_number?: string | null;
+    court?: string | null;
+    comarca?: string | null;
+    lawsuit_class?: string | null;
+    value_of_cause?: string | null;
+    distribution_date?: string | null;
+    active_parties?: string | null;
+    passive_parties?: string | null;
+    movements?: Array<{ title: string; description_leiga: string; event_date: string }>;
+  }) => {
+    if (parsed.process_number) setProcNumber(parsed.process_number);
+    if (parsed.court) setProcCourt(parsed.court);
+    if (parsed.comarca) setProcComarca(parsed.comarca);
+    if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
+    if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
+    if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
+    if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
+    if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
+    if (Array.isArray(parsed.movements) && parsed.movements.length > 0) {
+      setProcMovements(parsed.movements);
+    }
+    const effectiveActive = parsed.active_parties || procActiveParties;
+    const effectivePassive = parsed.passive_parties || procPassiveParties;
+    if (effectiveActive || effectivePassive) {
+      applyAutoMatchedClient(effectiveActive, effectivePassive);
+    }
+  };
+
+  const extractLawsuitFromScreenshotFile = async (file: File | Blob) => {
+    setShowEsajPasteBox(true);
+    setImportPasteMode('screenshot');
+    setScreenshotFeedback(null);
+    setIsExtractingScreenshot(true);
+
+    try {
+      // Gera prévia visual da imagem colada/selecionada
+      const previewDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler a imagem.'));
+        reader.readAsDataURL(file);
+      });
+      setScreenshotPreviewUrl(previewDataUrl);
+
+      const formData = new FormData();
+      const uploadFile =
+        file instanceof File
+          ? file
+          : new File([file], 'print-processo.png', { type: file.type || 'image/png' });
+      formData.append('image', uploadFile);
+
+      const res = await fetch('/api/lawsuits/extract-from-screenshot', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await res.json();
+
+      if (!res.ok || !json.success || !json.data) {
+        setScreenshotFeedback({
+          type: 'error',
+          message:
+            json?.error ||
+            'Não foi possível ler os dados deste print. Tente um recorte mais nítido da tela do processo.',
+        });
+        return;
+      }
+
+      const data = json.data;
+      applyExtractedLawsuitFields(data);
+
+      const sysLabel =
+        data.detected_system === 'eproc'
+          ? 'eproc'
+          : data.detected_system === 'esaj'
+            ? 'e-SAJ'
+            : data.detected_system === 'pje'
+              ? 'PJe'
+              : 'Tribunal';
+
+      const partsStatus =
+        data.active_parties && data.passive_parties
+          ? 'Autor e Réu identificados!'
+          : data.active_parties || data.passive_parties
+            ? 'Parte identificada (se faltar o outro polo, cole um print da tabela de Partes).'
+            : 'Print lido — se a tabela de Partes não estava visível, cole um 2º print dela que complementamos sem apagar os demais campos!';
+
+      setScreenshotFeedback({
+        type: 'success',
+        message: `${json.fieldsFilled || 0} campo(s) preenchido(s) via print (${sysLabel}) — ${partsStatus}`,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao enviar print para leitura por IA.';
+      setScreenshotFeedback({ type: 'error', message: msg });
+    } finally {
+      setIsExtractingScreenshot(false);
+    }
+  };
+
+  const handleReadScreenshotFromClipboard = async () => {
+    setScreenshotFeedback(null);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        setScreenshotFeedback({
+          type: 'error',
+          message:
+            'Pressione Ctrl + V agora (com este modal aberto) para colar o print diretamente da sua área de transferência.',
+        });
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((t) => t.startsWith('image/'));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          await extractLawsuitFromScreenshotFile(blob);
+          return;
+        }
+      }
+      setScreenshotFeedback({
+        type: 'error',
+        message:
+          'Nenhuma imagem encontrada na área de transferência. Tire um print da tela do processo (Win + Shift + S ou PrtSc) e clique aqui novamente (ou pressione Ctrl + V).',
+      });
+    } catch {
+      setScreenshotFeedback({
+        type: 'error',
+        message:
+          'Seu navegador bloqueou a leitura automática do botão: basta pressionar Ctrl + V agora com este modal aberto que lemos o print na hora!',
+      });
+    }
+  };
+
+  const closeAddProcessModal = () => {
+    setShowAddProcessModal(false);
+    setScreenshotPreviewUrl(null);
+    setScreenshotFeedback(null);
+    setIsExtractingScreenshot(false);
+    setIsDraggingScreenshot(false);
+  };
+
+  // Listener global de Ctrl+V de imagem enquanto o modal "Novo Processo Judicial" estiver aberto
+  useEffect(() => {
+    if (!showAddProcessModal) return;
+
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void extractLawsuitFromScreenshotFile(file);
+            return;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAddProcessModal, clientsList, procActiveParties, procPassiveParties]);
+
   const handleSearchCNJ = async () => {
     const cleanNumber = procNumber.replace(/\D/g, '');
     if (cleanNumber.length !== 20) {
@@ -1185,9 +1363,10 @@ export default function LawyerDashboard() {
 
       if (resData.notFound) {
         setShowEsajPasteBox(true);
+        setImportPasteMode('screenshot');
         alert(
           resData.message ||
-            'Processo ainda não indexado nas bases públicas (comum em processos novos do eproc TJSP). Use o quadro "Colar tela (eproc / e-SAJ / PJe)" aberto logo abaixo para preencher tudo em 1 clique.'
+            'Processo ainda não indexado nas bases públicas (comum em processos novos do eproc TJSP). Tire um print da tela do processo (Win + Shift + S) e pressione Ctrl + V aqui para a IA preencher todos os campos — inclusive Autor e Réu!'
         );
         return;
       }
@@ -3160,10 +3339,10 @@ export default function LawyerDashboard() {
       {/* Modal: Novo Processo */}
       {showAddProcessModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative">
             <button 
-              onClick={() => setShowAddProcessModal(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white"
+              onClick={closeAddProcessModal}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
@@ -3193,102 +3372,222 @@ export default function LawyerDashboard() {
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                    Busca automática via DataJud + DJEN + e-SAJ TJSP (processos públicos).
+                    Busca automática via DataJud + DJEN + e-SAJ TJSP (ou cole um print com <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[9px] font-bold">Ctrl+V</kbd>).
                   </p>
                   <button
                     type="button"
                     onClick={() => setShowEsajPasteBox((prev) => !prev)}
-                    className="text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
                   >
+                    <Camera className="h-3.5 w-3.5" />
                     {showEsajPasteBox
-                      ? 'Ocultar importador de tela'
-                      : 'Colar tela (eproc / e-SAJ / PJe)'}
+                      ? 'Ocultar importador'
+                      : 'Importar por Print (IA) ou Texto'}
                   </button>
                 </div>
 
                 {showEsajPasteBox && (
-                  <div className="mt-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2.5">
-                    <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
-                      <strong>Importador instantâneo — eproc TJSP, e-SAJ e PJe (inclusive novos ou sob segredo):</strong>{' '}
-                      com o processo aberto no tribunal, pressione{' '}
-                      <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+A</kbd> e{' '}
-                      <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+C</kbd>, depois clique em{' '}
-                      <strong>Colar e Extrair Agora</strong> (ou cole na caixa abaixo):
-                    </p>
-                    <textarea
-                      rows={4}
-                      value={esajPasteText}
-                      onChange={(e) => setEsajPasteText(e.target.value)}
-                      placeholder="Cole aqui o texto copiado da tela do eproc TJSP, e-SAJ ou PJe..."
-                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const clipText = await navigator.clipboard.readText();
-                            if (!clipText || !clipText.trim()) {
-                              alert('Área de transferência vazia. Copie a tela do eproc/e-SAJ com Ctrl+A → Ctrl+C primeiro.');
-                              return;
-                            }
-                            const parsed = parseEsajClipboardText(clipText);
-                            if (parsed.process_number) setProcNumber(parsed.process_number);
-                            if (parsed.court) setProcCourt(parsed.court);
-                            if (parsed.comarca) setProcComarca(parsed.comarca);
-                            if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
-                            if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
-                            if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
-                            if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
-                            if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
-                            if (parsed.movements.length > 0) setProcMovements(parsed.movements);
-                            applyAutoMatchedClient(parsed.active_parties, parsed.passive_parties);
-                            setShowEsajPasteBox(false);
-                            setEsajPasteText('');
-                          } catch {
-                            alert('Seu navegador pediu colagem manual: clique na caixa acima e pressione Ctrl+V, depois clique em "Extrair e Preencher Campos".');
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer"
-                      >
-                        Colar e Extrair Agora (1 clique)
-                      </button>
-
-                      <div className="flex items-center gap-2">
+                  <div className="mt-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2.5">
+                    {/* Seletor de modo: Print Screen (IA) vs Texto */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex rounded-lg bg-white/80 dark:bg-slate-900/80 p-0.5 border border-[#b8975a]/30">
                         <button
                           type="button"
-                          onClick={() => {
-                            setEsajPasteText('');
-                            setShowEsajPasteBox(false);
-                          }}
-                          className="px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                          onClick={() => setImportPasteMode('screenshot')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                            importPasteMode === 'screenshot'
+                              ? 'bg-slate-900 text-[#e2c690] shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                          }`}
                         >
-                          Fechar
+                          <Camera className="h-3.5 w-3.5" />
+                          Print da Tela (IA)
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (!esajPasteText.trim()) return;
-                            const parsed = parseEsajClipboardText(esajPasteText);
-                            if (parsed.process_number) setProcNumber(parsed.process_number);
-                            if (parsed.court) setProcCourt(parsed.court);
-                            if (parsed.comarca) setProcComarca(parsed.comarca);
-                            if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
-                            if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
-                            if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
-                            if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
-                            if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
-                            if (parsed.movements.length > 0) setProcMovements(parsed.movements);
-                            applyAutoMatchedClient(parsed.active_parties, parsed.passive_parties);
-                            setShowEsajPasteBox(false);
-                            setEsajPasteText('');
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
+                          onClick={() => setImportPasteMode('text')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                            importPasteMode === 'text'
+                              ? 'bg-slate-900 text-[#e2c690] shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                          }`}
                         >
-                          Extrair e Preencher Campos
+                          <FileText className="h-3.5 w-3.5" />
+                          Colar Texto
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowEsajPasteBox(false)}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        Fechar
+                      </button>
                     </div>
+
+                    {importPasteMode === 'screenshot' ? (
+                      <div className="space-y-2.5">
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDraggingScreenshot(true);
+                          }}
+                          onDragLeave={() => setIsDraggingScreenshot(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setIsDraggingScreenshot(false);
+                            const dropped = e.dataTransfer.files?.[0];
+                            if (dropped && dropped.type.startsWith('image/')) {
+                              void extractLawsuitFromScreenshotFile(dropped);
+                            }
+                          }}
+                          className={`rounded-xl border-2 border-dashed p-3 text-center transition-all ${
+                            isDraggingScreenshot
+                              ? 'border-[#b8975a] bg-[#b8975a]/10'
+                              : 'border-[#b8975a]/45 bg-white/80 dark:bg-slate-900/70'
+                          }`}
+                        >
+                          {isExtractingScreenshot ? (
+                            <div className="py-3 flex flex-col items-center gap-2">
+                              <Loader2 className="h-6 w-6 animate-spin text-[#b8975a]" />
+                              <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                                Lendo print do processo com IA (Gemini Vision)...
+                              </p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                Identificando CNJ, Vara, Comarca, Classe, Valor da Causa, Autor e Réu
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-center gap-1.5 text-slate-700 dark:text-slate-200">
+                                <Sparkles className="h-4 w-4 text-[#b8975a]" />
+                                <span className="text-xs font-bold">
+                                  Recorte a tela do eproc / e-SAJ / PJe e cole aqui!
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                                No tribunal, pressione{' '}
+                                <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-bold">
+                                  Win + Shift + S
+                                </kbd>{' '}
+                                (ou <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-bold">PrtSc</kbd>)
+                                , depois volte aqui e pressione{' '}
+                                <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-bold">
+                                  Ctrl + V
+                                </kbd>{' '}
+                                — lê inclusive <strong>Autor e Réu</strong> sem falhar!
+                              </p>
+
+                              {screenshotPreviewUrl && (
+                                <div className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 max-h-32 bg-slate-100 dark:bg-slate-950">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={screenshotPreviewUrl}
+                                    alt="Prévia do print do processo"
+                                    className="w-full max-h-32 object-contain"
+                                  />
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={handleReadScreenshotFromClipboard}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer shadow-sm"
+                                >
+                                  <Camera className="h-3.5 w-3.5" />
+                                  Colar Print Agora (1 clique)
+                                </button>
+                                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer shadow-sm">
+                                  <ImageIcon className="h-3.5 w-3.5" />
+                                  Escolher Imagem
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      if (f) void extractLawsuitFromScreenshotFile(f);
+                                      e.currentTarget.value = '';
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {screenshotFeedback && (
+                          <div
+                            className={`rounded-lg px-3 py-2 text-[11px] font-medium flex items-start gap-2 ${
+                              screenshotFeedback.type === 'success'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800'
+                                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-800'
+                            }`}
+                          >
+                            {screenshotFeedback.type === 'success' ? (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                            ) : (
+                              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                            )}
+                            <span>{screenshotFeedback.message}</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                          <strong>Colagem por texto (eproc / e-SAJ / PJe):</strong> com o processo aberto no tribunal, pressione{' '}
+                          <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+A</kbd> e{' '}
+                          <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+C</kbd>, depois clique em{' '}
+                          <strong>Colar e Extrair Agora</strong>:
+                        </p>
+                        <textarea
+                          rows={4}
+                          value={esajPasteText}
+                          onChange={(e) => setEsajPasteText(e.target.value)}
+                          placeholder="Cole aqui o texto copiado da tela do eproc TJSP, e-SAJ ou PJe..."
+                          className="w-full px-2.5 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const clipText = await navigator.clipboard.readText();
+                                if (!clipText || !clipText.trim()) {
+                                  alert('Área de transferência vazia. Copie a tela do eproc/e-SAJ com Ctrl+A → Ctrl+C primeiro.');
+                                  return;
+                                }
+                                const parsed = parseEsajClipboardText(clipText);
+                                applyExtractedLawsuitFields(parsed);
+                                setShowEsajPasteBox(false);
+                                setEsajPasteText('');
+                              } catch {
+                                alert('Seu navegador pediu colagem manual: clique na caixa acima e pressione Ctrl+V, depois clique em "Extrair e Preencher Campos".');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer"
+                          >
+                            Colar e Extrair Agora (1 clique)
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!esajPasteText.trim()) return;
+                              const parsed = parseEsajClipboardText(esajPasteText);
+                              applyExtractedLawsuitFields(parsed);
+                              setShowEsajPasteBox(false);
+                              setEsajPasteText('');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
+                          >
+                            Extrair e Preencher Campos
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

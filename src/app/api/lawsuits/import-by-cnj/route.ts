@@ -327,8 +327,8 @@ export async function POST(request: Request) {
         notFound: true,
         esajRestricted,
         message: esajRestricted
-          ? 'Este processo exige login ou está sob segredo/restrição no tribunal (ex.: Inquérito Policial, Criminal ou Família) e ainda não aparece no DataJud/DJEN. Use o importador "Colar tela (eproc / e-SAJ / PJe)" logo abaixo (Ctrl+A → Ctrl+C na tela do processo) para preencher tudo em 1 clique!'
-          : 'Processo ainda não indexado nas bases públicas (DataJud, DJEN e e-SAJ público — comum em processos novos no eproc TJSP). Abra o processo no eproc/e-SAJ, pressione Ctrl+A → Ctrl+C e clique em "Colar e Extrair Agora" no quadro aberto abaixo!',
+          ? 'Este processo exige login ou está sob segredo/restrição no tribunal (ex.: Inquérito Policial, Criminal ou Família) e ainda não aparece no DataJud/DJEN. Tire um print da tela do processo (Win + Shift + S) e aperte Ctrl + V no quadro abaixo para a IA preencher tudo automaticamente!'
+          : 'Processo ainda não indexado nas bases públicas (DataJud, DJEN e e-SAJ público — comum em processos novos no eproc TJSP). Tire um print da tela do processo (Win + Shift + S) e aperte Ctrl + V no quadro abaixo para a IA preencher todos os campos (incluindo Autor e Réu)!',
       });
     }
 
