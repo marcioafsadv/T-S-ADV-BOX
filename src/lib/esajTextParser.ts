@@ -97,9 +97,27 @@ function isPassiveRole(role: string): boolean {
   );
 }
 
+const EPROC_UI_NOISE_RE =
+  /^(?:hist[óo]rico\b.*|ver\s+hist[óo]rico\b.*|parte\s+ativa\s+no\s+domic[íi]lio\s+judicial.*|domic[íi]lio\s+judicial\s+eletr[ôo]nico.*|consulta\s+de\s+endere[çc]os.*|op[çc][ãa]o\s+por\s+ju[íi]zo\s+100%\s+digital.*|expandir.*|recolher.*|novo$|lembretes$|assuntos$|a[çc][õo]es$|download\s+completo$|nova\s+consulta$|imprimir$|voltar$|filtros$|pesquisar\s+nos\s+eventos.*)$/i;
+
+function stripInlineEprocNoise(raw: string): string {
+  return raw
+    .replace(/Hist[óo]rico\s+(?:Classe\/Compet[êe]ncia|[ÓO]rg[ãa]o\s+Julgador|do\s+Valor\s+da\s+Causa|de\s+Situa[çc][ãa]o|Juiz(?:\(a\))?|de\s+Autua[çc][ãa]o)/gi, '')
+    .replace(/Parte\s+ativa\s+no\s+Domic[íi]lio\s+Judicial\s+Eletr[ôo]nico/gi, '')
+    .replace(/Domic[íi]lio\s+Judicial\s+Eletr[ôo]nico/gi, '');
+}
+
+function isEprocNoiseLine(line: string): boolean {
+  const t = line.trim();
+  if (!t) return true;
+  return EPROC_UI_NOISE_RE.test(t);
+}
+
 function cleanPartyCell(raw: string): string {
+  // Remove ruído de ícones/tooltips do eproc
+  let cut = stripInlineEprocNoise(raw);
   // Remove linhas de advogado ("Advogado: ...", "Advogada: ...", "Defensor ...")
-  let cut = raw.split(/\bAdvogad[oa]s?\s*:|\bDefensor(?:a)?\s*(?:P[uú]blic[oa])?\s*:|\bOAB\s*:/i)[0];
+  cut = cut.split(/\bAdvogad[oa]s?\s*:|\bDefensor(?:a)?\s*(?:P[uú]blic[oa])?\s*:|\bOAB\s*:/i)[0];
   // Remove sufixo do eproc: "( 18.325.147/0001-17 ) - Pessoa Jurídica" ou "( 335.973.138-78 ) - Pessoa Física"
   cut = cut.replace(
     /\(\s*[\d./-]{11,18}\s*\)\s*(?:-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica))?/gi,
@@ -114,11 +132,12 @@ function cleanPartyCell(raw: string): string {
 function isLawyerOrNoiseLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed || trimmed.length < 3) return true;
+  if (isEprocNoiseLine(trimmed)) return true;
   // Linha de advogado no eproc: "MARCIO AUGUSTO FERREIRA DA SILVA SP385787" ou "OAB/SP 385787"
   if (/\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\s*$/i.test(trimmed)) {
     return true;
   }
-  if (/^(?:Advogad[oa]s?|Defensor|Procurador|OAB|Minist[eé]rio P[uú]blico\s*-?\s*Fiscal|Intima[çc][ãa]o|Citar|Endere[çc]o|Sem advogado)/i.test(trimmed)) {
+  if (/^(?:Advogad[oa]s?|Defensor|Procurador|OAB|Minist[eé]rio P[uú]blico\s*-?\s*Fiscal|Intima[çc][ãa]o|Citar|Endere[çc]o|Sem advogado|Parte\s+ativa\b|Hist[óo]rico\b)/i.test(trimmed)) {
     return true;
   }
   return false;
@@ -272,17 +291,34 @@ export function parseEsajHtml(
  * Inquéritos Policiais ou sob segredo de justiça.
  */
 export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
-  const text = String(rawText || '').replace(/\r\n/g, '\n');
+  // Limpa tooltips/alt-text de ícones do eproc (ex.: "Histórico Órgão Julgador", "Parte ativa no Domicílio Judicial Eletrônico")
+  // preservando quebras de linha e separadores \t de tabelas!
+  const text = String(rawText || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) =>
+      line
+        .split('\t')
+        .map((cell) => stripInlineEprocNoise(cell).trim())
+        .join('\t')
+        .replace(/^\t+|\t+$/g, '')
+    )
+    .filter((line) => {
+      const onlyTabsRemoved = line.replace(/\t+/g, '').trim();
+      return onlyTabsRemoved.length > 0 && !isEprocNoiseLine(onlyTabsRemoved);
+    })
+    .join('\n');
+
   const rawLines = text.split('\n');
   const lines = rawLines.map((l) => l.trim()).filter(Boolean);
 
   // Detecta o sistema de origem para feedback claro ao advogado
   const isEproc =
     /consulta processual\s*-\s*detalhes do processo|classe da a[çc][ãa]o|data de autua[çc][ãa]o|partes e representantes|jus\.br|eproc/i.test(
-      text
+      rawText
     );
-  const isPje = !isEproc && /classe judicial|autuado em|polo ativo|polo passivo/i.test(text);
-  const isEsaj = !isEproc && !isPje && /\bforo\b|\bvara\b|dados do processo|e-?saj/i.test(text);
+  const isPje = !isEproc && /classe judicial|autuado em|polo ativo|polo passivo/i.test(rawText);
+  const isEsaj = !isEproc && !isPje && /\bforo\b|\bvara\b|dados do processo|e-?saj/i.test(rawText);
   const detectedSystem: ParsedEsajProcess['detected_system'] = isEproc
     ? 'eproc'
     : isPje
@@ -310,13 +346,15 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
       .filter((c) => c.length > 0);
     if (headers.length < 2) continue;
 
-    // Procura a próxima linha não vazia
     let nextIdx = i + 1;
-    while (nextIdx < rawLines.length && !rawLines[nextIdx].trim()) nextIdx++;
+    while (nextIdx < rawLines.length && !rawLines[nextIdx].replace(/\t+/g, '').trim()) nextIdx++;
     if (nextIdx >= rawLines.length) continue;
 
     const valRow = rawLines[nextIdx];
-    const values = valRow.split('\t').map((c) => c.trim());
+    const values = valRow
+      .split('\t')
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0);
     if (values.length >= 2) {
       headers.forEach((h, idx) => {
         const normH = h
@@ -324,7 +362,7 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
           .replace(/[\u0300-\u036f]/g, '')
           .toLowerCase();
         const v = values[idx];
-        if (v && !tabularFields.has(normH)) {
+        if (v && !isEprocNoiseLine(v) && !tabularFields.has(normH)) {
           tabularFields.set(normH, v);
         }
       });
@@ -340,7 +378,7 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
     return null;
   };
 
-  // Helper B: encontra o valor na mesma linha ("Classe: X" ou "Classe\tX") ou na linha seguinte
+  // Helper B: encontra o valor na mesma linha ("Classe: X" ou "Classe\tX") ou na linha seguinte válida
   const findFieldValue = (labelRegex: RegExp): string | null => {
     const headerGuard =
       /^(n[º°o]?\s*do\s*processo|classe(?:\s+da\s+a[çc][ãa]o|\s+judicial)?|compet[êe]ncia|situa[çc][ãa]o|assunto|[óo]rg[ãa]o\s+julgador|foro|vara|juiz(?:\(a\))?|distribui[çc][ãa]o|data\s+de\s+autua[çc][ãa]o|autuado\s+em|controle|[aá]rea|valor\s+da\s+(?:a[çc][ãa]o|causa)|lembretes|partes\s+e\s+representantes)$/i;
@@ -351,15 +389,17 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
         new RegExp(`^(?:${labelRegex.source})\\s*[:\\t]\\s*(.+)$`, 'i')
       );
       if (sameLine?.[1]?.trim()) {
-        const firstTabCell = sameLine[1].split('\t')[0].trim();
-        if (firstTabCell && !headerGuard.test(firstTabCell)) {
+        const firstTabCell = sameLine[1].split('\t').map((s) => s.trim()).find(Boolean) || '';
+        if (firstTabCell && !headerGuard.test(firstTabCell) && !isEprocNoiseLine(firstTabCell)) {
           return firstTabCell;
         }
       }
       if (new RegExp(`^(?:${labelRegex.source})\\s*:?$`, 'i').test(line)) {
-        const next = lines[i + 1];
-        if (next && !headerGuard.test(next.split('\t')[0].trim())) {
-          return next.split('\t')[0].trim();
+        for (let k = i + 1; k <= Math.min(lines.length - 1, i + 3); k++) {
+          const candidate = lines[k].split('\t').map((s) => s.trim()).find(Boolean) || '';
+          if (!candidate || isEprocNoiseLine(candidate)) continue;
+          if (headerGuard.test(candidate)) break;
+          return candidate;
         }
       }
     }
@@ -376,9 +416,11 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
   const distRaw =
     getTabular(['data de autuacao', 'autuado em', 'distribuicao']) ||
     findFieldValue(/Data\s+de\s+autua[çc][ãa]o|Autuado\s+em|Distribui[çc][ãa]o/);
-  const valorRaw =
+  const valorCandidate =
     getTabular(['valor da causa', 'valor da acao']) ||
     findFieldValue(/Valor\s+da\s+(?:a[çc][ãa]o|causa)/);
+  // Só aceita Valor da Causa se contiver número (evita pegar rótulos/tooltips como "Histórico do Valor da Causa")
+  const valorRaw = valorCandidate && /\d/.test(valorCandidate) ? valorCandidate : null;
 
   // 2. Partes do processo
   const activeList: string[] = [];
@@ -426,9 +468,6 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
 
       const bodyRaw = bodyLines.join('\n');
       if (bodyRaw.includes('\t')) {
-        // Caso padrão de tabela HTML copiada: [tudo antes do \t = coluna esquerda] \t [tudo depois = coluna direita]
-        // Se houver múltiplas linhas com \t (várias linhas <tr>), trata linha a linha se cada linha tiver \t,
-        // ou divide no primeiro \t quando a célula esquerda é multi-linha.
         const linesWithTab = bodyLines.filter((l) => l.includes('\t'));
         if (linesWithTab.length === 1) {
           const tabIdx = bodyRaw.indexOf('\t');
@@ -439,15 +478,34 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
         } else {
           for (const bl of bodyLines) {
             if (bl.includes('\t')) {
-              const [leftPart, rightPart] = bl.split('\t');
-              if (leftPart) pushUnique(activeList, leftPart);
-              if (rightPart) pushUnique(passiveList, rightPart);
+              const parts = bl.split('\t').map((p) => p.trim()).filter(Boolean);
+              if (parts.length >= 2) {
+                pushUnique(activeList, parts[0]);
+                pushUnique(passiveList, parts[parts.length - 1]);
+              } else if (parts.length === 1) {
+                if (passiveList.length === 0) pushUnique(activeList, parts[0]);
+                else pushUnique(passiveList, parts[0]);
+              }
             } else {
-              // Linha solta (geralmente advogado da última parte) — pushUnique já filtra advogados
               if (passiveList.length === 0) pushUnique(activeList, bl);
               else pushUnique(passiveList, bl);
             }
           }
+        }
+      } else {
+        // Sem \t na tabela de partes (alguns navegadores empilham): separa polo ativo dos réus após bloco de advogados
+        let seenLawyerAfterActive = false;
+        for (const bl of bodyLines) {
+          if (isLawyerOrNoiseLine(bl)) {
+            if (activeList.length > 0) seenLawyerAfterActive = true;
+            continue;
+          }
+          if (!seenLawyerAfterActive) pushUnique(activeList, bl);
+          else pushUnique(passiveList, bl);
+        }
+        if (passiveList.length === 0 && activeList.length >= 2) {
+          const last = activeList.pop();
+          if (last) passiveList.push(last);
         }
       }
       break;
