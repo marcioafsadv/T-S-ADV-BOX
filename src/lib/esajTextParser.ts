@@ -7,6 +7,7 @@ export interface ParsedEsajMovement {
 }
 
 export interface ParsedEsajProcess {
+  detected_system?: 'eproc' | 'esaj' | 'pje' | 'generico';
   process_number: string | null;
   court: string | null;
   comarca: string | null;
@@ -98,8 +99,61 @@ function isPassiveRole(role: string): boolean {
 
 function cleanPartyCell(raw: string): string {
   // Remove linhas de advogado ("Advogado: ...", "Advogada: ...", "Defensor ...")
-  const cut = raw.split(/\bAdvogad[oa]s?\s*:|\bDefensor(?:a)?\s*(?:P[uú]blic[oa])?\s*:|\bOAB\s*:/i)[0];
-  return cut.replace(/\s+/g, ' ').trim();
+  let cut = raw.split(/\bAdvogad[oa]s?\s*:|\bDefensor(?:a)?\s*(?:P[uú]blic[oa])?\s*:|\bOAB\s*:/i)[0];
+  // Remove sufixo do eproc: "( 18.325.147/0001-17 ) - Pessoa Jurídica" ou "( 335.973.138-78 ) - Pessoa Física"
+  cut = cut.replace(
+    /\(\s*[\d./-]{11,18}\s*\)\s*(?:-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica))?/gi,
+    ''
+  );
+  // Remove sufixo PJe: "- CPF: 000.000.000-00 (AUTOR)" ou "- CNPJ: ..."
+  cut = cut.replace(/\s*-\s*(?:CPF|CNPJ)\s*:\s*[\d./-]+.*$/i, '');
+  cut = cut.replace(/\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)\s*$/i, '');
+  return cut.replace(/\s+/g, ' ').replace(/[-–—:,;\s]+$/, '').trim();
+}
+
+function isLawyerOrNoiseLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length < 3) return true;
+  // Linha de advogado no eproc: "MARCIO AUGUSTO FERREIRA DA SILVA SP385787" ou "OAB/SP 385787"
+  if (/\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\s*$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^(?:Advogad[oa]s?|Defensor|Procurador|OAB|Minist[eé]rio P[uú]blico\s*-?\s*Fiscal|Intima[çc][ãa]o|Citar|Endere[çc]o|Sem advogado)/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function extractComarcaFromCourt(court: string | null, isSp: boolean): string | null {
+  if (!court) return isSp ? 'TJSP' : null;
+  const comarcaMatch = court.match(/Comarca\s+de\s+([^-\n/]+)/i);
+  if (comarcaMatch && comarcaMatch[1].trim()) {
+    const city = comarcaMatch[1].trim();
+    return isSp && !/\/sp\b/i.test(city) ? `${city} / SP` : city;
+  }
+  const regionalMatch = court.match(/Regional\s+[IVX0-9]+\s*-\s*([^-\n/]+)/i);
+  if (regionalMatch && regionalMatch[1].trim()) {
+    const reg = regionalMatch[1].trim();
+    return isSp ? `São Paulo (${reg}) / SP` : reg;
+  }
+  const foroMatch = court.match(/Foro\s+(?:Regional\s+[IVX0-9]+\s*-\s*)?(?:de\s+)?([^-\n/]+)/i);
+  if (foroMatch && foroMatch[1].trim()) {
+    const f = foroMatch[1].trim();
+    return isSp && !/\/sp\b/i.test(f) ? `${f} / SP` : f;
+  }
+  return isSp ? 'TJSP' : null;
+}
+
+function inferTribunalLabelFromCnj(cnj: string | null): string | null {
+  if (!cnj) return null;
+  const clean = cnj.replace(/\D/g, '');
+  if (clean.length !== 20) return null;
+  const j = clean.slice(13, 14);
+  const tr = clean.slice(14, 16);
+  if (j === '8' && tr === '26') return 'TJSP';
+  if (j === '5') return `TRT-${parseInt(tr, 10)}`;
+  if (j === '4') return `TRF-${parseInt(tr, 10)}`;
+  return null;
 }
 
 /**
@@ -213,116 +267,290 @@ export function parseEsajHtml(
 }
 
 /**
- * Faz o parse de texto copiado diretamente da tela do e-SAJ (Ctrl+A -> Ctrl+C),
- * ideal para processos sob segredo de justiça, Inquéritos Policiais ou acesso autenticado.
+ * Faz o parse de texto copiado diretamente da tela do eproc (TJSP/TRF/TJRS/TJSC),
+ * e-SAJ (TJSP) ou PJe (Ctrl+A -> Ctrl+C), inclusive processos novos no eproc,
+ * Inquéritos Policiais ou sob segredo de justiça.
  */
 export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
   const text = String(rawText || '').replace(/\r\n/g, '\n');
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const rawLines = text.split('\n');
+  const lines = rawLines.map((l) => l.trim()).filter(Boolean);
 
-  // 1. Número CNJ
+  // Detecta o sistema de origem para feedback claro ao advogado
+  const isEproc =
+    /consulta processual\s*-\s*detalhes do processo|classe da a[çc][ãa]o|data de autua[çc][ãa]o|partes e representantes|jus\.br|eproc/i.test(
+      text
+    );
+  const isPje = !isEproc && /classe judicial|autuado em|polo ativo|polo passivo/i.test(text);
+  const isEsaj = !isEproc && !isPje && /\bforo\b|\bvara\b|dados do processo|e-?saj/i.test(text);
+  const detectedSystem: ParsedEsajProcess['detected_system'] = isEproc
+    ? 'eproc'
+    : isPje
+      ? 'pje'
+      : isEsaj
+        ? 'esaj'
+        : 'generico';
+
+  // 1. Número CNJ (formatado ou 20 dígitos após "Nº do processo")
   const cnjMatch = text.match(/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/);
-  const processNumber = cnjMatch ? formatCnjMask(cnjMatch[0]) : null;
+  let processNumber = cnjMatch ? formatCnjMask(cnjMatch[0]) : null;
+  if (!processNumber) {
+    const rawCnj = text.match(/n[º°o]?\s*do\s*processo[\s:\t\n]*(\d{20})\b/i);
+    if (rawCnj) processNumber = formatCnjMask(rawCnj[1]);
+  }
 
-  // Helper: encontra o valor na mesma linha ("Classe: X" ou "Classe\tX") ou na linha seguinte
+  // Helper A: pares tabulares do eproc/PJe onde linha i tem cabeçalhos separados por \t e linha i+1 tem os valores correspondentes
+  const tabularFields = new Map<string, string>();
+  for (let i = 0; i < rawLines.length - 1; i++) {
+    const headerRow = rawLines[i];
+    if (!headerRow.includes('\t')) continue;
+    const headers = headerRow
+      .split('\t')
+      .map((c) => c.trim().replace(/:$/, ''))
+      .filter((c) => c.length > 0);
+    if (headers.length < 2) continue;
+
+    // Procura a próxima linha não vazia
+    let nextIdx = i + 1;
+    while (nextIdx < rawLines.length && !rawLines[nextIdx].trim()) nextIdx++;
+    if (nextIdx >= rawLines.length) continue;
+
+    const valRow = rawLines[nextIdx];
+    const values = valRow.split('\t').map((c) => c.trim());
+    if (values.length >= 2) {
+      headers.forEach((h, idx) => {
+        const normH = h
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        const v = values[idx];
+        if (v && !tabularFields.has(normH)) {
+          tabularFields.set(normH, v);
+        }
+      });
+    }
+  }
+
+  const getTabular = (keys: string[]): string | null => {
+    for (const k of keys) {
+      for (const [hk, hv] of tabularFields.entries()) {
+        if (hk === k || hk.startsWith(k)) return hv;
+      }
+    }
+    return null;
+  };
+
+  // Helper B: encontra o valor na mesma linha ("Classe: X" ou "Classe\tX") ou na linha seguinte
   const findFieldValue = (labelRegex: RegExp): string | null => {
+    const headerGuard =
+      /^(n[º°o]?\s*do\s*processo|classe(?:\s+da\s+a[çc][ãa]o|\s+judicial)?|compet[êe]ncia|situa[çc][ãa]o|assunto|[óo]rg[ãa]o\s+julgador|foro|vara|juiz(?:\(a\))?|distribui[çc][ãa]o|data\s+de\s+autua[çc][ãa]o|autuado\s+em|controle|[aá]rea|valor\s+da\s+(?:a[çc][ãa]o|causa)|lembretes|partes\s+e\s+representantes)$/i;
+
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const sameLine = line.match(
-        new RegExp(`^${labelRegex.source}\\s*[:\\t]\\s*(.+)$`, 'i')
+        new RegExp(`^(?:${labelRegex.source})\\s*[:\\t]\\s*(.+)$`, 'i')
       );
-      if (sameLine && sameLine[1].trim()) {
-        return sameLine[1].trim();
+      if (sameLine?.[1]?.trim()) {
+        const firstTabCell = sameLine[1].split('\t')[0].trim();
+        if (firstTabCell && !headerGuard.test(firstTabCell)) {
+          return firstTabCell;
+        }
       }
-      if (new RegExp(`^${labelRegex.source}\\s*:?$`, 'i').test(line)) {
+      if (new RegExp(`^(?:${labelRegex.source})\\s*:?$`, 'i').test(line)) {
         const next = lines[i + 1];
-        if (next && !/^(classe|assunto|foro|vara|juiz|distribui|controle|[aá]rea|valor)/i.test(next)) {
-          return next.trim();
+        if (next && !headerGuard.test(next.split('\t')[0].trim())) {
+          return next.split('\t')[0].trim();
         }
       }
     }
     return null;
   };
 
-  const classe = findFieldValue(/Classe/);
+  const classe =
+    getTabular(['classe da acao', 'classe judicial', 'classe']) ||
+    findFieldValue(/Classe(?:\s+da\s+a[çc][ãa]o|\s+judicial)?/);
+  const orgaoJulgador =
+    getTabular(['orgao julgador']) || findFieldValue(/[ÓO]rg[ãa]o\s+Julgador/);
   const foro = findFieldValue(/Foro/);
   const vara = findFieldValue(/Vara/);
-  const distRaw = findFieldValue(/Distribui[çc][ãa]o/);
-  const valorRaw = findFieldValue(/Valor da a[çc][ãa]o|Valor da causa/);
+  const distRaw =
+    getTabular(['data de autuacao', 'autuado em', 'distribuicao']) ||
+    findFieldValue(/Data\s+de\s+autua[çc][ãa]o|Autuado\s+em|Distribui[çc][ãa]o/);
+  const valorRaw =
+    getTabular(['valor da causa', 'valor da acao']) ||
+    findFieldValue(/Valor\s+da\s+(?:a[çc][ãa]o|causa)/);
 
-  // 2. Partes do processo (ex.: "Autor\tJustiça Pública", "Averiguado\tWILTON RONY CORREIA")
+  // 2. Partes do processo
   const activeList: string[] = [];
   const passiveList: string[] = [];
 
-  const roleLabels =
-    '(?:Autor(?:a)?|Reqte|Requerente|Exeqte|Exequente|Reclamante|Impetrante|Apelante|Agravante|Embargante|Querelante|Polo Ativo|R[ée]u|R[ée]|Reqd[oa]|Requerid[oa]|Exectd[oa]|Executad[oa]|Reclamad[oa]|Impetrad[oa]|Apelad[oa]|Agravad[oa]|Embargad[oa]|Averiguad[oa]|Indiciad[oa]|Investigad[oa]|Acusad[oa]|Denunciad[oa]|Infrator(?:a)?|Querelad[oa]|Polo Passivo)';
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const inlineMatch = line.match(new RegExp(`^(${roleLabels})\\s*[:\\t]\\s*(.+)$`, 'i'));
-    let role = '';
-    let value = '';
-    if (inlineMatch) {
-      role = inlineMatch[1];
-      value = cleanPartyCell(inlineMatch[2]);
-    } else {
-      const soloMatch = line.match(new RegExp(`^(${roleLabels})\\s*:?$`, 'i'));
-      if (soloMatch && lines[i + 1]) {
-        role = soloMatch[1];
-        value = cleanPartyCell(lines[i + 1]);
-      }
+  const pushUnique = (target: string[], rawName: string) => {
+    const cleaned = cleanPartyCell(rawName);
+    if (!cleaned || cleaned.length < 2) return;
+    if (isLawyerOrNoiseLine(rawName) || isLawyerOrNoiseLine(cleaned)) return;
+    if (/^(exequente|executado|autor|r[ée]u|requerente|requerido|reclamante|reclamado|partes e representantes|informa[çc][õo]es adicionais|a[çc][õo]es|eventos)$/i.test(cleaned)) {
+      return;
     }
+    if (!target.includes(cleaned)) target.push(cleaned);
+  };
 
-    if (role && value && value.length >= 2) {
-      if (isActiveRole(role) && !activeList.includes(value)) activeList.push(value);
-      else if (isPassiveRole(role) && !passiveList.includes(value)) passiveList.push(value);
+  const roleLabels =
+    '(?:Autor(?:a)?|Reqte|Requerente|Exeqte|Exequente|Reclamante|Impetrante|Apelante|Agravante|Embargante|Querelante|Inventariante|Polo Ativo|R[ée]u|R[ée]|Reqd[oa]|Requerid[oa]|Exectd[oa]|Executad[oa]|Reclamad[oa]|Impetrad[oa]|Apelad[oa]|Agravad[oa]|Embargad[oa]|Averiguad[oa]|Indiciad[oa]|Investigad[oa]|Acusad[oa]|Denunciad[oa]|Infrator(?:a)?|Querelad[oa]|Esp[óo]lio|Polo Passivo)';
+
+  // 2A. Tabela 2 colunas do eproc: cabeçalho "EXEQUENTE\tEXECUTADO" (ou "AUTOR\tRÉU" etc.)
+  // No Chrome/Edge, quando a célula esquerda tem várias linhas (parte + advogados), o \t aparece
+  // entre a última linha da coluna esquerda e a primeira linha da coluna direita!
+  const stopSectionRe =
+    /^(?:informa[çc][õo]es\s+adicionais|a[çc][õo]es\b|eventos\b|movimenta[çc][õo]es\b|processos\s+relacionados|documentos\b|peti[çc][õo]es\b)/i;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const row = rawLines[i].trim();
+    if (!row.includes('\t')) continue;
+    const cols = row.split('\t').map((c) => c.trim().replace(/:$/, '')).filter(Boolean);
+    if (cols.length === 2 && isActiveRole(cols[0]) && isPassiveRole(cols[1])) {
+      // Coleta todas as linhas da tabela de partes até a próxima seção do eproc
+      const bodyLines: string[] = [];
+      for (let j = i + 1; j < rawLines.length; j++) {
+        const probe = rawLines[j].trim();
+        if (!probe) continue;
+        if (stopSectionRe.test(probe)) break;
+        // Se outra tabela de 2 colunas de papéis começar, para aqui
+        if (probe.includes('\t')) {
+          const nextCols = probe.split('\t').map((c) => c.trim());
+          if (nextCols.length === 2 && isActiveRole(nextCols[0]) && isPassiveRole(nextCols[1])) {
+            break;
+          }
+        }
+        bodyLines.push(rawLines[j]);
+      }
+
+      const bodyRaw = bodyLines.join('\n');
+      if (bodyRaw.includes('\t')) {
+        // Caso padrão de tabela HTML copiada: [tudo antes do \t = coluna esquerda] \t [tudo depois = coluna direita]
+        // Se houver múltiplas linhas com \t (várias linhas <tr>), trata linha a linha se cada linha tiver \t,
+        // ou divide no primeiro \t quando a célula esquerda é multi-linha.
+        const linesWithTab = bodyLines.filter((l) => l.includes('\t'));
+        if (linesWithTab.length === 1) {
+          const tabIdx = bodyRaw.indexOf('\t');
+          const leftChunk = bodyRaw.slice(0, tabIdx);
+          const rightChunk = bodyRaw.slice(tabIdx + 1);
+          leftChunk.split('\n').forEach((l) => pushUnique(activeList, l));
+          rightChunk.split('\n').forEach((l) => pushUnique(passiveList, l));
+        } else {
+          for (const bl of bodyLines) {
+            if (bl.includes('\t')) {
+              const [leftPart, rightPart] = bl.split('\t');
+              if (leftPart) pushUnique(activeList, leftPart);
+              if (rightPart) pushUnique(passiveList, rightPart);
+            } else {
+              // Linha solta (geralmente advogado da última parte) — pushUnique já filtra advogados
+              if (passiveList.length === 0) pushUnique(activeList, bl);
+              else pushUnique(passiveList, bl);
+            }
+          }
+        }
+      }
+      break;
     }
   }
 
-  // 3. Movimentações ("17/12/2026\tCertidão de Remessa...")
+  // 2B. Blocos empilhados (eproc mobile/Firefox, PJe "Polo ativo / Polo passivo", e-SAJ "Autor: ...")
+  if (activeList.length === 0 && passiveList.length === 0) {
+    let currentSide: 'active' | 'passive' | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (stopSectionRe.test(line)) {
+        currentSide = null;
+        continue;
+      }
+
+      const inlineMatch = line.match(new RegExp(`^(${roleLabels})\\s*[:\\t]\\s*(.+)$`, 'i'));
+      if (inlineMatch) {
+        const role = inlineMatch[1];
+        const value = inlineMatch[2];
+        if (isActiveRole(role)) {
+          currentSide = 'active';
+          pushUnique(activeList, value);
+        } else if (isPassiveRole(role)) {
+          currentSide = 'passive';
+          pushUnique(passiveList, value);
+        }
+        continue;
+      }
+
+      const soloMatch = line.match(new RegExp(`^(${roleLabels})\\s*:?$`, 'i'));
+      if (soloMatch) {
+        const role = soloMatch[1];
+        currentSide = isActiveRole(role) ? 'active' : isPassiveRole(role) ? 'passive' : null;
+        continue;
+      }
+
+      if (currentSide && !/^(classe|assunto|foro|vara|juiz|distribui|[óo]rg[ãa]o|valor|compet[êe]ncia|situa[çc][ãa]o|lembretes)/i.test(line)) {
+        if (currentSide === 'active') pushUnique(activeList, line);
+        else pushUnique(passiveList, line);
+      }
+    }
+  }
+
+  // 3. Movimentações / Eventos (e-SAJ "17/12/2026\tTexto..." e eproc "1\t02/12/2026 18:38:13\tTexto...")
   const movements: ParsedEsajMovement[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const mInline = line.match(/^(\d{2}\/\d{2}\/\d{4})\s+(.{5,})$/);
-    if (mInline) {
+    // Formato eproc: "12\t02/12/2026 18:38:13\tPetição inicial..."
+    const mEproc = line.match(/^\d{1,5}[\s\t]+(\d{2}\/\d{2}\/\d{4})(?:\s+\d{2}:\d{2}:\d{2})?[\s\t]+(.{5,})$/);
+    if (mEproc) {
+      const desc = mEproc[2].replace(/\t+/g, ' — ').trim();
       movements.push({
-        title: mInline[2].trim().slice(0, 140),
-        description_leiga: mInline[2].trim().slice(0, 400),
-        event_date: mInline[1],
+        title: desc.split(' — ')[0].slice(0, 140),
+        description_leiga: desc.slice(0, 400),
+        event_date: mEproc[1],
       });
-    } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(line) && lines[i + 1] && !/^\d{2}\/\d{2}\/\d{4}$/.test(lines[i + 1])) {
-      const title = lines[i + 1];
-      const detail =
-        lines[i + 2] && !/^\d{2}\/\d{2}\/\d{4}$/.test(lines[i + 2]) && lines[i + 2].length < 300
-          ? `${title} — ${lines[i + 2]}`
-          : title;
-      movements.push({
-        title: title.slice(0, 140),
-        description_leiga: detail.slice(0, 400),
-        event_date: line,
-      });
+    } else {
+      const mInline = line.match(/^(\d{2}\/\d{2}\/\d{4})(?:\s+\d{2}:\d{2}(?::\d{2})?)?[\s\t]+(.{5,})$/);
+      if (mInline && !/^\d{2}:\d{2}/.test(mInline[2])) {
+        const desc = mInline[2].replace(/\t+/g, ' — ').trim();
+        movements.push({
+          title: desc.slice(0, 140),
+          description_leiga: desc.slice(0, 400),
+          event_date: mInline[1],
+        });
+      } else if (
+        /^\d{2}\/\d{2}\/\d{4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/.test(line) &&
+        lines[i + 1] &&
+        !/^\d{2}\/\d{2}\/\d{4}/.test(lines[i + 1]) &&
+        !/^(movimento|situa[çc][ãa]o|compet[êe]ncia|classe|[óo]rg[ãa]o\s+julgador|juiz|lembretes|assuntos|partes|informa[çc][õo]es|a[çc][õo]es|eventos)/i.test(lines[i + 1])
+      ) {
+        const dateOnly = line.slice(0, 10);
+        const title = lines[i + 1];
+        const detail =
+          lines[i + 2] && !/^\d{2}\/\d{2}\/\d{4}/.test(lines[i + 2]) && lines[i + 2].length < 300
+            ? `${title} — ${lines[i + 2]}`
+            : title;
+        movements.push({
+          title: title.slice(0, 140),
+          description_leiga: detail.slice(0, 400),
+          event_date: dateOnly,
+        });
+      }
     }
     if (movements.length >= 15) break;
   }
 
   const courtCombined =
-    vara && foro && !vara.toLowerCase().includes(foro.toLowerCase())
+    orgaoJulgador ||
+    (vara && foro && !vara.toLowerCase().includes(foro.toLowerCase())
       ? `${vara} — ${foro}`
-      : vara || foro || null;
+      : vara || foro || null);
 
-  const isSp = processNumber?.includes('.8.26.') || /\btjsp\b|s[ãa]o paulo-sp/i.test(text);
+  const isSp = processNumber?.includes('.8.26.') || /\btjsp\b|s[ãa]o paulo-sp|SP\d{5,6}/i.test(text);
   const comarca = foro
     ? isSp && !/\/sp\b/i.test(foro)
       ? `${foro} / SP`
       : foro
-    : isSp
-      ? 'TJSP'
-      : null;
+    : extractComarcaFromCourt(orgaoJulgador || vara, isSp) || inferTribunalLabelFromCnj(processNumber);
 
   return {
+    detected_system: detectedSystem,
     process_number: processNumber,
     court: courtCombined,
     comarca,
@@ -334,3 +562,5 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
     movements,
   };
 }
+
+export const parseCourtClipboardText = parseEsajClipboardText;

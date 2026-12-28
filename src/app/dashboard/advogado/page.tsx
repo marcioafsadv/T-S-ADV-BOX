@@ -1187,7 +1187,7 @@ export default function LawyerDashboard() {
         setShowEsajPasteBox(true);
         alert(
           resData.message ||
-            'Processo não encontrado nas bases públicas (DataJud, DJEN e e-SAJ público). Você pode usar o campo "Colar tela do e-SAJ" logo abaixo ou preencher manualmente.'
+            'Processo ainda não indexado nas bases públicas (comum em processos novos do eproc TJSP). Use o quadro "Colar tela (eproc / e-SAJ / PJe)" aberto logo abaixo para preencher tudo em 1 clique.'
         );
         return;
       }
@@ -3193,64 +3193,101 @@ export default function LawyerDashboard() {
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-                    Busca automática via DataJud + DJEN/eproc + e-SAJ TJSP (processos públicos).
+                    Busca automática via DataJud + DJEN + e-SAJ TJSP (processos públicos).
                   </p>
                   <button
                     type="button"
                     onClick={() => setShowEsajPasteBox((prev) => !prev)}
                     className="text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
                   >
-                    {showEsajPasteBox ? 'Ocultar importador e-SAJ' : 'Colar tela do e-SAJ (segredo/inquérito)'}
+                    {showEsajPasteBox
+                      ? 'Ocultar importador de tela'
+                      : 'Colar tela (eproc / e-SAJ / PJe)'}
                   </button>
                 </div>
 
                 {showEsajPasteBox && (
-                  <div className="mt-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2">
+                  <div className="mt-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2.5">
                     <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
-                      <strong>Para processos do e-SAJ logado (Inquérito Policial, Criminal ou Segredo de Justiça):</strong>{' '}
-                      abra o processo no e-SAJ, pressione <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+A</kbd> e{' '}
-                      <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+C</kbd>, cole abaixo e clique em extrair:
+                      <strong>Importador instantâneo — eproc TJSP, e-SAJ e PJe (inclusive novos ou sob segredo):</strong>{' '}
+                      com o processo aberto no tribunal, pressione{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+A</kbd> e{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">Ctrl+C</kbd>, depois clique em{' '}
+                      <strong>Colar e Extrair Agora</strong> (ou cole na caixa abaixo):
                     </p>
                     <textarea
                       rows={4}
                       value={esajPasteText}
                       onChange={(e) => setEsajPasteText(e.target.value)}
-                      placeholder="Cole aqui o texto copiado da tela do e-SAJ..."
+                      placeholder="Cole aqui o texto copiado da tela do eproc TJSP, e-SAJ ou PJe..."
                       className="w-full px-2.5 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
                     />
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setEsajPasteText('');
-                          setShowEsajPasteBox(false);
+                        onClick={async () => {
+                          try {
+                            const clipText = await navigator.clipboard.readText();
+                            if (!clipText || !clipText.trim()) {
+                              alert('Área de transferência vazia. Copie a tela do eproc/e-SAJ com Ctrl+A → Ctrl+C primeiro.');
+                              return;
+                            }
+                            const parsed = parseEsajClipboardText(clipText);
+                            if (parsed.process_number) setProcNumber(parsed.process_number);
+                            if (parsed.court) setProcCourt(parsed.court);
+                            if (parsed.comarca) setProcComarca(parsed.comarca);
+                            if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
+                            if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
+                            if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
+                            if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
+                            if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
+                            if (parsed.movements.length > 0) setProcMovements(parsed.movements);
+                            applyAutoMatchedClient(parsed.active_parties, parsed.passive_parties);
+                            setShowEsajPasteBox(false);
+                            setEsajPasteText('');
+                          } catch {
+                            alert('Seu navegador pediu colagem manual: clique na caixa acima e pressione Ctrl+V, depois clique em "Extrair e Preencher Campos".');
+                          }
                         }}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer"
                       >
-                        Fechar
+                        Colar e Extrair Agora (1 clique)
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!esajPasteText.trim()) return;
-                          const parsed = parseEsajClipboardText(esajPasteText);
-                          if (parsed.process_number) setProcNumber(parsed.process_number);
-                          if (parsed.court) setProcCourt(parsed.court);
-                          if (parsed.comarca) setProcComarca(parsed.comarca);
-                          if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
-                          if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
-                          if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
-                          if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
-                          if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
-                          if (parsed.movements.length > 0) setProcMovements(parsed.movements);
-                          applyAutoMatchedClient(parsed.active_parties, parsed.passive_parties);
-                          setShowEsajPasteBox(false);
-                          setEsajPasteText('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
-                      >
-                        Extrair e Preencher Campos
-                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEsajPasteText('');
+                            setShowEsajPasteBox(false);
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                        >
+                          Fechar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!esajPasteText.trim()) return;
+                            const parsed = parseEsajClipboardText(esajPasteText);
+                            if (parsed.process_number) setProcNumber(parsed.process_number);
+                            if (parsed.court) setProcCourt(parsed.court);
+                            if (parsed.comarca) setProcComarca(parsed.comarca);
+                            if (parsed.lawsuit_class) setProcClass(parsed.lawsuit_class);
+                            if (parsed.value_of_cause) setProcValueOfCause(parsed.value_of_cause);
+                            if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
+                            if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
+                            if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
+                            if (parsed.movements.length > 0) setProcMovements(parsed.movements);
+                            applyAutoMatchedClient(parsed.active_parties, parsed.passive_parties);
+                            setShowEsajPasteBox(false);
+                            setEsajPasteText('');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer"
+                        >
+                          Extrair e Preencher Campos
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
