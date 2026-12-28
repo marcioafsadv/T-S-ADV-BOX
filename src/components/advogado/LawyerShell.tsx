@@ -203,6 +203,43 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
   const [officeName, setOfficeName] = useState('Torres & Silva');
   const [appearance, setAppearance] = useState<AppearanceSettings>(DEFAULT_APPEARANCE);
 
+  // Auto-recuperação quando um novo deploy na Vercel invalida chunks antigos em abas já abertas
+  useEffect(() => {
+    const RELOAD_KEY = 'ts_chunk_reload_ts';
+    const maybeReloadOnStaleChunk = (msg: string) => {
+      if (
+        !/ChunkLoadError|Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(
+          msg
+        )
+      ) {
+        return;
+      }
+      try {
+        const last = Number(sessionStorage.getItem(RELOAD_KEY) || '0');
+        if (Date.now() - last < 15_000) return;
+        sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+      } catch {
+        // segue para reload
+      }
+      window.location.reload();
+    };
+
+    const onError = (e: ErrorEvent) => {
+      maybeReloadOnStaleChunk(String(e.message || e.error?.message || ''));
+    };
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const reason = e.reason;
+      const msg = typeof reason === 'string' ? reason : String(reason?.message || reason || '');
+      maybeReloadOnStaleChunk(msg);
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+
   useEffect(() => {
     const syncApp = () => setAppearance(loadAppearanceSettings());
     const timer = setTimeout(syncApp, 0);

@@ -110,7 +110,7 @@ export function parseDossier(
   tipo: 'PRAZO' | 'AUDIENCIA' = 'PRAZO'
 ): DeadlineDossier {
   const base = createEmptyDossier(tipo);
-  if (!observacoes) return base;
+  if (!observacoes || typeof observacoes !== 'string') return base;
 
   if (observacoes.startsWith(DOSSIER_PREFIX)) {
     try {
@@ -166,48 +166,55 @@ const LEGACY_PLACEHOLDERS = new Set([
 export function resolveFulfillment(
   deadline: Pick<PrazoFatal, 'status' | 'observacoes' | 'protocolo_comprovante_url' | 'tipo'>
 ): DeadlineFulfillmentAudit | null {
-  const dossier = parseDossier(deadline.observacoes, deadline.tipo || 'PRAZO');
-  const rawLegacy = (deadline.protocolo_comprovante_url || '').trim();
-  const isLegacyUrl = /^(https?:\/\/|data:)/i.test(rawLegacy);
-  const isLegacyProtocol =
-    rawLegacy.length > 0 && !isLegacyUrl && !LEGACY_PLACEHOLDERS.has(rawLegacy.toLowerCase());
+  try {
+    const dossier = parseDossier(deadline.observacoes, deadline.tipo || 'PRAZO');
+    const rawLegacy =
+      typeof deadline.protocolo_comprovante_url === 'string'
+        ? deadline.protocolo_comprovante_url.trim()
+        : '';
+    const isLegacyUrl = /^(https?:\/\/|data:)/i.test(rawLegacy);
+    const isLegacyProtocol =
+      rawLegacy.length > 0 && !isLegacyUrl && !LEGACY_PLACEHOLDERS.has(rawLegacy.toLowerCase());
 
-  if (dossier.fulfillment) {
+    if (dossier.fulfillment) {
+      return {
+        ...dossier.fulfillment,
+        protocolNumber:
+          dossier.fulfillment.protocolNumber || (isLegacyProtocol ? rawLegacy : ''),
+        receiptUrl:
+          dossier.fulfillment.receiptUrl || (isLegacyUrl ? rawLegacy : ''),
+        receiptFileName:
+          dossier.fulfillment.receiptFileName ||
+          (dossier.fulfillment.receiptUrl || isLegacyUrl ? 'Comprovante de Protocolo' : ''),
+      };
+    }
+
+    if (deadline.status !== 'CONCLUIDO' && !rawLegacy) {
+      return null;
+    }
+
     return {
-      ...dossier.fulfillment,
-      protocolNumber:
-        dossier.fulfillment.protocolNumber || (isLegacyProtocol ? rawLegacy : ''),
-      receiptUrl:
-        dossier.fulfillment.receiptUrl || (isLegacyUrl ? rawLegacy : ''),
-      receiptFileName:
-        dossier.fulfillment.receiptFileName ||
-        (dossier.fulfillment.receiptUrl || isLegacyUrl ? 'Comprovante de Protocolo' : ''),
+      protocolNumber: isLegacyProtocol ? rawLegacy : '',
+      receiptUrl: isLegacyUrl ? rawLegacy : '',
+      receiptStoragePath: '',
+      receiptFileName: isLegacyUrl ? 'Comprovante de Protocolo (registro anterior)' : '',
+      receiptSizeKb: 0,
+      receiptSha256: '',
+      completedBy: 'Registro anterior à auditoria',
+      completedByEmail: '',
+      completedAt: '',
+      completionNotes: '',
+      declaredWithoutReceipt: !isLegacyUrl,
+      auditStatus: 'pendente_conferencia',
+      auditedBy: '',
+      auditedByEmail: '',
+      auditedAt: '',
+      auditNotes: '',
+      history: [],
     };
-  }
-
-  if (deadline.status !== 'CONCLUIDO' && !rawLegacy) {
+  } catch {
     return null;
   }
-
-  return {
-    protocolNumber: isLegacyProtocol ? rawLegacy : '',
-    receiptUrl: isLegacyUrl ? rawLegacy : '',
-    receiptStoragePath: '',
-    receiptFileName: isLegacyUrl ? 'Comprovante de Protocolo (registro anterior)' : '',
-    receiptSizeKb: 0,
-    receiptSha256: '',
-    completedBy: 'Registro anterior à auditoria',
-    completedByEmail: '',
-    completedAt: '',
-    completionNotes: '',
-    declaredWithoutReceipt: !isLegacyUrl,
-    auditStatus: 'pendente_conferencia',
-    auditedBy: '',
-    auditedByEmail: '',
-    auditedAt: '',
-    auditNotes: '',
-    history: [],
-  };
 }
 
 export async function computeFileSha256(file: File): Promise<string> {
