@@ -59,7 +59,7 @@ interface MonthMemoryRow {
   source: 'base' | 'bcb' | 'manual';
 }
 
-export default function CalculadoraAtualizacao() {
+export default function CalculadoraAtualizacao({ embedded = false }: { embedded?: boolean }) {
   const [params, setParams] = useState<CalculationParams>(() => buildDefaultParams());
   const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
   const [loadingBcb, setLoadingBcb] = useState(false);
@@ -365,8 +365,10 @@ export default function CalculadoraAtualizacao() {
     }
   };
 
+  const Wrapper = embedded ? 'div' : 'main';
+
   return (
-    <main className="flex-grow p-4 sm:p-6 space-y-5 overflow-y-auto">
+    <Wrapper className={embedded ? 'space-y-5' : 'flex-grow p-4 sm:p-6 space-y-5 overflow-y-auto'}>
       {/* Cabeçalho */}
       <div className="no-print flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
@@ -850,6 +852,6 @@ export default function CalculadoraAtualizacao() {
           </div>
         </div>
       )}
-    </main>
+    </Wrapper>
   );
 }

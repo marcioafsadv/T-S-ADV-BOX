@@ -1,10 +1,20 @@
 import { NextResponse } from 'next/server';
 
 const SERIES_MAP: Record<string, number> = {
+  // Índices de correção monetária (% a.m.)
   'IPCA-E': 10764, // IPCA-15 / IPCA-E variação mensal (%)
   INPC: 188,       // INPC variação mensal (%)
   'IGP-M': 189,    // IGP-M variação mensal (%)
   SELIC: 4390,     // Taxa Selic acumulada no mês (%)
+  // Séries oficiais BACEN — Taxas médias mensais de juros (% a.m.) para Revisional Bancária
+  BACEN_VEICULOS: 25471,         // Aquisição de veículos PF (% a.m.)
+  BACEN_PESSOAL: 25464,          // Crédito pessoal não consignado PF (% a.m.)
+  BACEN_CONSIGNADO_INSS: 25468,  // Consignado INSS (% a.m.)
+  BACEN_CONSIGNADO_TOTAL: 25470, // Consignado total PF (% a.m.)
+  BACEN_IMOBILIARIO: 25497,      // Financiamento imobiliário taxas de mercado PF (% a.m.)
+  BACEN_CARTAO_ROTATIVO: 25482,  // Cartão de crédito rotativo total PF (% a.m.)
+  BACEN_CHEQUE_ESPECIAL: 25463,  // Cheque especial PF (% a.m.)
+  BACEN_CAPITAL_GIRO_PJ: 25442,  // Capital de giro > 365 dias PJ (% a.m.)
 };
 
 function formatBcbDate(isoDate: string): string {

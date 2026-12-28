@@ -1,5 +1,5 @@
-import CalculadoraAtualizacao from '@/components/advogado/CalculadoraAtualizacao';
+import CalculadoraJuridicaHub from '@/components/advogado/CalculadoraJuridicaHub';
 
 export default function CalculadoraPage() {
-  return <CalculadoraAtualizacao />;
+  return <CalculadoraJuridicaHub />;
 }

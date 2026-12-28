@@ -179,7 +179,7 @@ function getBreadcrumbTitle(pathname: string, tab: string | null): string {
   if (pathname.startsWith('/dashboard/advogado/honorarios')) return 'Controle de Honorários & Despesas';
   if (pathname.startsWith('/dashboard/advogado/pastas')) return 'Organizador da Pasta do Cliente';
   if (pathname.startsWith('/dashboard/advogado/consulta')) return 'Ata da Primeira Consulta';
-  if (pathname.startsWith('/dashboard/advogado/calculadora')) return 'Calculadora de Atualização de Valores';
+  if (pathname.startsWith('/dashboard/advogado/calculadora')) return 'Central de Calculadoras Jurídicas (Cível, Penal, Bancária & Trabalhista)';
   if (pathname.startsWith('/dashboard/advogado/publicacoes')) return 'Recorte Digital OAB — Diário Oficial (DJEN CNJ)';
   if (pathname.startsWith('/dashboard/advogado/trafego')) return 'Painel de Tráfego Pago & ROI';
   if (pathname.startsWith('/dashboard/advogado/reels')) return 'Editor de Reels & Vídeos Curtos (9:16)';
