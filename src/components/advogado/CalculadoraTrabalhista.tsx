@@ -38,6 +38,7 @@ import {
   type IndiceCorrecaoClt,
   type MotivoDesligamento,
   type ObrigacoesFazerAlvara,
+  type RegimeAtualizacaoClt,
   type TipoDocumentoClt,
   type TrabalhistaFormValues,
 } from '@/lib/trabalhista/schema';
@@ -52,6 +53,8 @@ import {
 } from '@/lib/trabalhista/autofillAdapter';
 import {
   LIQUIDATION_GROUP_LABELS,
+  calculateMonthsBetweenIso,
+  calculateNightHoursAssistant,
   calculateTrabalhistaLiquidation,
   formatBaseAuditTooltip,
   formatCentsBRL,
@@ -163,9 +166,39 @@ export default function CalculadoraTrabalhista() {
   const [auditLog, setAuditLog] = useState<ExtractionAuditLog | null>(null);
   const [showAuditModal, setShowAuditModal] = useState(false);
 
-  // Bloqueio / aviso de exportação quando houver campos críticos pendentes
+  // Bloqueio / aviso de exportação quando houver campos críticos pendentes, duplicidade ou sem atualização
   const [pendingExportAction, setPendingExportAction] = useState<'copy' | 'print' | null>(null);
   const [copied, setCopied] = useState(false);
+  const [seguroDuplicidadeConfirmada, setSeguroDuplicidadeConfirmada] = useState(false);
+
+  // Assistente rápido de apuração de horas noturnas (Leque B)
+  const [showNightAssistant, setShowNightAssistant] = useState(false);
+  const [nightStart, setNightStart] = useState('22:00');
+  const [nightEnd, setNightEnd] = useState('06:00');
+  const [nightDaysWeek, setNightDaysWeek] = useState(5);
+  const [nightExcecoesMes, setNightExcecoesMes] = useState(0);
+  const [nightProrrogSumula60, setNightProrrogSumula60] = useState(true);
+
+  const nightPreview = useMemo(
+    () =>
+      calculateNightHoursAssistant({
+        horaEntrada: nightStart,
+        horaSaida: nightEnd,
+        diasPorSemana: nightDaysWeek,
+        excecoesMes: nightExcecoesMes,
+        aplicarProrrogacaoSumula60: nightProrrogSumula60,
+      }),
+    [nightStart, nightEnd, nightDaysWeek, nightExcecoesMes, nightProrrogSumula60]
+  );
+
+  const mesesAteLiquidacao = useMemo(
+    () =>
+      calculateMonthsBetweenIso(
+        form.contratoRescisao.dataDemissao,
+        form.liquidacaoHonorarios.dataBaseLiquidacao
+      ),
+    [form.contratoRescisao.dataDemissao, form.liquidacaoHonorarios.dataBaseLiquidacao]
+  );
 
   // Motor determinístico puro (centavos inteiros)
   const result = useMemo(() => calculateTrabalhistaLiquidation(form), [form]);
@@ -273,6 +306,10 @@ export default function CalculadoraTrabalhista() {
       setAiVerbasDeferidas(applied.verbasDeferidas);
       setAiVerbasIndeferidas(applied.verbasIndeferidas);
       setAiAlertasLequeB(applied.alertasLequeB);
+      if (applied.alertasLequeB.some((a) => /adicional noturno/i.test(a))) {
+        setShowNightAssistant(true);
+      }
+      setSeguroDuplicidadeConfirmada(false);
       setAiResumo(applied.resumoDocumento);
       setAiConflicts(applied.conflitosDetectados);
       setAuditLog(data.auditLog as ExtractionAuditLog);
@@ -433,8 +470,84 @@ export default function CalculadoraTrabalhista() {
     }));
   };
 
+  const applyAssistedNoturno = () => {
+    const prevHoras = form.jornadaAdicionais.adicionalNoturnoHorasMensais;
+    setForm((prev) => ({
+      ...prev,
+      jornadaAdicionais: {
+        ...prev.jornadaAdicionais,
+        incluirVerbasMerito: true,
+        adicionalNoturnoHorasMensais: nightPreview.horasRelogioMensais,
+        aplicarHoraNoturnaReduzida: true,
+        adicionalNoturnoEstimativaAtiva: true,
+        adicionalNoturnoEstimativaLabel: nightPreview.resumoLabel,
+      },
+    }));
+
+    const fieldPath = 'jornadaAdicionais.adicionalNoturnoHorasMensais';
+    if (auditLog || aiFieldStates[fieldPath]) {
+      const tracked = recordManualFieldOverride({
+        fieldStates: aiFieldStates,
+        auditLog,
+        fieldPath,
+        previousValue: prevHoras,
+        newValue: `${nightPreview.horasRelogioMensais}h (${nightPreview.resumoLabel})`,
+      });
+      setAiFieldStates(tracked.fieldStates);
+      setAuditLog(tracked.auditLog);
+    }
+    setAiAlertasLequeB((prev) => prev.filter((msg) => !/adicional noturno/i.test(msg)));
+  };
+
+  const applyRegimeAtualizacao = (regime: RegimeAtualizacaoClt) => {
+    setForm((prev) => {
+      if (regime === 'adc58_stf') {
+        return {
+          ...prev,
+          liquidacaoHonorarios: {
+            ...prev.liquidacaoHonorarios,
+            regimeAtualizacao: 'adc58_stf',
+            indiceCorrecao: 'SELIC',
+            jurosMoraMensalPct: 0,
+            mesesJurosMora: 0,
+          },
+        };
+      }
+      if (regime === 'clt_classico') {
+        return {
+          ...prev,
+          liquidacaoHonorarios: {
+            ...prev.liquidacaoHonorarios,
+            regimeAtualizacao: 'clt_classico',
+            indiceCorrecao: 'IPCA-E',
+            jurosMoraMensalPct: 1,
+            mesesJurosMora: Math.max(1, mesesAteLiquidacao),
+          },
+        };
+      }
+      return {
+        ...prev,
+        liquidacaoHonorarios: {
+          ...prev.liquidacaoHonorarios,
+          regimeAtualizacao: 'manual',
+          indiceCorrecao: 'MANUAL',
+        },
+      };
+    });
+  };
+
+  const applyEstimatedRegimeCorrection = () => {
+    const meses = Math.max(1, mesesAteLiquidacao);
+    const taxaMensalRef =
+      form.liquidacaoHonorarios.regimeAtualizacao === 'adc58_stf' ? 0.85 : 0.45;
+    const estimadoPct = Math.round(meses * taxaMensalRef * 100) / 100;
+    updateField('liquidacaoHonorarios', 'correcaoAcumuladaPct', estimadoPct);
+  };
+
   const handleRequestExport = (action: 'copy' | 'print') => {
-    if (pendingCriticalFields.length > 0 || result.semAtualizacaoMonetaria) {
+    const duplicidadeBloqueante =
+      result.seguroDesempregoDuplicado && !seguroDuplicidadeConfirmada;
+    if (pendingCriticalFields.length > 0 || result.semAtualizacaoMonetaria || duplicidadeBloqueante) {
       setPendingExportAction(action);
       return;
     }
@@ -710,7 +823,7 @@ export default function CalculadoraTrabalhista() {
           <span className="block text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
             {formatCentsBRL(result.verbasRescisoriasBrutoCents)}
           </span>
-          <span className="text-[10px] text-slate-400 block truncate" title={result.baseCompostaDescricao}>
+          <span className="text-[10px] text-slate-400 block truncate" title={`${result.baseCompostaDescricao} | 13º: ${result.avos13Detalhe}`}>
             Base: {formatCentsBRL(result.remuneracaoBaseRescisoriaCents)} • 13º: {result.avos13}/12 • Férias: {result.avosFeriasProporcionais}/12
           </span>
         </div>
@@ -1062,6 +1175,34 @@ export default function CalculadoraTrabalhista() {
                     />
                     <span>Projetar aviso prévio no 13º e férias proporcionais (OJ 82 SDI-1)</span>
                   </label>
+
+                  <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                    <label className="flex items-start gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.contratoRescisao.decimoTerceiroAnosAnterioresQuitado}
+                        onChange={(e) =>
+                          updateField(
+                            'contratoRescisao',
+                            'decimoTerceiroAnosAnterioresQuitado',
+                            e.target.checked
+                          )
+                        }
+                        className="accent-[#b8975a] h-4 w-4 mt-0.5"
+                      />
+                      <span>
+                        <strong>13º ano(s) anterior(es) já quitado(s)?</strong>
+                        <span className="block text-[10px] text-slate-500">
+                          Desmarque em vínculo sem CTPS ou quando o 13º anterior não foi pago. Apurado:{' '}
+                          <strong>{result.avos13Detalhe}</strong>.
+                        </span>
+                      </span>
+                    </label>
+                    <AiFieldMetaBadge
+                      state={aiFieldStates['contratoRescisao.decimoTerceiroAnosAnterioresQuitado']}
+                      onAccept={(p) => setAiFieldStates((prev) => acceptSingleAiField(prev, p))}
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -1247,6 +1388,13 @@ export default function CalculadoraTrabalhista() {
                           {preset.h}h/d × {preset.d}d
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        onClick={() => setShowNightAssistant((v) => !v)}
+                        className="px-1.5 py-0.5 rounded bg-slate-900 text-[#e2c690] text-[9px] font-bold cursor-pointer"
+                      >
+                        {showNightAssistant ? 'Ocultar Assistente' : 'Assistente de Jornada'}
+                      </button>
                     </div>
                     <AiFieldMetaBadge
                       state={aiFieldStates['jornadaAdicionais.adicionalNoturnoHorasMensais']}
@@ -1274,6 +1422,86 @@ export default function CalculadoraTrabalhista() {
                     />
                   </div>
                 </div>
+
+                {/* Assistente Rápido de Apuração de Horas Noturnas (52m30s + Súmula 60 TST) */}
+                {showNightAssistant && (
+                  <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-900 dark:text-amber-200">
+                        Assistente de Apuração Noturna (52m30s + Súmula 60 TST)
+                      </span>
+                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-100">
+                        Estimativa assistida
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="block text-[9px] font-bold uppercase text-slate-500">Entrada</label>
+                        <input
+                          type="time"
+                          value={nightStart}
+                          onChange={(e) => setNightStart(e.target.value)}
+                          className="w-full px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] font-bold uppercase text-slate-500">Saída</label>
+                        <input
+                          type="time"
+                          value={nightEnd}
+                          onChange={(e) => setNightEnd(e.target.value)}
+                          className="w-full px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] font-bold uppercase text-slate-500">Dias/sem</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="1"
+                          max="7"
+                          value={nightDaysWeek}
+                          onChange={(e) => setNightDaysWeek(Math.max(0.5, Math.min(7, Number(e.target.value) || 5)))}
+                          className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] font-bold uppercase text-slate-500">Exceções/mês</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="20"
+                          value={nightExcecoesMes}
+                          onChange={(e) => setNightExcecoesMes(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={nightProrrogSumula60}
+                        onChange={(e) => setNightProrrogSumula60(e.target.checked)}
+                        className="accent-[#b8975a] h-3.5 w-3.5"
+                      />
+                      <span>Aplicar prorrogação após 05h00 (Súmula 60, II, TST)</span>
+                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-200 dark:border-amber-800/60">
+                      <span className="text-[11px] text-amber-900 dark:text-amber-200">
+                        {nightPreview.horasRelogioPorTurno}h/turno × {nightPreview.turnosMes} turnos ={' '}
+                        <strong>{nightPreview.horasRelogioMensais}h relógio/mês</strong>{' '}
+                        ({nightPreview.horasComputadasReduzidasMensais}h reduzidas 52m30s)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={applyAssistedNoturno}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] text-[10px] font-bold hover:bg-slate-800 cursor-pointer"
+                      >
+                        Aplicar Estimativa Assistida
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap gap-4 text-xs">
                   <label className="flex items-center gap-2 cursor-pointer">
@@ -1604,23 +1832,112 @@ export default function CalculadoraTrabalhista() {
                   Leque D — Indenizações e Multas
                 </h2>
 
-                {/* Seguro-Desemprego */}
+                {/* Seguro-Desemprego — Modos A (Alvará) vs B (Indenização Substitutiva) mutuamente exclusivos por padrão */}
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2.5">
-                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                      Seguro-Desemprego (Exclusividade Modo A vs. Modo B)
+                    </span>
+                    <span className="text-[9px] font-semibold text-slate-500">
+                      {result.seguroDesempregoDuplicado
+                        ? '⚠ Ambos ativos'
+                        : form.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias
+                          ? 'Modo A: Alvará'
+                          : form.indenizacoesMultas.seguroDesempregoIndenizado
+                            ? 'Modo B: Indenização'
+                            : 'Desativado'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateObrigacaoFazer('seguroDesempregoGuias', false);
+                        updateField('indenizacoesMultas', 'seguroDesempregoIndenizado', false);
+                        setSeguroDuplicidadeConfirmada(false);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border cursor-pointer ${
+                        !form.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias &&
+                        !form.indenizacoesMultas.seguroDesempregoIndenizado
+                          ? 'bg-slate-900 text-[#e2c690] border-slate-900'
+                          : 'bg-white dark:bg-[#1a1a1a] border-slate-200 dark:border-slate-700 text-slate-600'
+                      }`}
+                    >
+                      Nenhum
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateObrigacaoFazer('seguroDesempregoGuias', true);
+                        updateField('indenizacoesMultas', 'seguroDesempregoIndenizado', false);
+                        setSeguroDuplicidadeConfirmada(false);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border cursor-pointer ${
+                        form.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias &&
+                        !form.indenizacoesMultas.seguroDesempregoIndenizado
+                          ? 'bg-sky-700 text-white border-sky-700'
+                          : 'bg-white dark:bg-[#1a1a1a] border-slate-200 dark:border-slate-700 text-slate-600'
+                      }`}
+                    >
+                      Modo A: Alvará
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateObrigacaoFazer('seguroDesempregoGuias', false);
+                        updateField('indenizacoesMultas', 'seguroDesempregoIndenizado', true);
+                        setSeguroDuplicidadeConfirmada(false);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border cursor-pointer ${
+                        form.indenizacoesMultas.seguroDesempregoIndenizado &&
+                        !form.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias
+                          ? 'bg-[#b8975a] text-[#111111] border-[#b8975a]'
+                          : 'bg-white dark:bg-[#1a1a1a] border-slate-200 dark:border-slate-700 text-slate-600'
+                      }`}
+                    >
+                      Modo B: Indeniz.
+                    </button>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
                     <input
                       type="checkbox"
                       checked={form.indenizacoesMultas.seguroDesempregoIndenizado}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         updateField(
                           'indenizacoesMultas',
                           'seguroDesempregoIndenizado',
                           e.target.checked
-                        )
-                      }
+                        );
+                        setSeguroDuplicidadeConfirmada(false);
+                      }}
                       className="accent-[#b8975a] h-4 w-4"
                     />
-                    <span>Seguro-Desemprego Indenizado (Súmula 389 TST)</span>
+                    <span>Modo B — Indenização Substitutiva (Súmula 389 TST — entra no Mérito)</span>
                   </label>
+
+                  {result.seguroDesempregoDuplicado && (
+                    <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-300 dark:border-red-800 space-y-1.5 text-[11px] text-red-800 dark:text-red-200">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>Alerta de possível duplicidade (Alvará + Indenização simultâneos)</span>
+                      </div>
+                      <p className="text-[10px]">
+                        Normalmente a sentença defere o Alvará/Guias (Modo A) OU a Indenização Substitutiva (Modo B).
+                      </p>
+                      <label className="flex items-center gap-2 text-[10px] font-bold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={seguroDuplicidadeConfirmada}
+                          onChange={(e) => setSeguroDuplicidadeConfirmada(e.target.checked)}
+                          className="accent-red-600 h-3.5 w-3.5"
+                        />
+                        <span>Confirmo explicitamente manter ambos os modos ativos</span>
+                      </label>
+                    </div>
+                  )}
+
                   {form.indenizacoesMultas.seguroDesempregoIndenizado && (
                     <div className="grid grid-cols-2 gap-3">
                       <div>
@@ -1792,12 +2109,13 @@ export default function CalculadoraTrabalhista() {
                     <input
                       type="checkbox"
                       checked={form.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias}
-                      onChange={(e) =>
-                        updateObrigacaoFazer('seguroDesempregoGuias', e.target.checked)
-                      }
+                      onChange={(e) => {
+                        updateObrigacaoFazer('seguroDesempregoGuias', e.target.checked);
+                        setSeguroDuplicidadeConfirmada(false);
+                      }}
                       className="accent-[#b8975a] h-4 w-4"
                     />
-                    <span>Entrega de Guias / Alvará do Seguro-Desemprego (sem indenização direta)</span>
+                    <span>Modo A — Alvará / Guias para Habilitação no Seguro-Desemprego (fora do líquido)</span>
                   </label>
                 </div>
 
@@ -1872,6 +2190,38 @@ export default function CalculadoraTrabalhista() {
                 <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
                   Leque E — Parâmetros de Liquidação e Honorários
                 </h2>
+
+                {/* Seletor de Regime de Atualização Pré-Configurado (ADC 58/59 STF / Clássico / Manual) */}
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500">
+                    Regime de Atualização Monetária e Juros
+                  </label>
+                  <select
+                    value={form.liquidacaoHonorarios.regimeAtualizacao}
+                    onChange={(e) =>
+                      applyRegimeAtualizacao(e.target.value as RegimeAtualizacaoClt)
+                    }
+                    className="w-full px-2.5 py-2 text-xs font-bold rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                  >
+                    <option value="adc58_stf">ADC 58/59 STF — IPCA-E pré-judicial + SELIC (sem juros autônomos)</option>
+                    <option value="clt_classico">Regime Clássico CLT — IPCA-E + Juros de Mora 1% a.m.</option>
+                    <option value="manual">Manual — Índices e Juros Personalizados</option>
+                  </select>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                    <span>
+                      Intervalo até liquidação: <strong>{mesesAteLiquidacao} mês(es)</strong> (série oficial BACEN não conectada nesta aba — informe o % do PJe-Calc ou aplique estimativa referencial).
+                    </span>
+                    {mesesAteLiquidacao > 0 && (
+                      <button
+                        type="button"
+                        onClick={applyEstimatedRegimeCorrection}
+                        className="px-2 py-1 rounded-lg bg-slate-900 text-[#e2c690] font-bold cursor-pointer shrink-0"
+                      >
+                        Aplicar % Referencial ({form.liquidacaoHonorarios.regimeAtualizacao === 'adc58_stf' ? 'SELIC ~0,85%/m' : 'IPCA-E ~0,45%/m'})
+                      </button>
+                    )}
+                  </div>
+                </div>
 
                 {result.semAtualizacaoMonetaria && (
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
@@ -2160,7 +2510,7 @@ export default function CalculadoraTrabalhista() {
                         </span>
                         {l.isEstimativa && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
-                            Estimativa
+                            {l.verba.includes('Estimativa assistida') ? 'Estimativa assistida' : 'Estimativa'}
                           </span>
                         )}
                         {l.id === 'fgts-rescisorias' && (
@@ -2325,6 +2675,34 @@ export default function CalculadoraTrabalhista() {
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {result.seguroDesempregoDuplicado && !seguroDuplicidadeConfirmada && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 space-y-2 text-xs text-red-800 dark:text-red-200">
+                <div className="font-bold">⚠ Duplicidade no Seguro-Desemprego (Modo A + Modo B ativos)</div>
+                <p className="text-[11px]">
+                  O cálculo está com Alvará/Guias E Indenização Substitutiva simultâneos. Volte ao Leque D para escolher apenas um modo ou confirme explicitamente a cumulação.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveLeque('D');
+                      setPendingExportAction(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                  >
+                    Corrigir no Leque D
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSeguroDuplicidadeConfirmada(true)}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-red-300 text-red-700 dark:text-red-300 text-[10px] font-bold cursor-pointer"
+                  >
+                    Confirmar Cumulação Manual
+                  </button>
+                </div>
+              </div>
+            )}
 
             {result.semAtualizacaoMonetaria && (
               <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 space-y-2 text-xs text-red-800 dark:text-red-200">

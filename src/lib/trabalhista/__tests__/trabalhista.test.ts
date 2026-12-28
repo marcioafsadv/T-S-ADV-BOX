@@ -20,11 +20,13 @@ import {
 import {
   applyPctCents,
   calculateFullYears,
+  calculateNightHoursAssistant,
   calculatePeriodCompetenceUnits,
   calculateProgressiveInssCents,
   calculateProportionalNoticeDays,
   calculateProportionalVacationAvos,
   calculateThirteenthAvos,
+  calculateThirteenthByCivilYear,
   calculateTrabalhistaLiquidation,
   formatBaseAuditTooltip,
   formatLiquidationForPetition,
@@ -707,6 +709,7 @@ test('Invariantes PJe-Calc: (i) soma das linhas === subtotal por grupo e (ii) ba
     },
   };
   form.liquidacaoHonorarios = {
+    ...form.liquidacaoHonorarios,
     dataBaseLiquidacao: '2026-09-10',
     indiceCorrecao: 'IPCA-E',
     correcaoAcumuladaPct: 5,
@@ -953,4 +956,183 @@ test('Adicional noturno com Estimativa rápida exibe tag explícita [Estimativa]
 
   const texto = formatLiquidationForPetition(form, res, null);
   assert.ok(texto.includes('[Estimativa: 2h/dia × 22d]'));
+});
+
+// ============================================================================
+// 4. CENÁRIOS OBRIGATÓRIOS — 13º POR ANO CIVIL, EXCLUSIVIDADE ALVARÁ E RECONCILIAÇÃO
+// ============================================================================
+
+test('Cenário 1: vínculo 01/07/2023 a 10/01/2024 com aviso projetado até 09/02/2024 -> 13º por ano civil (2023 + 2024 c/ proj., nunca apenas 1/12)', () => {
+  const form = buildDefaultTrabalhistaForm('2024-01-10');
+  form.contratoRescisao = {
+    ...form.contratoRescisao,
+    identificacao: 'Vínculo sem CTPS 01/07/2023 a 10/01/2024',
+    dataAdmissao: '2023-07-01',
+    dataDemissao: '2024-01-10',
+    motivoDesligamento: 'sem_justa_causa',
+    salarioUnidade: 'mensal',
+    salarioDiarioInformado: null,
+    salarioBase: 3600,
+    avisoPrevioIndenizado: true,
+    projetarAvisoPrevio: true,
+    decimoTerceiroAnosAnterioresQuitado: false, // 2023 não quitado (ex.: vínculo sem CTPS)
+    feriasVencidasPeriodos: 0,
+    saldoFgtsInformado: null,
+  };
+  form.jornadaAdicionais.incluirVerbasMerito = false;
+
+  const res = calculateTrabalhistaLiquidation(form);
+
+  // Aviso prévio de 30 dias projeta 10/01/2024 -> 09/02/2024
+  assert.equal(res.diasAvisoPrevio, 30);
+  assert.equal(res.dataFinalProjetada, '2024-02-09');
+
+  // 2023 (01/07 a 31/12): 6/12 avos + 2024 (01/01 a 09/02 c/ proj.): 1/12 avo = 7/12 avos (NUNCA apenas 1/12!)
+  assert.equal(res.avos13PorAno.length, 2);
+  assert.deepEqual(res.avos13PorAno[0], { ano: 2023, avos: 6, incluiProjecao: false });
+  assert.deepEqual(res.avos13PorAno[1], { ano: 2024, avos: 1, incluiProjecao: true });
+  assert.equal(res.avos13, 7);
+  assert.ok(res.avos13Detalhe.includes('6/12 (2023)'));
+  assert.ok(res.avos13Detalhe.includes('1/12 (2024 c/ proj.)'));
+  assert.ok(res.avos13Detalhe.includes('7/12 avos'));
+
+  // Linha da memória sincronizada com o card (3600 / 12 * 7 = R$ 2.100,00 = 210000 cents)
+  const linha13 = res.linhas.find((l) => l.id === 'res-13-proporcional');
+  assert.ok(linha13);
+  assert.equal(linha13.competenciaOuAvos, res.avos13Detalhe);
+  assert.equal(linha13.subtotalCents, 210000);
+
+  // Quando projeção alcança >= 15/02/2024 (ex.: demissão 16/01/2024 -> proj. 15/02/2024), conta 2/12 em 2024 = 8/12 total
+  const res8 = calculateThirteenthByCivilYear({
+    admissionIso: '2023-07-01',
+    dismissalIso: '2024-01-16',
+    effectiveEndIso: '2024-02-15',
+    avisoProjetadoAplicado: true,
+    anosAnterioresQuitados: false,
+  });
+  assert.equal(res8.totalAvos, 8);
+  assert.equal(res8.detalhe, '6/12 (2023) + 2/12 (2024 c/ proj.) = 8/12 avos');
+
+  // E via autofill de sentença com reconhecimento de vínculo sem CTPS, desmarca automaticamente 13º quitado
+  const baseline = buildDefaultTrabalhistaForm('2024-01-10');
+  const applied = applyPdfAutofillToSections(baseline, {
+    tipoDocumento: 'sentenca_acordao',
+    verbasDeferidas: ['Reconhecimento de vínculo sem registro em CTPS', '13º salário'],
+    verbasIndeferidas: [],
+    contratoRescisao: {
+      dataAdmissao: { value: '2023-07-01', confidence: 0.96, source_quote: '01/07/2023', needs_review: false },
+      dataDemissao: { value: '2024-01-10', confidence: 0.96, source_quote: '10/01/2024', needs_review: false },
+      vinculoSemRegistroCtps: { value: true, confidence: 0.95, source_quote: 'Vínculo sem registro em CTPS', needs_review: false },
+    },
+    resumoDocumento: 'Sentença reconhece vínculo sem registro em CTPS de 01/07/2023 a 10/01/2024.',
+  });
+  assert.equal(applied.valid, true);
+  assert.equal(applied.nextForm.contratoRescisao.decimoTerceiroAnosAnterioresQuitado, false);
+});
+
+test('Cenário 2: sentença com alvará de seguro-desemprego -> Modo A ativo e indenização substitutiva desmarcada (R$ 0,00 no líquido)', () => {
+  const baseline = buildDefaultTrabalhistaForm('2024-01-10');
+  baseline.indenizacoesMultas.seguroDesempregoIndenizado = true; // mesmo que estivesse ligado antes!
+
+  const payloadAlvaraSeguro = {
+    tipoDocumento: 'sentenca_acordao',
+    verbasDeferidas: ['Expedição de alvará para habilitação no seguro-desemprego'],
+    verbasIndeferidas: [],
+    contratoRescisao: {
+      dataAdmissao: { value: '2023-07-01', confidence: 0.95, source_quote: '01/07/2023', needs_review: false },
+      dataDemissao: { value: '2024-01-10', confidence: 0.95, source_quote: '10/01/2024', needs_review: false },
+      salarioBase: { value: 3000, confidence: 0.95, source_quote: 'R$ 3.000,00', needs_review: false },
+    },
+    indenizacoesMultas: {
+      // Mesmo se LLM enviar seguroDesempregoIndenizado: true junto com alvará, o guardrail impõe exclusividade!
+      seguroDesempregoIndenizado: { value: true, confidence: 0.5, source_quote: 'menção geral', needs_review: true },
+      obrigacoesFazerAlvara: {
+        seguroDesempregoGuias: { value: true, confidence: 0.96, source_quote: 'Expeça-se alvará para seguro-desemprego', needs_review: false },
+      },
+    },
+    resumoDocumento: 'Dispositivo: determina expedição de alvará judicial para habilitação no seguro-desemprego.',
+    conflitosDetectados: [],
+  };
+
+  const applied = applyPdfAutofillToSections(baseline, payloadAlvaraSeguro);
+  assert.equal(applied.valid, true);
+  assert.equal(applied.nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias, true);
+  assert.equal(applied.nextForm.indenizacoesMultas.seguroDesempregoIndenizado, false);
+
+  const res = calculateTrabalhistaLiquidation(applied.nextForm);
+  assert.equal(res.seguroDesempregoDuplicado, false);
+  assert.equal(res.linhas.find((l) => l.id === 'ind-seguro-desemprego'), undefined);
+  assert.ok(res.obrigacoesFazerAtivas.some((ob) => /Seguro-Desemprego/i.test(ob)));
+
+  // Se o advogado ativar ambos manualmente, sinaliza duplicidade explícita
+  applied.nextForm.indenizacoesMultas.seguroDesempregoIndenizado = true;
+  const resDuplicado = calculateTrabalhistaLiquidation(applied.nextForm);
+  assert.equal(resDuplicado.seguroDesempregoDuplicado, true);
+});
+
+test('Cenário 3: reconciliação matemática exata (soma das linhas === subtotal do grupo e Δ = R$ 0,00 no líquido) + Assistente Noturno Súmula 60', () => {
+  // Assistente noturno: turno 22:00 às 07:00, 5d/sem, Súmula 60 TST -> 7h (22h-05h) + 2h prorrogadas = 9h relógio/turno
+  const night = calculateNightHoursAssistant({
+    horaEntrada: '22:00',
+    horaSaida: '07:00',
+    diasPorSemana: 5,
+    excecoesMes: 0,
+    aplicarProrrogacaoSumula60: true,
+  });
+  assert.equal(night.horasRelogioPorTurno, 9);
+  assert.equal(night.incluiProrrogacaoSumula60, true);
+  assert.ok(night.horasComputadasReduzidasMensais > night.horasRelogioMensais);
+  assert.ok(night.resumoLabel.includes('Estimativa assistida'));
+
+  const form = buildDefaultTrabalhistaForm('2024-01-10');
+  form.contratoRescisao = {
+    ...form.contratoRescisao,
+    dataAdmissao: '2023-07-01',
+    dataDemissao: '2024-01-10',
+    motivoDesligamento: 'sem_justa_causa',
+    salarioBase: 3900,
+    avisoPrevioIndenizado: true,
+    projetarAvisoPrevio: true,
+    decimoTerceiroAnosAnterioresQuitado: false,
+  };
+  form.jornadaAdicionais = {
+    ...form.jornadaAdicionais,
+    incluirVerbasMerito: true,
+    mesesApuracao: 6,
+    adicionalNoturnoHorasMensais: night.horasRelogioMensais,
+    adicionalNoturnoEstimativaAtiva: true,
+    adicionalNoturnoEstimativaLabel: night.resumoLabel,
+    aplicarHoraNoturnaReduzida: true,
+  };
+  form.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias = true;
+  form.indenizacoesMultas.seguroDesempregoIndenizado = false;
+  form.liquidacaoHonorarios = {
+    ...form.liquidacaoHonorarios,
+    dataBaseLiquidacao: '2024-06-10',
+    regimeAtualizacao: 'adc58_stf',
+    indiceCorrecao: 'SELIC',
+    correcaoAcumuladaPct: 4.25,
+    honorariosSucumbenciaPct: 10,
+  };
+
+  const res = calculateTrabalhistaLiquidation(form);
+
+  // Soma das linhas === subtotal de CADA um dos 5 grupos
+  const groups: LiquidationGroup[] = ['rescisoria', 'fgts_multas', 'merito', 'encargos', 'honorarios'];
+  for (const g of groups) {
+    const soma = res.linhas
+      .filter((l) => l.grupo === g)
+      .reduce((acc, l) => acc + l.subtotalCents, 0);
+    assert.equal(soma, res.totaisPorGrupoCents[g]);
+  }
+
+  // Δ = R$ 0,00 tanto no Total Geral Liquidado quanto no Crédito Líquido Direto
+  assert.equal(res.reconciliacao.diferencaResidualTotalGeralCents, 0);
+  assert.equal(res.reconciliacao.diferencaResidualLiquidoCents, 0);
+  assert.equal(
+    res.reconciliacao.creditoLiquidoReclamanteCents +
+      res.reconciliacao.deducaoInssEmpregadoCents +
+      res.reconciliacao.deducaoFgtsVinculadoCents,
+    res.reconciliacao.totalAtualizadoCents
+  );
 });

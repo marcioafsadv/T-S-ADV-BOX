@@ -8,7 +8,7 @@ import { z } from 'zod';
  * ============================================================================
  */
 
-export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.2.0';
+export const TRABALHISTA_PROMPT_VERSION = 'clt-pdf-extractor-v2.3.0';
 
 export const TipoDocumentoCltSchema = z.enum([
   'sentenca_acordao',
@@ -63,6 +63,13 @@ export const IndiceCorrecaoCltSchema = z.enum([
 ]);
 export type IndiceCorrecaoClt = z.infer<typeof IndiceCorrecaoCltSchema>;
 
+export const RegimeAtualizacaoCltSchema = z.enum([
+  'adc58_stf',
+  'clt_classico',
+  'manual',
+]);
+export type RegimeAtualizacaoClt = z.infer<typeof RegimeAtualizacaoCltSchema>;
+
 export const DivisorMensalSchema = z.union([
   z.literal(220),
   z.literal(200),
@@ -108,6 +115,7 @@ export const ContratoRescisaoSchema = z.object({
   salarioBase: z.number().min(0), // sempre o salário mensal de referência (se diário: salarioDiarioInformado * 30)
   avisoPrevioIndenizado: z.boolean(),
   projetarAvisoPrevio: z.boolean(), // 30 dias + Lei 12.506/2011 (até 90 dias)
+  decimoTerceiroAnosAnterioresQuitado: z.boolean().default(true),
   feriasVencidasPeriodos: z.number().int().min(0).max(3),
   saldoFgtsInformado: z.number().min(0).nullable(),
 });
@@ -184,6 +192,7 @@ export const IndenizacoesMultasSchema = z.object({
 /** Leque (e): Parâmetros de Liquidação e Honorários */
 export const LiquidacaoHonorariosSchema = z.object({
   dataBaseLiquidacao: IsoDateStringSchema,
+  regimeAtualizacao: RegimeAtualizacaoCltSchema.default('adc58_stf'),
   indiceCorrecao: IndiceCorrecaoCltSchema,
   correcaoAcumuladaPct: z.number().min(0).max(500),
   jurosMoraMensalPct: z.number().min(0).max(20),
@@ -257,6 +266,8 @@ export const TrabalhistaPdfAutofillPayloadSchema = z.object({
       salarioBase: makeAiFieldSchema(z.number().min(0)).optional(),
       avisoPrevioIndenizado: makeAiFieldSchema(z.boolean()).optional(),
       projetarAvisoPrevio: makeAiFieldSchema(z.boolean()).optional(),
+      vinculoSemRegistroCtps: makeAiFieldSchema(z.boolean()).optional(),
+      decimoTerceiroAnosAnterioresQuitado: makeAiFieldSchema(z.boolean()).optional(),
       feriasVencidasPeriodos: makeAiFieldSchema(z.number().int().min(0).max(3)).optional(),
       saldoFgtsInformado: makeAiFieldSchema(z.number().min(0)).optional(),
     })
@@ -345,6 +356,7 @@ export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
   'contratoRescisao.salarioDiarioInformado': 'Salário Diário Informado',
   'contratoRescisao.avisoPrevioIndenizado': 'Aviso Prévio Indenizado',
   'contratoRescisao.projetarAvisoPrevio': 'Projeção Aviso Prévio (Lei 12.506/11)',
+  'contratoRescisao.decimoTerceiroAnosAnterioresQuitado': '13º de Ano(s) Anterior(es) Já Quitado',
   'contratoRescisao.feriasVencidasPeriodos': 'Férias Vencidas (Períodos)',
   'contratoRescisao.saldoFgtsInformado': 'Saldo de FGTS Informado',
   'jornadaAdicionais.mesesApuracao': 'Meses de Apuração',
@@ -425,6 +437,7 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       salarioBase: 3200,
       avisoPrevioIndenizado: true,
       projetarAvisoPrevio: true,
+      decimoTerceiroAnosAnterioresQuitado: true,
       feriasVencidasPeriodos: 0,
       saldoFgtsInformado: null,
     },
@@ -474,7 +487,8 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
     },
     liquidacaoHonorarios: {
       dataBaseLiquidacao: ref,
-      indiceCorrecao: 'IPCA-E',
+      regimeAtualizacao: 'adc58_stf',
+      indiceCorrecao: 'SELIC',
       correcaoAcumuladaPct: 0,
       jurosMoraMensalPct: 0,
       mesesJurosMora: 0,

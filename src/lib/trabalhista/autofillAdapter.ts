@@ -298,6 +298,45 @@ export function applyPdfAutofillToSections(
     processField('contratoRescisao.projetarAvisoPrevio', a.projetarAvisoPrevio, (v) => {
       nextForm.contratoRescisao.projetarAvisoPrevio = v;
     });
+
+    // Reconhecimento de vínculo sem registro em CTPS -> 13º de anos anteriores NÃO quitado por padrão
+    const vinculoSemCtps =
+      a.vinculoSemRegistroCtps?.value === true ||
+      isVerbaDeferidaInDecision(
+        verbasDeferidas,
+        verbasIndeferidas,
+        resumoDocumento,
+        /reconhecimento\s+de\s+vinculo|vinculo\s+sem\s+registro|ctps\s+nao\s+anotada|13[ºo]?\s*(?:salario\s*)?(?:de\s*)?20\d{2}/
+      );
+
+    if (a.decimoTerceiroAnosAnterioresQuitado?.value !== null && a.decimoTerceiroAnosAnterioresQuitado?.value !== undefined) {
+      processField(
+        'contratoRescisao.decimoTerceiroAnosAnterioresQuitado',
+        a.decimoTerceiroAnosAnterioresQuitado,
+        (v) => {
+          nextForm.contratoRescisao.decimoTerceiroAnosAnterioresQuitado = v;
+        }
+      );
+    } else if (vinculoSemCtps) {
+      nextForm.contratoRescisao.decimoTerceiroAnosAnterioresQuitado = false;
+      const path = 'contratoRescisao.decimoTerceiroAnosAnterioresQuitado';
+      appliedPaths.push(path);
+      fieldStates[path] = {
+        fieldPath: path,
+        label: FIELD_FRIENDLY_LABELS[path] || path,
+        status: 'ai_applied',
+        confidence: a.vinculoSemRegistroCtps?.confidence ?? 0.85,
+        source_quote:
+          a.vinculoSemRegistroCtps?.source_quote ??
+          'Reconhecimento de vínculo sem registro em CTPS — 13º de anos anteriores computado.',
+        needs_review: false,
+        conflict: false,
+        conflict_note: null,
+        isCritical: false,
+        aiValue: false,
+      };
+    }
+
     processField('contratoRescisao.feriasVencidasPeriodos', a.feriasVencidasPeriodos, (v) => {
       nextForm.contratoRescisao.feriasVencidasPeriodos = v;
     });
@@ -480,23 +519,30 @@ export function applyPdfAutofillToSections(
       );
     }
 
-    // Se sentença determinou apenas entrega de guias do seguro-desemprego (obrigação de fazer),
-    // mantém seguroDesempregoIndenizado desligado do líquido por padrão
-    const onlySeguroGuias =
-      isSentencaOuAcordao &&
-      nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias &&
-      d.seguroDesempregoIndenizado?.value !== true;
+    // Exclusividade Seguro-Desemprego (Modo A: Alvará/Guias vs. Modo B: Indenização Substitutiva):
+    // Se a decisão determinou expedição de alvará/guias, ativa APENAS o Modo A e mantém Modo B desmarcado (R$ 0 no líquido),
+    // salvo se o dispositivo deferiu explicitamente indenização substitutiva (Súmula 389) sem alvará.
+    const hasAlvaraSeguro = nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias;
+    const deferiuIndenizacaoSubstitutivaSeguro = isVerbaDeferidaInDecision(
+      verbasDeferidas,
+      verbasIndeferidas,
+      resumoDocumento,
+      /indenizacao\s+substitutiva.{0,30}seguro|sumula\s*389/
+    );
 
-    if (!onlySeguroGuias) {
+    if (hasAlvaraSeguro && !deferiuIndenizacaoSubstitutivaSeguro) {
+      nextForm.indenizacoesMultas.seguroDesempregoIndenizado = false;
+    } else {
       processField(
         'indenizacoesMultas.seguroDesempregoIndenizado',
         d.seguroDesempregoIndenizado,
         (v) => {
           nextForm.indenizacoesMultas.seguroDesempregoIndenizado = v;
+          if (v && !deferiuIndenizacaoSubstitutivaSeguro) {
+            nextForm.indenizacoesMultas.obrigacoesFazerAlvara.seguroDesempregoGuias = false;
+          }
         }
       );
-    } else {
-      nextForm.indenizacoesMultas.seguroDesempregoIndenizado = false;
     }
 
     processField(

@@ -155,6 +155,178 @@ export function calculateThirteenthAvos(admissionIso: string, effectiveEndIso: s
   return Math.min(12, calculateCompetenceMonths(effectiveStartIso, effectiveEndIso));
 }
 
+export interface ThirteenthCivilYearEntry {
+  ano: number;
+  avos: number;
+  incluiProjecao: boolean;
+}
+
+export interface ThirteenthByCivilYearResult {
+  porAno: ThirteenthCivilYearEntry[];
+  totalAvos: number;
+  detalhe: string;
+}
+
+/**
+ * Calcula o 13º salário separado por ano civil (Lei 4.090/1962 + OJ 82 SDI-1 TST):
+ * - Se `anosAnterioresQuitados === false`: computa todos os anos civis do vínculo (cada mês com >= 15 dias = 1/12)
+ *   somados ao ano final com projeção do aviso prévio indenizado.
+ * - Se `anosAnterioresQuitados === true`: computa apenas o ano civil final (com projeção do aviso quando ativa).
+ */
+export function calculateThirteenthByCivilYear(params: {
+  admissionIso: string;
+  dismissalIso: string;
+  effectiveEndIso: string;
+  avisoProjetadoAplicado: boolean;
+  anosAnterioresQuitados: boolean;
+}): ThirteenthByCivilYearResult {
+  const {
+    admissionIso,
+    dismissalIso,
+    effectiveEndIso,
+    avisoProjetadoAplicado,
+    anosAnterioresQuitados,
+  } = params;
+
+  const adm = parseIsoUtc(admissionIso);
+  const end = parseIsoUtc(effectiveEndIso);
+  if (end < adm) {
+    return { porAno: [], totalAvos: 0, detalhe: '0/12 avos' };
+  }
+
+  const admYear = adm.getUTCFullYear();
+  const endYear = end.getUTCFullYear();
+  const startYear = anosAnterioresQuitados ? endYear : admYear;
+
+  const porAno: ThirteenthCivilYearEntry[] = [];
+  for (let year = startYear; year <= endYear; year++) {
+    const yearStartIso = `${year}-01-01`;
+    const yearEndIso = `${year}-12-31`;
+    const segStart = year === admYear && admissionIso > yearStartIso ? admissionIso : yearStartIso;
+    const segEnd = year === endYear ? effectiveEndIso : yearEndIso;
+    const avos = Math.min(12, calculateCompetenceMonths(segStart, segEnd));
+    if (avos > 0) {
+      const incluiProjecao =
+        avisoProjetadoAplicado &&
+        year === endYear &&
+        effectiveEndIso > dismissalIso;
+      porAno.push({ ano: year, avos, incluiProjecao });
+    }
+  }
+
+  const totalAvos = porAno.reduce((acc, item) => acc + item.avos, 0);
+  if (porAno.length === 0) {
+    return { porAno: [], totalAvos: 0, detalhe: '0/12 avos' };
+  }
+
+  if (porAno.length === 1) {
+    const only = porAno[0];
+    return {
+      porAno,
+      totalAvos,
+      detalhe: `${only.avos}/12 (${only.ano}${only.incluiProjecao ? ' c/ proj.' : ''})`,
+    };
+  }
+
+  const parts = porAno.map(
+    (item) => `${item.avos}/12 (${item.ano}${item.incluiProjecao ? ' c/ proj.' : ''})`
+  );
+  return {
+    porAno,
+    totalAvos,
+    detalhe: `${parts.join(' + ')} = ${totalAvos}/12 avos`,
+  };
+}
+
+export interface NightHoursAssistantInput {
+  horaEntrada: string; // "HH:MM"
+  horaSaida: string; // "HH:MM"
+  diasPorSemana: number; // ex.: 5, 6, 3.5 (12x36)
+  excecoesMes?: number; // dias de folga/exceção no mês
+  aplicarProrrogacaoSumula60?: boolean; // prorrogação após 05:00 (Súmula 60, II, TST)
+}
+
+export interface NightHoursAssistantResult {
+  horasRelogioPorTurno: number;
+  horasRelogioMensais: number;
+  horasComputadasReduzidasMensais: number; // com fator 60/52.5 (52m30s)
+  turnosMes: number;
+  incluiProrrogacaoSumula60: boolean;
+  resumoLabel: string;
+}
+
+function parseHhMmToMinutes(hhmm: string): number {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return 0;
+  const h = Math.max(0, Math.min(23, Number(m[1])));
+  const min = Math.max(0, Math.min(59, Number(m[2])));
+  return h * 60 + min;
+}
+
+/**
+ * Assistente determinístico de apuração de horas noturnas (Art. 73 §1º CLT + Súmula 60, II, TST).
+ * Calcula minutos na faixa urbana 22:00-05:00 + eventual prorrogação após 05:00 quando o turno atravessa a madrugada.
+ */
+export function calculateNightHoursAssistant(
+  input: NightHoursAssistantInput
+): NightHoursAssistantResult {
+  const startMin = parseHhMmToMinutes(input.horaEntrada);
+  let endMin = parseHhMmToMinutes(input.horaSaida);
+  if (endMin <= startMin) {
+    endMin += 24 * 60; // turno vira a meia-noite
+  }
+
+  // Janela noturna urbana: [22:00, 29:00] (22h às 05h do dia seguinte) e [00:00, 05:00]
+  const overlap = (a1: number, a2: number, b1: number, b2: number) =>
+    Math.max(0, Math.min(a2, b2) - Math.max(a1, b1));
+
+  const nightMinutesLate = overlap(startMin, endMin, 22 * 60, 29 * 60);
+  const nightMinutesEarly = overlap(startMin, endMin, 0, 5 * 60);
+  let totalNightMin = nightMinutesLate + nightMinutesEarly;
+
+  // Prorrogação após as 05:00 (Súmula 60, II, TST): aplicável quando cumpriu período noturno até 05:00 e prorrogou
+  let incluiProrrogacaoSumula60 = false;
+  if (input.aplicarProrrogacaoSumula60 !== false && totalNightMin >= 180) {
+    const prorrogAfter29 = endMin > 29 * 60 && startMin < 29 * 60 ? endMin - 29 * 60 : 0;
+    const prorrogAfter5 =
+      startMin < 5 * 60 && endMin > 5 * 60 && endMin <= 18 * 60 ? endMin - 5 * 60 : 0;
+    const prorrogMin = prorrogAfter29 + prorrogAfter5;
+    if (prorrogMin > 0) {
+      totalNightMin += prorrogMin;
+      incluiProrrogacaoSumula60 = true;
+    }
+  }
+
+  const horasRelogioPorTurno = Math.round((totalNightMin / 60) * 100) / 100;
+  const excecoes = Math.max(0, input.excecoesMes ?? 0);
+  const turnosMes = Math.max(0, Math.round((input.diasPorSemana * 4.3333 - excecoes) * 10) / 10);
+  const horasRelogioMensais = Math.round(horasRelogioPorTurno * turnosMes * 10) / 10;
+  const horasComputadasReduzidasMensais =
+    Math.round(horasRelogioMensais * (60 / 52.5) * 10) / 10;
+
+  const resumoLabel = `Estimativa assistida (${input.horaEntrada}–${input.horaSaida}, ${input.diasPorSemana}d/sem${incluiProrrogacaoSumula60 ? ', Súmula 60' : ''})`;
+
+  return {
+    horasRelogioPorTurno,
+    horasRelogioMensais,
+    horasComputadasReduzidasMensais,
+    turnosMes,
+    incluiProrrogacaoSumula60,
+    resumoLabel,
+  };
+}
+
+/** Meses calendário decorridos entre duas datas ISO (para pré-preenchimento de regime no Leque E) */
+export function calculateMonthsBetweenIso(startIso: string, endIso: string): number {
+  const s = parseIsoUtc(startIso);
+  const e = parseIsoUtc(endIso);
+  if (e <= s) return 0;
+  const months =
+    (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + (e.getUTCMonth() - s.getUTCMonth());
+  const extra = e.getUTCDate() >= s.getUTCDate() ? 0 : -1;
+  return Math.max(0, months + extra);
+}
+
 /**
  * Férias proporcionais no período aquisitivo corrente — Art. 146 CLT (ciclos mensais exatos + fração >= 15 dias).
  */
@@ -260,6 +432,8 @@ export interface ContractTimeline {
   dataFinalProjetada: string;
   mesesContratoCompetencias: number;
   avos13: number;
+  avos13PorAno: ThirteenthCivilYearEntry[];
+  avos13Detalhe: string;
   avosFeriasProporcionais: number;
 }
 
@@ -273,6 +447,7 @@ export function computeContractTimeline(params: {
   motivoDesligamento: MotivoDesligamento;
   avisoPrevioIndenizado: boolean;
   projetarAvisoPrevio: boolean;
+  decimoTerceiroAnosAnterioresQuitado?: boolean;
 }): ContractTimeline {
   const {
     dataAdmissao,
@@ -280,6 +455,7 @@ export function computeContractTimeline(params: {
     motivoDesligamento,
     avisoPrevioIndenizado,
     projetarAvisoPrevio,
+    decimoTerceiroAnosAnterioresQuitado = true,
   } = params;
 
   const isJustaCausa = motivoDesligamento === 'justa_causa';
@@ -300,7 +476,16 @@ export function computeContractTimeline(params: {
     : dataDemissao;
 
   const mesesContratoCompetencias = calculateCompetenceMonths(dataAdmissao, dataFinalProjetada);
-  const avos13 = isJustaCausa ? 0 : calculateThirteenthAvos(dataAdmissao, dataFinalProjetada);
+  const thirteenth = isJustaCausa
+    ? { porAno: [], totalAvos: 0, detalhe: '0/12 avos' }
+    : calculateThirteenthByCivilYear({
+        admissionIso: dataAdmissao,
+        dismissalIso: dataDemissao,
+        effectiveEndIso: dataFinalProjetada,
+        avisoProjetadoAplicado,
+        anosAnterioresQuitados: decimoTerceiroAnosAnterioresQuitado,
+      });
+
   const avosFeriasProporcionais = isJustaCausa
     ? 0
     : calculateProportionalVacationAvos(dataAdmissao, dataFinalProjetada);
@@ -311,7 +496,9 @@ export function computeContractTimeline(params: {
     avisoProjetadoAplicado,
     dataFinalProjetada,
     mesesContratoCompetencias,
-    avos13,
+    avos13: thirteenth.totalAvos,
+    avos13PorAno: thirteenth.porAno,
+    avos13Detalhe: thirteenth.detalhe,
     avosFeriasProporcionais,
   };
 }
@@ -405,6 +592,8 @@ export interface TrabalhistaLiquidationResult {
   avisoProjetadoAplicado: boolean;
   dataFinalProjetada: string;
   avos13: number;
+  avos13PorAno: ThirteenthCivilYearEntry[];
+  avos13Detalhe: string;
   avosFeriasProporcionais: number;
 
   // Normalização diário -> mensal e Base composta de cálculo
@@ -453,8 +642,9 @@ export interface TrabalhistaLiquidationResult {
   semAtualizacaoMonetaria: boolean;
   avisoAtualizacaoMonetaria: string | null;
 
-  // Obrigações de fazer / alvará (desligadas do crédito líquido direto)
+  // Obrigações de fazer / alvará (desligadas do crédito líquido direto) e alerta de duplicidade
   obrigacoesFazerAtivas: string[];
+  seguroDesempregoDuplicado: boolean;
 
   // Memória auditável linha a linha
   linhas: LiquidationLineItem[];
@@ -562,13 +752,14 @@ export function calculateTrabalhistaLiquidation(
       ? `${baseParts.join(' ')} = ${formatCentsBRL(remuneracaoBaseRescisoriaCents)}`
       : baseParts[0];
 
-  // ==================== 3. TIMELINE UNIFICADA (AVOS & PROJEÇÃO) ====================
+  // ==================== 3. TIMELINE UNIFICADA (AVOS POR ANO CIVIL & PROJEÇÃO) ====================
   const timeline = computeContractTimeline({
     dataAdmissao: a.dataAdmissao,
     dataDemissao: a.dataDemissao,
     motivoDesligamento: a.motivoDesligamento,
     avisoPrevioIndenizado: a.avisoPrevioIndenizado,
     projetarAvisoPrevio: a.projetarAvisoPrevio,
+    decimoTerceiroAnosAnterioresQuitado: a.decimoTerceiroAnosAnterioresQuitado ?? true,
   });
 
   const {
@@ -578,6 +769,8 @@ export function calculateTrabalhistaLiquidation(
     dataFinalProjetada,
     mesesContratoCompetencias: mesesContratoEstimados,
     avos13,
+    avos13PorAno,
+    avos13Detalhe,
     avosFeriasProporcionais,
   } = timeline;
 
@@ -631,9 +824,12 @@ export function calculateTrabalhistaLiquidation(
     linhas.push({
       id: 'res-13-proporcional',
       grupo: 'rescisoria',
-      verba: '13º Salário Proporcional',
-      competenciaOuAvos: `${avos13}/12 avos`,
-      formula: `${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 12 × ${avos13}${avisoProjetadoAplicado ? ` (projeção até ${formatIsoBr(dataFinalProjetada)})` : ''}`,
+      verba:
+        avos13PorAno.length > 1
+          ? '13º Salário (Anos Anteriores + Proporcional)'
+          : '13º Salário Proporcional',
+      competenciaOuAvos: avos13Detalhe,
+      formula: `${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ 12 × ${avos13} [${avos13Detalhe}]`,
       baseCents: remuneracaoBaseRescisoriaCents,
       abatimentoCents: 0,
       subtotalCents: decimoTerceiroCents,
@@ -1251,6 +1447,10 @@ export function calculateTrabalhistaLiquidation(
     diferencaResidualLiquidoCents,
   };
 
+  const seguroDesempregoDuplicado = Boolean(
+    d.seguroDesempregoIndenizado && d.obrigacoesFazerAlvara?.seguroDesempregoGuias
+  );
+
   return {
     anosCompletos,
     mesesContratoEstimados,
@@ -1258,6 +1458,8 @@ export function calculateTrabalhistaLiquidation(
     avisoProjetadoAplicado,
     dataFinalProjetada,
     avos13,
+    avos13PorAno,
+    avos13Detalhe,
     avosFeriasProporcionais,
     salarioUnidade: isDaily ? 'diario' : 'mensal',
     salarioDiarioCents,
@@ -1294,6 +1496,7 @@ export function calculateTrabalhistaLiquidation(
     semAtualizacaoMonetaria,
     avisoAtualizacaoMonetaria,
     obrigacoesFazerAtivas,
+    seguroDesempregoDuplicado,
     linhas,
   };
 }

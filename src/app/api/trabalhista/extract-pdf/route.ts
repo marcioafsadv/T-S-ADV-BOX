@@ -95,8 +95,11 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
      a) PRIORIZE O DISPOSITIVO ("Ante o exposto, julgo procedente em parte...") para definir o que foi DEFERIDO vs. INDEFERIDO.
      b) Liste em "verbasDeferidas" apenas o que foi efetivamente concedido no dispositivo e em "verbasIndeferidas" o que foi julgado improcedente/indeferido.
      c) NUNCA inclua verbas INDEFERIDAS nos campos de cálculo (ex.: se diferenças salariais foram indeferidas -> "diferencasAbatimentos.itens": []; se danos morais foram indeferidos ou não concedidos -> "danosMorais.value": null).
-     d) OBRIGAÇÕES DE FAZER / ALVARÁ vs. INDENIZAÇÃO DIRETA: se a decisão determinou retificação/anotação de CTPS, depósito/liberação de alvará de FGTS ou entrega de guias de seguro-desemprego (sem converter em pagamento pecuniário substitutivo), marque em "indenizacoesMultas.obrigacoesFazerAlvara" e mantenha "seguroDesempregoIndenizado.value": false.
-     e) Se o dispositivo deferiu reflexos de plus salarial (acúmulo/desvio de função) ou adicional de insalubridade/periculosidade em verbas rescisórias, marque "acumuloCompoeBaseRescisoria" / "adicionalRiscoCompoeBaseRescisoria" como true.
+     d) OBRIGAÇÕES DE FAZER / ALVARÁ vs. INDENIZAÇÃO DIRETA (EXCLUSIVIDADE SEGURO-DESEMPREGO):
+        - Modo A (Alvará/Guias — fora do líquido): se a decisão determinou expedição de alvará ou entrega de guias para habilitação no seguro-desemprego (ou retificação de CTPS / alvará FGTS), marque em "indenizacoesMultas.obrigacoesFazerAlvara" e deixe "seguroDesempregoIndenizado.value": false.
+        - Modo B (Indenização Substitutiva — Súmula 389 TST): marque "seguroDesempregoIndenizado.value": true APENAS se o dispositivo condenou expressamente em pagamento pecuniário substitutivo do seguro-desemprego (mutuamente exclusivo com Modo A por padrão).
+     e) RECONHECIMENTO DE VÍNCULO SEM CTPS / 13º ANOS ANTERIORES: se a decisão reconhecer vínculo de emprego sem registro em CTPS (ou condenar no 13º de todo o contrato / anos anteriores sem quitação comprovada), informe "vinculoSemRegistroCtps.value": true e "decimoTerceiroAnosAnterioresQuitado.value": false.
+     f) Se o dispositivo deferiu reflexos de plus salarial (acúmulo/desvio de função) ou adicional de insalubridade/periculosidade em verbas rescisórias, marque "acumuloCompoeBaseRescisoria" / "adicionalRiscoCompoeBaseRescisoria" como true.
 2. NORMALIZAÇÃO DE SALÁRIO DIÁRIO VS. MENSAL:
    - Se a sentença/PDF fixar salário em R$/dia (ex.: "R$ 130,00 por dia", "diária de R$ 130,00"), informe obrigatoriamente "salarioUnidade.value": "diario" e "salarioDiario.value": 130 (o sistema normalizará salarioMensalReferencia = salarioDia * 30). NÃO devolva o valor da petição inicial como "salarioBase" silencioso!
    - Se o dispositivo fixar plus salarial (acúmulo/desvio de função) para período específico (ex.: "de 08/2023 a 01/2024"), preencha "acumuloPeriodoInicio.value": "2023-08" e "acumuloPeriodoFim.value": "2024-01".
@@ -127,6 +130,8 @@ REGRAS ABSOLUTAS (INVIOLÁVEIS):
     "salarioBase": { "value": "number|null (salário mensal em R$)", "confidence": 0, "source_quote": null, "needs_review": true, "conflict": false, "conflict_note": null },
     "avisoPrevioIndenizado": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "projetarAvisoPrevio": { "value": "boolean|null", "confidence": 0, "source_quote": null, "needs_review": true },
+    "vinculoSemRegistroCtps": { "value": "boolean|null (true se reconhecimento de vínculo sem registro em CTPS)", "confidence": 0, "source_quote": null, "needs_review": false },
+    "decimoTerceiroAnosAnterioresQuitado": { "value": "boolean|null (false se vínculo sem CTPS ou 13º anterior devido)", "confidence": 0, "source_quote": null, "needs_review": true },
     "feriasVencidasPeriodos": { "value": "0|1|2|3|null", "confidence": 0, "source_quote": null, "needs_review": true },
     "saldoFgtsInformado": { "value": "number|null", "confidence": 0, "source_quote": null, "needs_review": true }
   },
@@ -305,6 +310,10 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
   const hasCtpsObligation = /retifica[çc][ãa]o.{0,20}ctps|anota[çc][ãa]o.{0,20}ctps|baixa.{0,15}ctps/i.test(analysisScope);
   const hasFgtsAlvara = /alvar[áa].{0,30}fgts|depositar.{0,25}fgts.{0,25}conta vinculada/i.test(analysisScope);
   const hasSeguroGuias = /guias?.{0,30}seguro[- ]desemprego|alvar[áa].{0,30}seguro[- ]desemprego/i.test(analysisScope);
+  const hasVinculoSemCtps =
+    /reconhe[çc]o\s+o\s+v[íi]nculo|reconhecimento\s+de\s+v[íi]nculo|sem\s+registro\s+(?:em|na)\s+ctps|ctps\s+n[ãa]o\s+anotada/i.test(
+      text
+    );
 
   return {
     tipoDocumento,
@@ -375,6 +384,22 @@ function buildLocalFallbackPayload(text: string): TrabalhistaPdfAutofillPayload 
         confidence: /justa causa|rescis[ãa]o indireta|pedido de demiss/i.test(analysisScope) ? 0.75 : 0,
         source_quote: null,
         needs_review: true,
+        conflict: false,
+        conflict_note: null,
+      },
+      vinculoSemRegistroCtps: {
+        value: hasVinculoSemCtps,
+        confidence: hasVinculoSemCtps ? 0.85 : 0,
+        source_quote: hasVinculoSemCtps ? 'Reconhecimento de vínculo sem registro em CTPS detectado' : null,
+        needs_review: hasVinculoSemCtps,
+        conflict: false,
+        conflict_note: null,
+      },
+      decimoTerceiroAnosAnterioresQuitado: {
+        value: hasVinculoSemCtps ? false : null,
+        confidence: hasVinculoSemCtps ? 0.85 : 0,
+        source_quote: hasVinculoSemCtps ? 'Vínculo sem CTPS — 13º de anos anteriores não quitado por padrão' : null,
+        needs_review: hasVinculoSemCtps,
         conflict: false,
         conflict_note: null,
       },
