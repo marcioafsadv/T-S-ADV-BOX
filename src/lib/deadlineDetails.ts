@@ -1,4 +1,5 @@
 import { parseLocalDate } from '@/lib/businessDays';
+import type { PrazoFatal } from '@/lib/types';
 
 export interface WitnessItem {
   id: string;
@@ -11,6 +12,40 @@ export interface PrepChecklistItem {
   id: string;
   label: string;
   done: boolean;
+}
+
+export type FulfillmentAuditStatus =
+  | 'pendente_conferencia'
+  | 'auditado_ok'
+  | 'reaberto_divergencia';
+
+export interface DeadlineAuditEvent {
+  id: string;
+  action: 'concluido' | 'comprovante_anexado' | 'auditado_ok' | 'contestado_reaberto';
+  actor: string;
+  actorEmail?: string;
+  at: string;
+  detail?: string;
+}
+
+export interface DeadlineFulfillmentAudit {
+  protocolNumber: string;
+  receiptUrl: string;
+  receiptStoragePath?: string;
+  receiptFileName: string;
+  receiptSizeKb: number;
+  receiptSha256: string;
+  completedBy: string;
+  completedByEmail: string;
+  completedAt: string;
+  completionNotes: string;
+  declaredWithoutReceipt?: boolean;
+  auditStatus: FulfillmentAuditStatus;
+  auditedBy: string;
+  auditedByEmail: string;
+  auditedAt: string;
+  auditNotes: string;
+  history: DeadlineAuditEvent[];
 }
 
 export interface DeadlineDossier {
@@ -27,6 +62,7 @@ export interface DeadlineDossier {
   intimationText: string;
   originNote: string;
   clientWhatsapp: string;
+  fulfillment?: DeadlineFulfillmentAudit | null;
 }
 
 const DOSSIER_PREFIX = '__TS_DOSSIER_V1__:';
@@ -65,6 +101,7 @@ export function createEmptyDossier(tipo: 'PRAZO' | 'AUDIENCIA'): DeadlineDossier
     intimationText: '',
     originNote: '',
     clientWhatsapp: '',
+    fulfillment: null,
   };
 }
 
@@ -86,6 +123,27 @@ export function parseDossier(
           Array.isArray(parsed.checklist) && parsed.checklist.length > 0
             ? parsed.checklist
             : base.checklist,
+        fulfillment: parsed.fulfillment
+          ? {
+              protocolNumber: parsed.fulfillment.protocolNumber || '',
+              receiptUrl: parsed.fulfillment.receiptUrl || '',
+              receiptStoragePath: parsed.fulfillment.receiptStoragePath || '',
+              receiptFileName: parsed.fulfillment.receiptFileName || '',
+              receiptSizeKb: Number(parsed.fulfillment.receiptSizeKb || 0),
+              receiptSha256: parsed.fulfillment.receiptSha256 || '',
+              completedBy: parsed.fulfillment.completedBy || '',
+              completedByEmail: parsed.fulfillment.completedByEmail || '',
+              completedAt: parsed.fulfillment.completedAt || '',
+              completionNotes: parsed.fulfillment.completionNotes || '',
+              declaredWithoutReceipt: Boolean(parsed.fulfillment.declaredWithoutReceipt),
+              auditStatus: parsed.fulfillment.auditStatus || 'pendente_conferencia',
+              auditedBy: parsed.fulfillment.auditedBy || '',
+              auditedByEmail: parsed.fulfillment.auditedByEmail || '',
+              auditedAt: parsed.fulfillment.auditedAt || '',
+              auditNotes: parsed.fulfillment.auditNotes || '',
+              history: Array.isArray(parsed.fulfillment.history) ? parsed.fulfillment.history : [],
+            }
+          : null,
       };
     } catch {
       return { ...base, originNote: observacoes };
@@ -97,6 +155,136 @@ export function parseDossier(
 
 export function serializeDossier(dossier: DeadlineDossier): string {
   return `${DOSSIER_PREFIX}${JSON.stringify(dossier)}`;
+}
+
+const LEGACY_PLACEHOLDERS = new Set([
+  'finalizado',
+  'finalizado simulado',
+  'comprovante_anexado_dossie',
+]);
+
+export function resolveFulfillment(
+  deadline: Pick<PrazoFatal, 'status' | 'observacoes' | 'protocolo_comprovante_url' | 'tipo'>
+): DeadlineFulfillmentAudit | null {
+  const dossier = parseDossier(deadline.observacoes, deadline.tipo || 'PRAZO');
+  const rawLegacy = (deadline.protocolo_comprovante_url || '').trim();
+  const isLegacyUrl = /^(https?:\/\/|data:)/i.test(rawLegacy);
+  const isLegacyProtocol =
+    rawLegacy.length > 0 && !isLegacyUrl && !LEGACY_PLACEHOLDERS.has(rawLegacy.toLowerCase());
+
+  if (dossier.fulfillment) {
+    return {
+      ...dossier.fulfillment,
+      protocolNumber:
+        dossier.fulfillment.protocolNumber || (isLegacyProtocol ? rawLegacy : ''),
+      receiptUrl:
+        dossier.fulfillment.receiptUrl || (isLegacyUrl ? rawLegacy : ''),
+      receiptFileName:
+        dossier.fulfillment.receiptFileName ||
+        (dossier.fulfillment.receiptUrl || isLegacyUrl ? 'Comprovante de Protocolo' : ''),
+    };
+  }
+
+  if (deadline.status !== 'CONCLUIDO' && !rawLegacy) {
+    return null;
+  }
+
+  return {
+    protocolNumber: isLegacyProtocol ? rawLegacy : '',
+    receiptUrl: isLegacyUrl ? rawLegacy : '',
+    receiptStoragePath: '',
+    receiptFileName: isLegacyUrl ? 'Comprovante de Protocolo (registro anterior)' : '',
+    receiptSizeKb: 0,
+    receiptSha256: '',
+    completedBy: 'Registro anterior à auditoria',
+    completedByEmail: '',
+    completedAt: '',
+    completionNotes: '',
+    declaredWithoutReceipt: !isLegacyUrl,
+    auditStatus: 'pendente_conferencia',
+    auditedBy: '',
+    auditedByEmail: '',
+    auditedAt: '',
+    auditNotes: '',
+    history: [],
+  };
+}
+
+export async function computeFileSha256(file: File): Promise<string> {
+  try {
+    if (typeof window === 'undefined' || !window.crypto?.subtle) return '';
+    const buffer = await file.arrayBuffer();
+    const hashBuffer = await window.crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(hashBuffer))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return '';
+  }
+}
+
+export function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo do comprovante.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function openReceiptDocument(url: string, fileName = 'comprovante-protocolo.pdf'): void {
+  if (!url) return;
+  if (url.startsWith('data:')) {
+    try {
+      const [meta, base64] = url.split(',');
+      const mimeMatch = meta.match(/data:([^;]+);base64/i);
+      const mime = mimeMatch ? mimeMatch[1] : 'application/pdf';
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      const win = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        a.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      return;
+    } catch {
+      // fallback abaixo
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export function downloadReceiptDocument(url: string, fileName = 'comprovante-protocolo.pdf'): void {
+  if (!url) return;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+export function formatAuditDateTime(iso: string | null | undefined): string {
+  if (!iso) return 'Data não registrada';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export function buildClientHearingWhatsAppMessage(params: {

@@ -44,6 +44,14 @@ import {
   isAlreadyStandardDeadlineTitle,
 } from '@/lib/legalDeadlines';
 import { parseFolderProfile } from '@/lib/clientFolderProfile';
+import {
+  computeFileSha256,
+  fileToDataUrl,
+  parseDossier,
+  resolveFulfillment,
+  serializeDossier,
+  type DeadlineFulfillmentAudit,
+} from '@/lib/deadlineDetails';
 import { cleanFieldValue, normalizeClientName } from '@/lib/unifiedClientDirectory';
 import { parseEsajClipboardText } from '@/lib/esajTextParser';
 import { aggregateDjenProcessItems, formatCnjMask, type DjenRawItem } from '@/lib/djenUtils';
@@ -142,6 +150,9 @@ export default function LawyerDashboard() {
   const [selectedDeadline, setSelectedDeadline] = useState<PrazoFatal | null>(null);
   const [protocoloNum, setProtocoloNum] = useState('');
   const [comprovanteFile, setComprovanteFile] = useState<File | null>(null);
+  const [completionNotes, setCompletionNotes] = useState('');
+  const [allowWithoutReceipt, setAllowWithoutReceipt] = useState(false);
+  const [completionError, setCompletionError] = useState('');
   const [isCompleting, setIsCompleting] = useState(false);
 
   // Modal de Validação de Documento
@@ -701,63 +712,347 @@ export default function LawyerDashboard() {
     setDeadlines(prev => prev.filter(p => p.id !== id));
   };
 
+  const uploadProtocolReceipt = async (
+    deadlineId: string,
+    file: File
+  ): Promise<{ receiptUrl: string; receiptStoragePath: string; receiptSha256: string; receiptSizeKb: number }> => {
+    const receiptSha256 = await computeFileSha256(file);
+    const receiptSizeKb = Math.max(1, Math.round(file.size / 1024));
+    let receiptUrl = '';
+    let receiptStoragePath = '';
+
+    if (isSupabaseConfigured) {
+      try {
+        const fileExt = (file.name.split('.').pop() || 'pdf').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const fileName = `${deadlineId}_${Date.now()}.${fileExt}`;
+        const filePath = `comprovantes/${fileName}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from('process-documents')
+          .upload(filePath, file, { upsert: true });
+
+        if (!uploadError) {
+          const { data } = supabase.storage
+            .from('process-documents')
+            .getPublicUrl(filePath);
+          if (data?.publicUrl) {
+            receiptUrl = data.publicUrl;
+            receiptStoragePath = filePath;
+          }
+        }
+      } catch {
+        // Fallback abaixo para garantir que o comprovante nunca se perca
+      }
+    }
+
+    if (!receiptUrl) {
+      const maxInlineBytes = 1.5 * 1024 * 1024; // 1.5 MB
+      if (file.size > maxInlineBytes) {
+        throw new Error(
+          'O bucket de arquivos do Supabase recusou o upload e o PDF excede 1,5 MB para armazenamento interno. Reduza o arquivo ou verifique as permissões do bucket "process-documents".'
+        );
+      }
+      receiptUrl = await fileToDataUrl(file);
+    }
+
+    return { receiptUrl, receiptStoragePath, receiptSha256, receiptSizeKb };
+  };
+
+  const resetCompleteModal = () => {
+    setShowCompleteModal(false);
+    setSelectedDeadline(null);
+    setProtocoloNum('');
+    setComprovanteFile(null);
+    setCompletionNotes('');
+    setAllowWithoutReceipt(false);
+    setCompletionError('');
+  };
+
   const handleCompleteDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDeadline) return;
 
+    const cleanProtocol = protocoloNum.trim();
+    if (!cleanProtocol && !comprovanteFile) {
+      setCompletionError('Informe o número de protocolo ou anexe o comprovante (PDF/imagem) antes de concluir.');
+      return;
+    }
+
+    if (!comprovanteFile && !allowWithoutReceipt) {
+      setCompletionError(
+        'Anexe o comprovante de protocolo (PDF/imagem) ou marque a declaração abaixo para concluir sem anexo (ficará sinalizado para conferência do sócio).'
+      );
+      return;
+    }
+
+    setCompletionError('');
     setIsCompleting(true);
-    let comprovanteUrl = null;
 
-    if (isSupabaseConfigured) {
-      try {
-        if (comprovanteFile) {
-          const fileExt = comprovanteFile.name.split('.').pop();
-          const fileName = `${selectedDeadline.id}_${Date.now()}.${fileExt}`;
-          const filePath = `comprovantes/${fileName}`;
+    try {
+      let receiptUrl = '';
+      let receiptStoragePath = '';
+      let receiptFileName = '';
+      let receiptSizeKb = 0;
+      let receiptSha256 = '';
 
-          const { error: uploadError } = await supabase.storage
-            .from('process-documents')
-            .upload(filePath, comprovanteFile);
+      if (comprovanteFile) {
+        const uploaded = await uploadProtocolReceipt(selectedDeadline.id, comprovanteFile);
+        receiptUrl = uploaded.receiptUrl;
+        receiptStoragePath = uploaded.receiptStoragePath;
+        receiptFileName = comprovanteFile.name;
+        receiptSizeKb = uploaded.receiptSizeKb;
+        receiptSha256 = uploaded.receiptSha256;
+      }
 
-          if (uploadError) throw uploadError;
+      const nowIso = new Date().toISOString();
+      const existingDossier = parseDossier(selectedDeadline.observacoes, selectedDeadline.tipo || 'PRAZO');
+      const previousFulfillment = resolveFulfillment(selectedDeadline);
+      const previousHistory = previousFulfillment?.history || [];
 
-          const { data } = supabase.storage
-            .from('process-documents')
-            .getPublicUrl(filePath);
-          comprovanteUrl = data.publicUrl;
-        }
+      const eventDetails = [
+        cleanProtocol ? `Protocolo: ${cleanProtocol}` : 'Sem nº de protocolo informado',
+        receiptFileName
+          ? `Anexo: ${receiptFileName} (${receiptSizeKb} KB${receiptSha256 ? `, SHA-256 ${receiptSha256.slice(0, 10)}…` : ''})`
+          : 'Sem PDF anexado (declarado p/ conferência)',
+        completionNotes.trim() ? `Obs.: ${completionNotes.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join(' • ');
 
+      const fulfillment: DeadlineFulfillmentAudit = {
+        protocolNumber: cleanProtocol,
+        receiptUrl,
+        receiptStoragePath,
+        receiptFileName,
+        receiptSizeKb,
+        receiptSha256,
+        completedBy: lawyerName || 'Advogado logado',
+        completedByEmail: lawyerEmail || '',
+        completedAt: nowIso,
+        completionNotes: completionNotes.trim(),
+        declaredWithoutReceipt: !comprovanteFile,
+        auditStatus: 'pendente_conferencia',
+        auditedBy: '',
+        auditedByEmail: '',
+        auditedAt: '',
+        auditNotes: '',
+        history: [
+          ...previousHistory,
+          {
+            id: `evt-${Date.now()}`,
+            action: 'concluido',
+            actor: lawyerName || 'Advogado logado',
+            actorEmail: lawyerEmail || '',
+            at: nowIso,
+            detail: eventDetails,
+          },
+        ],
+      };
+
+      const nextObservacoes = serializeDossier({
+        ...existingDossier,
+        fulfillment,
+      });
+
+      const columnProofValue =
+        receiptUrl && !receiptUrl.startsWith('data:')
+          ? receiptUrl
+          : cleanProtocol || 'COMPROVANTE_ANEXADO_DOSSIE';
+
+      if (isSupabaseConfigured) {
         const { error } = await supabase
           .from('prazos_fatais')
           .update({
             status: 'CONCLUIDO',
-            protocolo_comprovante_url: comprovanteUrl || protocoloNum || 'Finalizado'
+            protocolo_comprovante_url: columnProofValue,
+            observacoes: nextObservacoes,
           })
           .eq('id', selectedDeadline.id);
 
         if (error) throw error;
-      } catch (err: any) {
-        alert('Erro ao concluir prazo: ' + err.message);
-      } finally {
-        setIsCompleting(false);
-        setShowCompleteModal(false);
-        setSelectedDeadline(null);
-        setProtocoloNum('');
-        setComprovanteFile(null);
       }
-    } else {
-      setDeadlines(prev => 
-        prev.map(p => p.id === selectedDeadline.id 
-          ? { ...p, status: 'CONCLUIDO', protocolo_comprovante_url: protocoloNum || 'Finalizado simulado' } 
-          : p
-        )
+
+      const updatedPatch: Partial<PrazoFatal> = {
+        status: 'CONCLUIDO',
+        protocolo_comprovante_url: columnProofValue,
+        observacoes: nextObservacoes,
+      };
+
+      setDeadlines((prev) =>
+        prev.map((p) => (p.id === selectedDeadline.id ? { ...p, ...updatedPatch } : p))
       );
+      setSelectedDeadlineForDetail((prev) =>
+        prev && prev.id === selectedDeadline.id ? { ...prev, ...updatedPatch } : prev
+      );
+
+      resetCompleteModal();
+    } catch (err: unknown) {
+      setCompletionError(err instanceof Error ? err.message : 'Erro ao concluir prazo.');
+    } finally {
       setIsCompleting(false);
-      setShowCompleteModal(false);
-      setSelectedDeadline(null);
-      setProtocoloNum('');
-      setComprovanteFile(null);
     }
+  };
+
+  const handleAuditDeadline = async (
+    deadline: PrazoFatal,
+    payload:
+      | { action: 'approve'; notes: string }
+      | { action: 'contest_reopen'; notes: string }
+      | { action: 'attach_receipt'; protocolNumber: string; file: File | null; notes: string }
+  ) => {
+    const nowIso = new Date().toISOString();
+    const existingDossier = parseDossier(deadline.observacoes, deadline.tipo || 'PRAZO');
+    const current = resolveFulfillment(deadline) || {
+      protocolNumber: '',
+      receiptUrl: '',
+      receiptStoragePath: '',
+      receiptFileName: '',
+      receiptSizeKb: 0,
+      receiptSha256: '',
+      completedBy: lawyerName || 'Advogado',
+      completedByEmail: lawyerEmail || '',
+      completedAt: nowIso,
+      completionNotes: '',
+      declaredWithoutReceipt: true,
+      auditStatus: 'pendente_conferencia' as const,
+      auditedBy: '',
+      auditedByEmail: '',
+      auditedAt: '',
+      auditNotes: '',
+      history: [],
+    };
+
+    let nextStatus: PrazoFatal['status'] = deadline.status;
+    let nextFulfillment: DeadlineFulfillmentAudit = { ...current };
+
+    if (payload.action === 'approve') {
+      nextFulfillment = {
+        ...current,
+        auditStatus: 'auditado_ok',
+        auditedBy: lawyerName || 'Sócio Revisor',
+        auditedByEmail: lawyerEmail || '',
+        auditedAt: nowIso,
+        auditNotes: payload.notes.trim(),
+        history: [
+          ...current.history,
+          {
+            id: `evt-${Date.now()}`,
+            action: 'auditado_ok',
+            actor: lawyerName || 'Sócio Revisor',
+            actorEmail: lawyerEmail || '',
+            at: nowIso,
+            detail: payload.notes.trim() || 'Cumprimento conferido e aprovado na auditoria.',
+          },
+        ],
+      };
+    } else if (payload.action === 'contest_reopen') {
+      if (!payload.notes.trim()) {
+        throw new Error('Informe o motivo da contestação para reabrir o prazo.');
+      }
+      nextStatus = 'PENDENTE';
+      nextFulfillment = {
+        ...current,
+        auditStatus: 'reaberto_divergencia',
+        auditedBy: lawyerName || 'Sócio Revisor',
+        auditedByEmail: lawyerEmail || '',
+        auditedAt: nowIso,
+        auditNotes: payload.notes.trim(),
+        history: [
+          ...current.history,
+          {
+            id: `evt-${Date.now()}`,
+            action: 'contestado_reaberto',
+            actor: lawyerName || 'Sócio Revisor',
+            actorEmail: lawyerEmail || '',
+            at: nowIso,
+            detail: `Prazo contestado e reaberto: ${payload.notes.trim()}`,
+          },
+        ],
+      };
+    } else if (payload.action === 'attach_receipt') {
+      let receiptUrl = current.receiptUrl;
+      let receiptStoragePath = current.receiptStoragePath || '';
+      let receiptFileName = current.receiptFileName;
+      let receiptSizeKb = current.receiptSizeKb;
+      let receiptSha256 = current.receiptSha256;
+
+      if (payload.file) {
+        const uploaded = await uploadProtocolReceipt(deadline.id, payload.file);
+        receiptUrl = uploaded.receiptUrl;
+        receiptStoragePath = uploaded.receiptStoragePath;
+        receiptFileName = payload.file.name;
+        receiptSizeKb = uploaded.receiptSizeKb;
+        receiptSha256 = uploaded.receiptSha256;
+      }
+
+      const nextProtocol = payload.protocolNumber.trim() || current.protocolNumber;
+      const detailParts = [
+        nextProtocol ? `Protocolo: ${nextProtocol}` : '',
+        payload.file
+          ? `Anexo: ${payload.file.name} (${receiptSizeKb} KB${receiptSha256 ? `, SHA-256 ${receiptSha256.slice(0, 10)}…` : ''})`
+          : '',
+        payload.notes.trim() ? `Obs.: ${payload.notes.trim()}` : '',
+      ].filter(Boolean);
+
+      nextFulfillment = {
+        ...current,
+        protocolNumber: nextProtocol,
+        receiptUrl,
+        receiptStoragePath,
+        receiptFileName,
+        receiptSizeKb,
+        receiptSha256,
+        completionNotes: payload.notes.trim() || current.completionNotes,
+        declaredWithoutReceipt: !receiptUrl,
+        history: [
+          ...current.history,
+          {
+            id: `evt-${Date.now()}`,
+            action: 'comprovante_anexado',
+            actor: lawyerName || 'Advogado',
+            actorEmail: lawyerEmail || '',
+            at: nowIso,
+            detail: detailParts.join(' • ') || 'Dados de comprovação atualizados.',
+          },
+        ],
+      };
+    }
+
+    const nextObservacoes = serializeDossier({
+      ...existingDossier,
+      fulfillment: nextFulfillment,
+    });
+
+    const columnProofValue =
+      nextFulfillment.receiptUrl && !nextFulfillment.receiptUrl.startsWith('data:')
+        ? nextFulfillment.receiptUrl
+        : nextFulfillment.protocolNumber || deadline.protocolo_comprovante_url || 'COMPROVANTE_ANEXADO_DOSSIE';
+
+    if (isSupabaseConfigured) {
+      const { error } = await supabase
+        .from('prazos_fatais')
+        .update({
+          status: nextStatus,
+          protocolo_comprovante_url: columnProofValue,
+          observacoes: nextObservacoes,
+        })
+        .eq('id', deadline.id);
+
+      if (error) throw error;
+    }
+
+    const updatedPatch: Partial<PrazoFatal> = {
+      status: nextStatus,
+      protocolo_comprovante_url: columnProofValue,
+      observacoes: nextObservacoes,
+    };
+
+    setDeadlines((prev) =>
+      prev.map((p) => (p.id === deadline.id ? { ...p, ...updatedPatch } : p))
+    );
+    setSelectedDeadlineForDetail((prev) =>
+      prev && prev.id === deadline.id ? { ...prev, ...updatedPatch } : prev
+    );
   };
 
   const applyAutoMatchedClient = (activeParties?: string | null, passiveParties?: string | null) => {
@@ -3171,72 +3466,174 @@ export default function LawyerDashboard() {
         </div>
       )}
 
-      {/* Modal: Confirmar Conclusão de Prazo */}
+      {/* Modal: Confirmar Conclusão de Prazo (com Auditoria e Comprovante) */}
       {showCompleteModal && selectedDeadline && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative">
-            <button 
-              onClick={() => {
-                setShowCompleteModal(false);
-                setSelectedDeadline(null);
-                setProtocoloNum('');
-                setComprovanteFile(null);
-              }}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white"
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[92vh] overflow-y-auto">
+            <button
+              type="button"
+              onClick={resetCompleteModal}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-2">Concluir Prazo</h3>
-            <p className="text-xs text-slate-500 mb-4 truncate">Processo: {selectedDeadline.processo_numero}</p>
+            <div className="flex items-center gap-2 mb-1">
+              <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+              <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white">
+                Concluir Prazo com Comprovação
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mb-3 truncate">
+              Processo: <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{selectedDeadline.processo_numero}</span>
+            </p>
+
+            {/* Carimbo de Auditoria Automática */}
+            <div className="mb-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+              <p className="font-bold text-slate-800 dark:text-slate-100">
+                Auditoria automática ativa
+              </p>
+              <p>
+                Registrando como <strong className="text-slate-900 dark:text-white">{lawyerName}</strong>. O número de protocolo, o arquivo PDF com assinatura digital (SHA-256) e o horário exato ficarão gravados no dossiê para conferência dos sócios.
+              </p>
+            </div>
+
+            {completionError && (
+              <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{completionError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleCompleteDeadline} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">NÚMERO DE PROTOCOLO</label>
-                <input 
-                  type="text" 
-                  placeholder="Ex: PROTOCOLO-123456"
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  Número de Protocolo (e-SAJ / PJe / eproc) *
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: W26012345678 ou PROTOCOLO-123456"
                   value={protocoloNum}
-                  onChange={(e) => setProtocoloNum(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  onChange={(e) => {
+                    setProtocoloNum(e.target.value);
+                    if (completionError) setCompletionError('');
+                  }}
+                  className="w-full px-3 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm font-mono outline-none focus:border-emerald-500 text-slate-900 dark:text-white"
                 />
               </div>
 
-              <div className="border-2 border-dashed border-slate-350 dark:border-slate-850 rounded-lg p-6 text-center">
-                <input 
-                  type="file" 
-                  accept="application/pdf"
-                  id="pdf_file"
-                  className="hidden"
-                  onChange={(e) => setComprovanteFile(e.target.files ? e.target.files[0] : null)}
-                />
-                <label htmlFor="pdf_file" className="cursor-pointer space-y-2 block">
-                  <Upload className="h-8 w-8 text-[#b8975a] mx-auto" />
-                  <span className="block text-xs text-slate-500">
-                    {comprovanteFile ? comprovanteFile.name : 'Upload do Comprovante de Protocolo (PDF)'}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Comprovante de Protocolo (PDF ou Print)
+                  </label>
+                  <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    Recomendado (gera hash SHA-256)
+                  </span>
+                </div>
+                <div className={`border-2 border-dashed rounded-xl p-5 text-center transition-colors ${
+                  comprovanteFile
+                    ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                    : 'border-slate-300 dark:border-slate-700 hover:border-[#b8975a]'
+                }`}>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp"
+                    id="pdf_file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files ? e.target.files[0] : null;
+                      setComprovanteFile(f);
+                      if (f) {
+                        setAllowWithoutReceipt(false);
+                        setCompletionError('');
+                      }
+                    }}
+                  />
+                  {comprovanteFile ? (
+                    <div className="space-y-2">
+                      <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" />
+                      <p className="text-xs font-bold text-slate-900 dark:text-white break-all">
+                        {comprovanteFile.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {Math.max(1, Math.round(comprovanteFile.size / 1024))} KB • Pronto para envio auditável
+                      </p>
+                      <div className="flex items-center justify-center gap-3 pt-1">
+                        <label
+                          htmlFor="pdf_file"
+                          className="text-xs font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                        >
+                          Trocar arquivo
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setComprovanteFile(null)}
+                          className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <label htmlFor="pdf_file" className="cursor-pointer space-y-1.5 block">
+                      <Upload className="h-7 w-7 text-[#b8975a] mx-auto" />
+                      <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Clique para anexar o Comprovante de Protocolo (PDF ou imagem)
+                      </span>
+                      <span className="block text-[11px] text-slate-400">
+                        O comprovante ficará acessível com 1 clique no card de Cumpridos e no Dossiê
+                      </span>
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              {!comprovanteFile && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 cursor-pointer text-xs text-amber-900 dark:text-amber-200">
+                  <input
+                    type="checkbox"
+                    checked={allowWithoutReceipt}
+                    onChange={(e) => {
+                      setAllowWithoutReceipt(e.target.checked);
+                      if (completionError) setCompletionError('');
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-amber-600 rounded shrink-0"
+                  />
+                  <span>
+                    <strong>Concluir temporariamente sem PDF anexado:</strong> declaro que o protocolo foi realizado e estou ciente de que o prazo ficará marcado com o alerta <strong>&ldquo;Sem PDF anexado&rdquo;</strong> para conferência dos sócios.
                   </span>
                 </label>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                  Observação do Cumprimento (Opcional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Petição protocolada no e-SAJ com guia de custas paga em anexo"
+                  value={completionNotes}
+                  onChange={(e) => setCompletionNotes(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-emerald-500 text-slate-900 dark:text-white"
+                />
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowCompleteModal(false);
-                    setSelectedDeadline(null);
-                    setProtocoloNum('');
-                    setComprovanteFile(null);
-                  }}
-                  className="flex-1 py-2 bg-slate-200 dark:bg-slate-850 hover:bg-slate-350 text-slate-700 dark:text-white font-semibold rounded-lg text-sm transition-all"
+                  onClick={resetCompleteModal}
+                  className="flex-1 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-white font-semibold rounded-xl text-sm transition-all cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isCompleting}
-                  className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-sm transition-all disabled:opacity-50"
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  {isCompleting ? 'Finalizando...' : 'Concluir Prazo'}
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{isCompleting ? 'Gravando e Auditando...' : 'Concluir Prazo'}</span>
                 </button>
               </div>
             </form>
@@ -4154,9 +4551,11 @@ export default function LawyerDashboard() {
             deadline={selectedDeadlineForDetail}
             lawsuit={matchedLawsuit}
             lawyers={lawyers}
+            currentLawyerName={lawyerName}
             clientWhatsappHint={matchedClient?.client_phone || ''}
             onClose={() => setSelectedDeadlineForDetail(null)}
             onSave={handleUpdateDeadlineDossier}
+            onAudit={handleAuditDeadline}
             onOpenCompleteModal={(dl) => {
               setSelectedDeadlineForDetail(null);
               setSelectedDeadline(dl);

@@ -22,11 +22,23 @@ import {
   ChevronDown,
   ChevronUp,
   CheckCircle2,
+  ShieldCheck,
+  ShieldAlert,
+  AlertTriangle,
+  Download,
+  Upload,
+  RotateCcw,
+  History,
+  Fingerprint,
 } from 'lucide-react';
 import {
   buildClientHearingWhatsAppMessage,
   buildGoogleCalendarUrl,
+  downloadReceiptDocument,
+  formatAuditDateTime,
+  openReceiptDocument,
   parseDossier,
+  resolveFulfillment,
   serializeDossier,
   type DeadlineDossier,
   type WitnessItem,
@@ -35,10 +47,16 @@ import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays
 import { buildStandardDeadlineTitle, inferDeadlineTypeLabel } from '@/lib/legalDeadlines';
 import type { LawyerOption, PrazoFatal, ProcessoAtivo } from '@/lib/types';
 
+export type DeadlineAuditPayload =
+  | { action: 'approve'; notes: string }
+  | { action: 'contest_reopen'; notes: string }
+  | { action: 'attach_receipt'; protocolNumber: string; file: File | null; notes: string };
+
 interface PrazoDetailDrawerProps {
   deadline: PrazoFatal;
   lawsuit?: ProcessoAtivo | null;
   lawyers: LawyerOption[];
+  currentLawyerName?: string;
   clientWhatsappHint?: string;
   onClose: () => void;
   onSave: (updated: {
@@ -51,6 +69,7 @@ interface PrazoDetailDrawerProps {
     horario: string | null;
     observacoes: string;
   }) => Promise<void>;
+  onAudit?: (deadline: PrazoFatal, payload: DeadlineAuditPayload) => Promise<void>;
   onOpenCompleteModal: (deadline: PrazoFatal) => void;
 }
 
@@ -76,9 +95,11 @@ export default function PrazoDetailDrawer({
   deadline,
   lawsuit,
   lawyers,
+  currentLawyerName,
   clientWhatsappHint,
   onClose,
   onSave,
+  onAudit,
   onOpenCompleteModal,
 }: PrazoDetailDrawerProps) {
   const initialTipo = inferTipo(deadline);
@@ -103,6 +124,17 @@ export default function PrazoDetailDrawer({
   const [newWitnessPhone, setNewWitnessPhone] = useState('');
   const [newCheckLabel, setNewCheckLabel] = useState('');
   const [showIntimation, setShowIntimation] = useState(false);
+
+  // Estados da Auditoria de Cumprimento
+  const fulfillment = resolveFulfillment(deadline);
+  const [auditNotesInput, setAuditNotesInput] = useState('');
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditFeedback, setAuditFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [showAttachForm, setShowAttachForm] = useState(false);
+  const [retroProtocol, setRetroProtocol] = useState(() => fulfillment?.protocolNumber || '');
+  const [retroFile, setRetroFile] = useState<File | null>(null);
+  const [retroNotes, setRetroNotes] = useState('');
+  const [showAuditHistory, setShowAuditHistory] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -153,6 +185,9 @@ export default function PrazoDetailDrawer({
         ? new Date(`${dateStr}T${horario}:00`).toISOString()
         : new Date(`${dateStr}T18:00:00`).toISOString();
 
+      // Preserva os metadados de auditoria mais recentes gravados no prazo
+      const latestFulfillment = parseDossier(deadline.observacoes, tipo).fulfillment ?? dossier.fulfillment ?? null;
+
       await onSave({
         id: deadline.id,
         titulo: titulo.trim() || deadline.titulo,
@@ -161,12 +196,36 @@ export default function PrazoDetailDrawer({
         responsavel_id: responsavelId || null,
         tipo,
         horario: horario || null,
-        observacoes: serializeDossier(dossier),
+        observacoes: serializeDossier({
+          ...dossier,
+          fulfillment: latestFulfillment,
+        }),
       });
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2200);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const runAuditAction = async (payload: DeadlineAuditPayload, successMsg: string) => {
+    if (!onAudit) return;
+    setAuditBusy(true);
+    setAuditFeedback(null);
+    try {
+      await onAudit(deadline, payload);
+      setAuditFeedback({ type: 'ok', msg: successMsg });
+      setAuditNotesInput('');
+      if (payload.action === 'attach_receipt') {
+        setShowAttachForm(false);
+        setRetroFile(null);
+        setRetroNotes('');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao registrar auditoria.';
+      setAuditFeedback({ type: 'err', msg });
+    } finally {
+      setAuditBusy(false);
     }
   };
 
@@ -244,6 +303,409 @@ export default function PrazoDetailDrawer({
 
         {/* Corpo rolável */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* 0. AUDITORIA & COMPROVANTE DE CUMPRIMENTO */}
+          {(deadline.status === 'CONCLUIDO' || fulfillment) && fulfillment && (
+            <section
+              className={`p-4 rounded-2xl border space-y-3.5 shadow-sm ${
+                fulfillment.auditStatus === 'auditado_ok'
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800/70'
+                  : fulfillment.auditStatus === 'reaberto_divergencia'
+                    ? 'bg-red-50/80 dark:bg-red-950/25 border-red-300 dark:border-red-800/70'
+                    : 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/70'
+              }`}
+            >
+              {/* Cabeçalho da Auditoria */}
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  {fulfillment.auditStatus === 'auditado_ok' ? (
+                    <div className="p-2 rounded-xl bg-emerald-600 text-white shrink-0">
+                      <ShieldCheck className="h-4 w-4" />
+                    </div>
+                  ) : fulfillment.auditStatus === 'reaberto_divergencia' ? (
+                    <div className="p-2 rounded-xl bg-red-600 text-white shrink-0">
+                      <RotateCcw className="h-4 w-4" />
+                    </div>
+                  ) : (
+                    <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
+                      <ShieldAlert className="h-4 w-4" />
+                    </div>
+                  )}
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+                      Auditoria &amp; Comprovante de Cumprimento
+                    </h3>
+                    <p className="text-[11px] font-semibold mt-0.5 text-slate-600 dark:text-slate-300">
+                      {fulfillment.auditStatus === 'auditado_ok'
+                        ? `Confirmado na auditoria por ${fulfillment.auditedBy} em ${formatAuditDateTime(fulfillment.auditedAt)}`
+                        : fulfillment.auditStatus === 'reaberto_divergencia'
+                          ? `Contestado e reaberto por ${fulfillment.auditedBy} em ${formatAuditDateTime(fulfillment.auditedAt)}`
+                          : 'Aguardando conferência do sócio — verifique o protocolo e o comprovante abaixo'}
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-full shrink-0 ${
+                    fulfillment.auditStatus === 'auditado_ok'
+                      ? 'bg-emerald-600 text-white'
+                      : fulfillment.auditStatus === 'reaberto_divergencia'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-amber-500 text-white'
+                  }`}
+                >
+                  {fulfillment.auditStatus === 'auditado_ok'
+                    ? '✓ Auditado OK'
+                    : fulfillment.auditStatus === 'reaberto_divergencia'
+                      ? 'Reaberto'
+                      : 'Aguardando Conferência'}
+                </span>
+              </div>
+
+              {fulfillment.auditNotes && (
+                <div className="p-2.5 rounded-xl bg-white/90 dark:bg-[#14171f] border border-slate-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200">
+                  <span className="font-bold text-slate-500 uppercase text-[10px] block mb-0.5">
+                    {fulfillment.auditStatus === 'reaberto_divergencia'
+                      ? 'Motivo da contestação / reabertura'
+                      : 'Parecer da auditoria'}
+                  </span>
+                  {fulfillment.auditNotes}
+                </div>
+              )}
+
+              {/* Grid de Provas: Protocolo + Responsável pelo Cumprimento */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-white dark:bg-[#14171f] border border-slate-200 dark:border-slate-800">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Número de Protocolo
+                  </span>
+                  {fulfillment.protocolNumber ? (
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white break-all">
+                        {fulfillment.protocolNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyText('proto', fulfillment.protocolNumber)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#b8975a]/20 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                      >
+                        {copiedKey === 'proto' ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-500" />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-red-600 dark:text-red-400">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      Não informado
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-white dark:bg-[#14171f] border border-slate-200 dark:border-slate-800">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Registrado por / Data e Hora
+                  </span>
+                  <p className="mt-1 text-xs font-bold text-slate-900 dark:text-white truncate">
+                    {fulfillment.completedBy || 'Não identificado'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {fulfillment.completedAt
+                      ? formatAuditDateTime(fulfillment.completedAt)
+                      : 'Anterior ao log com carimbo de data'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Comprovante PDF / Imagem */}
+              <div className="p-3 rounded-xl bg-white dark:bg-[#14171f] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Comprovante de Protocolo (Arquivo)
+                  </span>
+                  {onAudit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRetroProtocol(fulfillment.protocolNumber || '');
+                        setShowAttachForm((v) => !v);
+                      }}
+                      className="text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                    >
+                      {showAttachForm
+                        ? 'Fechar formulário'
+                        : fulfillment.receiptUrl
+                          ? 'Atualizar protocolo / PDF'
+                          : '+ Anexar comprovante agora'}
+                    </button>
+                  )}
+                </div>
+
+                {fulfillment.receiptUrl ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {fulfillment.receiptFileName || 'Comprovante de Protocolo.pdf'}
+                        </p>
+                        {fulfillment.receiptSizeKb > 0 && (
+                          <p className="text-[11px] text-slate-500">{fulfillment.receiptSizeKb} KB</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openReceiptDocument(
+                              fulfillment.receiptUrl,
+                              fulfillment.receiptFileName || 'comprovante-protocolo.pdf'
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-xs font-bold cursor-pointer"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>Abrir PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadReceiptDocument(
+                              fulfillment.receiptUrl,
+                              fulfillment.receiptFileName || 'comprovante-protocolo.pdf'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                          title="Baixar comprovante"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {fulfillment.receiptSha256 && (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-[10px]">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-slate-600 dark:text-slate-300 truncate">
+                          <Fingerprint className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">SHA-256: {fulfillment.receiptSha256}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('sha', fulfillment.receiptSha256)}
+                          className="text-slate-500 hover:text-[#8c6b39] font-bold shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === 'sha' ? 'Copiado' : 'Copiar'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                    <span>
+                      <strong>Sem comprovante em PDF anexado.</strong> Recomenda-se anexar o recibo oficial do tribunal (e-SAJ/PJe/eproc) ou confirmar diretamente nos autos antes de aprovar a auditoria.
+                    </span>
+                  </div>
+                )}
+
+                {fulfillment.completionNotes && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <strong className="text-slate-500">Obs. do cumprimento:</strong> {fulfillment.completionNotes}
+                  </p>
+                )}
+
+                {/* Formulário retroativo para anexar PDF / corrigir protocolo */}
+                {showAttachForm && onAudit && (
+                  <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                          Número de Protocolo
+                        </label>
+                        <input
+                          type="text"
+                          value={retroProtocol}
+                          onChange={(e) => setRetroProtocol(e.target.value)}
+                          placeholder="Ex: W26012345678"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                          Anexar Comprovante (PDF / Imagem)
+                        </label>
+                        <label className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#b8975a] cursor-pointer truncate">
+                          <Upload className="h-3.5 w-3.5 text-[#b8975a] shrink-0" />
+                          <span className="truncate">
+                            {retroFile ? retroFile.name : 'Selecionar arquivo...'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="application/pdf,image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => setRetroFile(e.target.files?.[0] || null)}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={retroNotes}
+                      onChange={(e) => setRetroNotes(e.target.value)}
+                      placeholder="Observação opcional (ex: recibo baixado do e-SAJ)..."
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAttachForm(false)}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={auditBusy || (!retroFile && !retroProtocol.trim())}
+                        onClick={() =>
+                          runAuditAction(
+                            {
+                              action: 'attach_receipt',
+                              protocolNumber: retroProtocol,
+                              file: retroFile,
+                              notes: retroNotes,
+                            },
+                            'Comprovante e protocolo atualizados com sucesso!'
+                          )
+                        }
+                        className="px-3.5 py-1.5 text-xs font-bold rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] disabled:opacity-50 cursor-pointer"
+                      >
+                        {auditBusy ? 'Salvando...' : 'Salvar Comprovante'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Ações de Conferência do Sócio */}
+              {deadline.status === 'CONCLUIDO' && onAudit && (
+                <div className="p-3 rounded-xl bg-white dark:bg-[#14171f] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                      Conferência do Sócio ({currentLawyerName || 'Auditor'})
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={auditNotesInput}
+                    onChange={(e) => setAuditNotesInput(e.target.value)}
+                    placeholder="Parecer opcional p/ aprovar, ou motivo obrigatório p/ contestar e reabrir o prazo..."
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={auditBusy}
+                      onClick={() =>
+                        runAuditAction(
+                          { action: 'approve', notes: auditNotesInput },
+                          'Cumprimento auditado e confirmado com sucesso!'
+                        )
+                      }
+                      className="flex-1 min-w-[180px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                      <span>
+                        {fulfillment.auditStatus === 'auditado_ok'
+                          ? 'Reconfirmar Auditoria OK'
+                          : 'Confirmar Cumprimento (Auditar OK)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={auditBusy}
+                      onClick={() =>
+                        runAuditAction(
+                          { action: 'contest_reopen', notes: auditNotesInput },
+                          'Prazo contestado e devolvido para a fila de pendentes!'
+                        )
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/10 hover:bg-red-600 text-red-700 dark:text-red-400 hover:text-white border border-red-300 dark:border-red-800 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Contestar e Reabrir Prazo</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {auditFeedback && (
+                <div
+                  className={`p-2.5 rounded-xl text-xs font-semibold ${
+                    auditFeedback.type === 'ok'
+                      ? 'bg-emerald-600/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30'
+                      : 'bg-red-600/15 text-red-700 dark:text-red-300 border border-red-500/30'
+                  }`}
+                >
+                  {auditFeedback.msg}
+                </div>
+              )}
+
+              {/* Trilha Cronológica de Auditoria */}
+              {fulfillment.history.length > 0 && (
+                <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowAuditHistory((v) => !v)}
+                    className="w-full flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer py-1"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <History className="h-3.5 w-3.5 text-[#b8975a]" />
+                      <span>Trilha de Auditoria ({fulfillment.history.length} evento{fulfillment.history.length === 1 ? '' : 's'})</span>
+                    </span>
+                    {showAuditHistory ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  </button>
+                  {showAuditHistory && (
+                    <div className="mt-2 space-y-2">
+                      {[...fulfillment.history].reverse().map((evt) => (
+                        <div
+                          key={evt.id}
+                          className="p-2.5 rounded-lg bg-white/90 dark:bg-[#14171f] border border-slate-200/80 dark:border-slate-800 text-[11px] space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {evt.action === 'concluido'
+                                ? 'Prazo marcado como cumprido'
+                                : evt.action === 'auditado_ok'
+                                  ? 'Auditado e confirmado pelo sócio'
+                                  : evt.action === 'contestado_reaberto'
+                                    ? 'Contestado e reaberto'
+                                    : 'Comprovante / protocolo atualizado'}
+                            </span>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {formatAuditDateTime(evt.at)}
+                            </span>
+                          </div>
+                          <p className="text-slate-500 dark:text-slate-400">
+                            Responsável: <strong className="text-slate-700 dark:text-slate-200">{evt.actor}</strong>
+                          </p>
+                          {evt.detail && (
+                            <p className="text-slate-600 dark:text-slate-300 break-words">{evt.detail}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* BANNER DE ACESSO RÁPIDO À AUDIÊNCIA TELEPRESENCIAL */}
           {dossier.meetingLink.trim() && (
             <div className="p-4 rounded-2xl bg-gradient-to-r from-[#111111] to-[#1e2430] text-white border border-[#b8975a]/40 shadow-md space-y-3">

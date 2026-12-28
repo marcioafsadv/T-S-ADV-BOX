@@ -4,7 +4,6 @@ import { useMemo, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   Clock,
-  CheckCircle2,
   Plus,
   Inbox,
   FileText,
@@ -20,10 +19,20 @@ import {
   Video,
   Lightbulb,
   Copy,
+  ShieldCheck,
+  ShieldAlert,
+  AlertTriangle,
+  Paperclip,
+  RotateCcw,
 } from 'lucide-react';
 import type { PrazoFatal, DocumentoRecebido, LawyerOption, ProcessoAtivo } from '@/lib/types';
 import { diffFromToday, parseLocalDate, toDateKey } from '@/lib/businessDays';
-import { parseDossier } from '@/lib/deadlineDetails';
+import {
+  formatAuditDateTime,
+  openReceiptDocument,
+  parseDossier,
+  resolveFulfillment,
+} from '@/lib/deadlineDetails';
 import {
   buildStandardDeadlineTitle,
   getDeadlineVisualTheme,
@@ -90,6 +99,9 @@ export default function PrazosPanel({
   const [lawyerFilter, setLawyerFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
+  const [completedAuditFilter, setCompletedAuditFilter] = useState<
+    'all' | 'pendente_conferencia' | 'sem_pdf' | 'auditado_ok'
+  >('all');
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -178,6 +190,8 @@ export default function PrazosPanel({
           ? d.titulo.trim()
           : '';
 
+      const fulfillment = resolveFulfillment(d);
+
       return {
         ...d,
         tipo,
@@ -190,6 +204,7 @@ export default function PrazosPanel({
         displayTitle,
         legacySummary,
         responsavelNome,
+        fulfillment,
         ...diff,
       };
     });
@@ -211,7 +226,11 @@ export default function PrazosPanel({
         d.localDate.getFullYear() === now.getFullYear()
     );
     const audienciasMesPendentes = audienciasMes.filter((d) => d.status === 'PENDENTE').length;
-    const cumpridos = enriched.filter((d) => d.status === 'CONCLUIDO').length;
+    const cumpridosList = enriched.filter((d) => d.status === 'CONCLUIDO');
+    const cumpridos = cumpridosList.length;
+    const cumpridosPendentesAuditoria = cumpridosList.filter(
+      (d) => d.fulfillment?.auditStatus !== 'auditado_ok'
+    ).length;
 
     return {
       totalAbertos: pending.length,
@@ -223,6 +242,7 @@ export default function PrazosPanel({
       audienciasMes: audienciasMes.length,
       audienciasMesPendentes,
       cumpridos,
+      cumpridosPendentesAuditoria,
     };
   }, [enriched, now]);
 
@@ -281,7 +301,7 @@ export default function PrazosPanel({
       }
       if (selectedDateKey && d.dateKey !== selectedDateKey) return false;
       if (q) {
-        const hay = `${d.displayTitle} ${d.titulo} ${d.processo_numero} ${d.clienteNome} ${d.autorNome} ${d.reuNome} ${d.responsavelNome}`.toLowerCase();
+        const hay = `${d.displayTitle} ${d.titulo} ${d.processo_numero} ${d.clienteNome} ${d.autorNome} ${d.reuNome} ${d.responsavelNome} ${d.fulfillment?.protocolNumber || ''} ${d.fulfillment?.completedBy || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -414,9 +434,11 @@ export default function PrazosPanel({
     const absBus = Math.abs(item.businessDays);
     const absCal = Math.abs(item.calendarDays);
     const dossier = parseDossier(item.observacoes, item.tipo);
+    const fulfillment = item.fulfillment;
     const hasLink = !!dossier.meetingLink.trim();
     const hasStrategy = !!dossier.strategy.trim();
     const doneChecks = dossier.checklist.filter((c) => c.done).length;
+    const isReopened = item.status === 'PENDENTE' && fulfillment?.auditStatus === 'reaberto_divergencia';
 
     return (
       <div
@@ -501,6 +523,15 @@ export default function PrazosPanel({
                   Prep. {doneChecks}/{dossier.checklist.length}
                 </span>
               )}
+              {isReopened && (
+                <span
+                  title={fulfillment?.auditNotes ? `Reaberto na auditoria: ${fulfillment.auditNotes}` : 'Prazo contestado e reaberto na auditoria'}
+                  className="inline-flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-red-600 text-white"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  Reaberto na Auditoria
+                </span>
+              )}
             </div>
 
             <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
@@ -513,11 +544,73 @@ export default function PrazosPanel({
               </p>
             )}
 
+            {/* Faixa de Auditoria & Comprovante para prazos Cumpridos */}
+            {item.status === 'CONCLUIDO' && fulfillment && (
+              <div
+                className="flex flex-wrap items-center gap-1.5 pt-1"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {fulfillment.protocolNumber ? (
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      handleCopyProcessNumber(e, `proto-${item.id}`, fulfillment.protocolNumber)
+                    }
+                    title="Copiar número de protocolo"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-[#14171f] border border-emerald-300/80 dark:border-emerald-800 text-[11px] font-mono font-bold text-slate-800 dark:text-slate-100 hover:border-[#b8975a] cursor-pointer"
+                  >
+                    <span>Protocolo: {fulfillment.protocolNumber}</span>
+                    {copiedKey === `proto-${item.id}` ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-slate-400" />
+                    )}
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-[10px] font-bold text-red-700 dark:text-red-300">
+                    <AlertTriangle className="h-3 w-3" />
+                    Sem nº de protocolo
+                  </span>
+                )}
+
+                {fulfillment.receiptUrl ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openReceiptDocument(
+                        fulfillment.receiptUrl,
+                        fulfillment.receiptFileName || 'comprovante-protocolo.pdf'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold cursor-pointer"
+                  >
+                    <Paperclip className="h-3 w-3" />
+                    <span>Abrir Comprovante</span>
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="h-3 w-3" />
+                    Sem PDF anexado
+                  </span>
+                )}
+              </div>
+            )}
+
             <p className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>resp.: {item.responsavelNome}</span>
+              {item.status === 'CONCLUIDO' && fulfillment && (
+                <>
+                  <span>•</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                    cumprido por <strong>{fulfillment.completedBy}</strong>
+                    {fulfillment.completedAt ? ` em ${formatAuditDateTime(fulfillment.completedAt)}` : ''}
+                  </span>
+                </>
+              )}
               <span>•</span>
               <span className="text-[11px] text-[#8c6b39] dark:text-[#e2c690] font-medium">
-                clique para abrir dossiê
+                {item.status === 'CONCLUIDO' ? 'clique p/ auditar no dossiê' : 'clique para abrir dossiê'}
               </span>
             </p>
           </div>
@@ -560,10 +653,24 @@ export default function PrazosPanel({
               )}
             </div>
           ) : (
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Cumprido
-            </span>
+            <div className="text-left sm:text-right space-y-1">
+              {fulfillment?.auditStatus === 'auditado_ok' ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold">
+                  <ShieldCheck className="h-3 w-3" />
+                  Auditado OK
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
+                  <ShieldAlert className="h-3 w-3" />
+                  Aguardando Conferência
+                </span>
+              )}
+              {fulfillment?.auditStatus === 'auditado_ok' && fulfillment.auditedBy && (
+                <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                  por {fulfillment.auditedBy.split(' ')[0]}
+                </span>
+              )}
+            </div>
           )}
 
           <div className="flex items-center gap-1.5">
@@ -778,7 +885,11 @@ export default function PrazosPanel({
             {loading ? '...' : kpis.cumpridos}
           </span>
           <span className="text-[11px] text-slate-400">
-            {kpiFilter === 'cumpridos' ? 'clique p/ mostrar todos' : 'marcados como concluídos'}
+            {kpiFilter === 'cumpridos'
+              ? 'clique p/ mostrar todos'
+              : kpis.cumpridosPendentesAuditoria > 0
+                ? `${kpis.cumpridosPendentesAuditoria} aguardando conferência`
+                : 'todos auditados'}
           </span>
         </button>
       </div>
@@ -844,7 +955,7 @@ export default function PrazosPanel({
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Buscar prazo, processo..."
+                  placeholder="Buscar prazo, processo, protocolo..."
                   className="w-full pl-8 pr-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                 />
               </div>
@@ -980,21 +1091,101 @@ export default function PrazosPanel({
                 </section>
               )}
 
-              {effectiveShowCompleted && grouped.concluidos.length > 0 && (
-                <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                      Cumpridos
-                    </span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
-                      {grouped.concluidos.length}
-                    </span>
-                  </div>
-                  <div className="space-y-2.5">
-                    {grouped.concluidos.map((item) => renderItemCard(item, 'concluido'))}
-                  </div>
-                </section>
-              )}
+              {effectiveShowCompleted && grouped.concluidos.length > 0 && (() => {
+                const pendingAuditCount = grouped.concluidos.filter(
+                  (d) => d.fulfillment?.auditStatus !== 'auditado_ok'
+                ).length;
+                const noPdfCount = grouped.concluidos.filter(
+                  (d) => !d.fulfillment?.receiptUrl
+                ).length;
+                const auditedCount = grouped.concluidos.filter(
+                  (d) => d.fulfillment?.auditStatus === 'auditado_ok'
+                ).length;
+                const visibleConcluidos = grouped.concluidos.filter((d) => {
+                  if (completedAuditFilter === 'pendente_conferencia') {
+                    return d.fulfillment?.auditStatus !== 'auditado_ok';
+                  }
+                  if (completedAuditFilter === 'sem_pdf') {
+                    return !d.fulfillment?.receiptUrl;
+                  }
+                  if (completedAuditFilter === 'auditado_ok') {
+                    return d.fulfillment?.auditStatus === 'auditado_ok';
+                  }
+                  return true;
+                });
+
+                return (
+                  <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                          Cumpridos &amp; Auditoria
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                          {visibleConcluidos.length}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setCompletedAuditFilter('all')}
+                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                            completedAuditFilter === 'all'
+                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
+                              : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                          }`}
+                        >
+                          Todos ({grouped.concluidos.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCompletedAuditFilter('pendente_conferencia')}
+                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                            completedAuditFilter === 'pendente_conferencia'
+                              ? 'bg-amber-500 text-white border-amber-500'
+                              : 'bg-amber-50/70 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                          }`}
+                        >
+                          Aguardando Conferência ({pendingAuditCount})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCompletedAuditFilter('sem_pdf')}
+                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                            completedAuditFilter === 'sem_pdf'
+                              ? 'bg-red-600 text-white border-red-600'
+                              : 'bg-red-50/70 dark:bg-red-950/20 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60'
+                          }`}
+                        >
+                          Sem PDF ({noPdfCount})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCompletedAuditFilter('auditado_ok')}
+                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                            completedAuditFilter === 'auditado_ok'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                          }`}
+                        >
+                          Auditados ({auditedCount})
+                        </button>
+                      </div>
+                    </div>
+
+                    {visibleConcluidos.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                        Nenhum prazo cumprido nesta categoria de auditoria.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {visibleConcluidos.map((item) => renderItemCard(item, 'concluido'))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
 
               {/* Legenda discreta da paleta de cores */}
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[10px] text-slate-500">
