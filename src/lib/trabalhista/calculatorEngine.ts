@@ -316,6 +316,178 @@ export function calculateNightHoursAssistant(
   };
 }
 
+export interface NightHoursCompetenceRow {
+  competencia: string; // YYYY-MM
+  turnosBase: number;
+  datasExcluidas: string[]; // YYYY-MM-DD pertencentes exatamente a esta competência
+  turnosEfetivos: number;
+  horasRelogio: number;
+  horasReduzidas: number;
+}
+
+export interface NightHoursByCompetenceResult {
+  startYm: string;
+  endYm: string;
+  horasRelogioPorTurno: number;
+  incluiProrrogacaoSumula60: boolean;
+  competencias: NightHoursCompetenceRow[];
+  totalCompetencias: number;
+  totalDatasExcluidasAplicadas: number;
+  datasExcluidasForaPeriodo: string[];
+  totalHorasRelogio: number;
+  totalHorasReduzidas: number;
+  mediaHorasRelogioPorCompetencia: number;
+  mediaHorasReduzidasPorCompetencia: number;
+  resumoAuditoria: string;
+}
+
+/**
+ * Apuração de horas noturnas competência a competência (YYYY-MM) com desconto exato
+ * de "Datas excluídas específicas (YYYY-MM-DD)" apenas na competência correspondente.
+ * Ex.: 2023-11-01 reduz 1 dia/turno exclusivamente em 11/2023.
+ */
+export function calculateNightHoursByCompetence(params: {
+  horaEntrada: string;
+  horaSaida: string;
+  diasPorSemana: number;
+  aplicarProrrogacaoSumula60?: boolean;
+  startYm: string;
+  endYm: string;
+  admissionIso?: string;
+  dismissalIso?: string;
+  datasExcluidas?: string[];
+}): NightHoursByCompetenceResult {
+  const {
+    horaEntrada,
+    horaSaida,
+    diasPorSemana,
+    aplicarProrrogacaoSumula60 = true,
+    startYm,
+    endYm,
+    admissionIso,
+    dismissalIso,
+    datasExcluidas = [],
+  } = params;
+
+  const baseShift = calculateNightHoursAssistant({
+    horaEntrada,
+    horaSaida,
+    diasPorSemana,
+    excecoesMes: 0,
+    aplicarProrrogacaoSumula60,
+  });
+
+  const safeStart = /^\d{4}-\d{2}$/.test(startYm) ? startYm : '2026-01';
+  const safeEnd = /^\d{4}-\d{2}$/.test(endYm) && endYm >= safeStart ? endYm : safeStart;
+
+  const uniqueExcluidas = Array.from(
+    new Set(datasExcluidas.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+  ).sort();
+
+  const [sy, sm] = safeStart.split('-').map(Number);
+  const [ey, em] = safeEnd.split('-').map(Number);
+  const admYm = admissionIso && /^\d{4}-\d{2}-\d{2}$/.test(admissionIso) ? admissionIso.slice(0, 7) : null;
+  const disYm = dismissalIso && /^\d{4}-\d{2}-\d{2}$/.test(dismissalIso) ? dismissalIso.slice(0, 7) : null;
+  const admDay = admYm && admissionIso ? parseIsoUtc(admissionIso).getUTCDate() : 1;
+  const disDay = disYm && dismissalIso ? parseIsoUtc(dismissalIso).getUTCDate() : 31;
+
+  const competencias: NightHoursCompetenceRow[] = [];
+  const appliedSet = new Set<string>();
+  const turnosMesCheio = Math.round(diasPorSemana * 4.3333 * 10) / 10;
+
+  let y = sy;
+  let m = sm;
+  let guard = 0;
+  while ((y < ey || (y === ey && m <= em)) && guard < 120) {
+    guard += 1;
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const firstActiveDay = admYm === ym ? Math.min(admDay, daysInMonth) : 1;
+    const lastActiveDay = disYm === ym ? Math.min(disDay, daysInMonth) : daysInMonth;
+    const activeDays = Math.max(0, lastActiveDay - firstActiveDay + 1);
+
+    const turnosBase =
+      activeDays === daysInMonth
+        ? turnosMesCheio
+        : Math.round(turnosMesCheio * (activeDays / daysInMonth) * 10) / 10;
+
+    // Desconta cada data excluída EXATAMENTE da competência correspondente
+    const exclNaComp = uniqueExcluidas.filter((d) => {
+      if (!d.startsWith(`${ym}-`)) return false;
+      const dayNum = Number(d.slice(8, 10));
+      return dayNum >= firstActiveDay && dayNum <= lastActiveDay;
+    });
+    for (const d of exclNaComp) appliedSet.add(d);
+
+    const turnosEfetivos = Math.max(
+      0,
+      Math.round((turnosBase - exclNaComp.length) * 10) / 10
+    );
+    const horasRelogio =
+      Math.round(baseShift.horasRelogioPorTurno * turnosEfetivos * 100) / 100;
+    const horasReduzidas = Math.round(horasRelogio * (60 / 52.5) * 100) / 100;
+
+    competencias.push({
+      competencia: ym,
+      turnosBase,
+      datasExcluidas: exclNaComp,
+      turnosEfetivos,
+      horasRelogio,
+      horasReduzidas,
+    });
+
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+
+  const totalCompetencias = competencias.length;
+  const totalHorasRelogio =
+    Math.round(competencias.reduce((acc, r) => acc + r.horasRelogio, 0) * 100) / 100;
+  const totalHorasReduzidas =
+    Math.round(competencias.reduce((acc, r) => acc + r.horasReduzidas, 0) * 100) / 100;
+  const mediaHorasRelogioPorCompetencia =
+    totalCompetencias > 0
+      ? Math.round((totalHorasRelogio / totalCompetencias) * 10) / 10
+      : 0;
+  const mediaHorasReduzidasPorCompetencia =
+    totalCompetencias > 0
+      ? Math.round((totalHorasReduzidas / totalCompetencias) * 10) / 10
+      : 0;
+
+  const datasExcluidasForaPeriodo = uniqueExcluidas.filter((d) => !appliedSet.has(d));
+  const totalDatasExcluidasAplicadas = appliedSet.size;
+
+  const exclSummaryParts = competencias
+    .filter((r) => r.datasExcluidas.length > 0)
+    .map(
+      (r) =>
+        `${formatYmBr(r.competencia)}: -${r.datasExcluidas.length}d (${r.datasExcluidas.map(formatIsoBr).join(', ')})`
+    );
+  const resumoAuditoria =
+    exclSummaryParts.length > 0
+      ? `${formatYmBr(safeStart)} a ${formatYmBr(safeEnd)} | Média ${mediaHorasRelogioPorCompetencia}h/mês | Exclusões: ${exclSummaryParts.join('; ')}`
+      : `${formatYmBr(safeStart)} a ${formatYmBr(safeEnd)} | Média ${mediaHorasRelogioPorCompetencia}h/mês (sem datas excluídas)`;
+
+  return {
+    startYm: safeStart,
+    endYm: safeEnd,
+    horasRelogioPorTurno: baseShift.horasRelogioPorTurno,
+    incluiProrrogacaoSumula60: baseShift.incluiProrrogacaoSumula60,
+    competencias,
+    totalCompetencias,
+    totalDatasExcluidasAplicadas,
+    datasExcluidasForaPeriodo,
+    totalHorasRelogio,
+    totalHorasReduzidas,
+    mediaHorasRelogioPorCompetencia,
+    mediaHorasReduzidasPorCompetencia,
+    resumoAuditoria,
+  };
+}
+
 /** Meses calendário decorridos entre duas datas ISO (para pré-preenchimento de regime no Leque E) */
 export function calculateMonthsBetweenIso(startIso: string, endIso: string): number {
   const s = parseIsoUtc(startIso);
@@ -552,6 +724,7 @@ export interface LiquidationLineItem {
   subtotalCents: Cents;
   fundamentoLegal: string;
   isEstimativa?: boolean;
+  auditBadge?: string;
 }
 
 export interface BaseAuditLineRef {
@@ -645,6 +818,7 @@ export interface TrabalhistaLiquidationResult {
   // Obrigações de fazer / alvará (desligadas do crédito líquido direto) e alerta de duplicidade
   obrigacoesFazerAtivas: string[];
   seguroDesempregoDuplicado: boolean;
+  adicionalNoturnoCompetenciasAudit: NightHoursByCompetenceResult | null;
 
   // Memória auditável linha a linha
   linhas: LiquidationLineItem[];
@@ -874,6 +1048,7 @@ export function calculateTrabalhistaLiquidation(
   // Acumuladores de base salarial de mérito (para FGTS reflexo e INSS)
   let baseSalarialMeritoParaFgtsCents = 0;
   let baseSalarialMeritoParaInssCents = 0;
+  let adicionalNoturnoCompetenciasAudit: NightHoursByCompetenceResult | null = null;
 
   // ==================== LEQUE B: JORNADA E ADICIONAIS ====================
   if (b.incluirVerbasMerito) {
@@ -929,8 +1104,63 @@ export function calculateTrabalhistaLiquidation(
       });
     }
 
-    // B3. Adicional Noturno (Art. 73 CLT — hora reduzida urbana 52m30s + tag explícita de Estimativa)
-    if (b.adicionalNoturnoHorasMensais > 0 && b.adicionalNoturnoPercentual > 0) {
+    // B3. Adicional Noturno (Art. 73 CLT — Média automática por competência c/ datas excluídas OR Override manual)
+    const modoNoturno = b.adicionalNoturnoModo || 'override_manual';
+    if (modoNoturno === 'media_competencia' && b.adicionalNoturnoPercentual > 0) {
+      const startYm = b.adicionalNoturnoPeriodoInicio || a.dataAdmissao.slice(0, 7);
+      const endYm = b.adicionalNoturnoPeriodoFim || a.dataDemissao.slice(0, 7);
+      const compAudit = calculateNightHoursByCompetence({
+        horaEntrada: b.adicionalNoturnoHoraEntrada || '22:00',
+        horaSaida: b.adicionalNoturnoHoraSaida || '06:00',
+        diasPorSemana: b.adicionalNoturnoDiasSemana ?? 5,
+        aplicarProrrogacaoSumula60: b.adicionalNoturnoProrrogacaoSumula60 ?? true,
+        startYm,
+        endYm,
+        admissionIso: a.dataAdmissao,
+        dismissalIso: a.dataDemissao,
+        datasExcluidas: b.adicionalNoturnoDatasExcluidas || [],
+      });
+      adicionalNoturnoCompetenciasAudit = compAudit;
+
+      const totalHorasComputadas = b.aplicarHoraNoturnaReduzida
+        ? compAudit.totalHorasReduzidas
+        : compAudit.totalHorasRelogio;
+
+      if (totalHorasComputadas > 0) {
+        const noturnoPrincipal = Math.round(
+          hourlyRateCents * (b.adicionalNoturnoPercentual / 100) * totalHorasComputadas
+        );
+        const noturnoDsr = b.incluirReflexosDsr ? applyPctCents(noturnoPrincipal, b.dsrPercentual) : 0;
+        const baseRef = noturnoPrincipal + noturnoDsr;
+        const ref13 = mulRatioCents(baseRef, 1, 12);
+        const refFerias = mulRatioCents(baseRef, 4, 36);
+        const subtotal = baseRef + ref13 + refFerias;
+        baseSalarialMeritoParaFgtsCents += baseRef + ref13;
+        baseSalarialMeritoParaInssCents += baseRef + ref13;
+
+        const exclTag =
+          compAudit.totalDatasExcluidasAplicadas > 0
+            ? `, -${compAudit.totalDatasExcluidasAplicadas}d excl.`
+            : '';
+
+        linhas.push({
+          id: 'mer-adicional-noturno',
+          grupo: 'merito',
+          verba: `Adicional Noturno (${b.adicionalNoturnoPercentual}%${b.aplicarHoraNoturnaReduzida ? ', hora 52m30s' : ''}) + Reflexos [Estimativa assistida]`,
+          competenciaOuAvos: `${formatYmBr(compAudit.startYm)} a ${formatYmBr(compAudit.endYm)} (${compAudit.mediaHorasRelogioPorCompetencia}h/mês${exclTag})`,
+          formula: `(${formatCentsBRL(remuneracaoBaseRescisoriaCents)} ÷ ${divisor} × ${b.adicionalNoturnoPercentual}% × ${totalHorasComputadas.toFixed(2)}h totais em ${compAudit.totalCompetencias} comp.) + reflexos`,
+          baseCents: noturnoPrincipal,
+          abatimentoCents: 0,
+          subtotalCents: subtotal,
+          fundamentoLegal: `Art. 73, §1º, CLT + Súmula 60 TST (${compAudit.resumoAuditoria})`,
+          isEstimativa: true,
+          auditBadge:
+            compAudit.totalDatasExcluidasAplicadas > 0
+              ? `Média p/ competência (-${compAudit.totalDatasExcluidasAplicadas} data(s) excl.)`
+              : 'Média automática por competência',
+        });
+      }
+    } else if (b.adicionalNoturnoHorasMensais > 0 && b.adicionalNoturnoPercentual > 0) {
       const fatorReducao = b.aplicarHoraNoturnaReduzida ? 60 / 52.5 : 1;
       const horasComputadasMes = b.adicionalNoturnoHorasMensais * fatorReducao;
       const noturnoPrincipal = Math.round(
@@ -962,6 +1192,7 @@ export function calculateTrabalhistaLiquidation(
           ? 'Art. 73, §1º, CLT + Súmula 60 TST (horas sob Estimativa — sujeito a cartões de ponto)'
           : 'Art. 73, caput e §1º, CLT + Súmula 60 TST',
         isEstimativa: isEst,
+        auditBadge: 'Override manual (h/mês)',
       });
     }
 
@@ -1497,6 +1728,7 @@ export function calculateTrabalhistaLiquidation(
     avisoAtualizacaoMonetaria,
     obrigacoesFazerAtivas,
     seguroDesempregoDuplicado,
+    adicionalNoturnoCompetenciasAudit,
     linhas,
   };
 }

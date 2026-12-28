@@ -50,7 +50,10 @@ export interface AutofillApplyResult {
 function cloneForm(form: TrabalhistaFormValues): TrabalhistaFormValues {
   return {
     contratoRescisao: { ...form.contratoRescisao },
-    jornadaAdicionais: { ...form.jornadaAdicionais },
+    jornadaAdicionais: {
+      ...form.jornadaAdicionais,
+      adicionalNoturnoDatasExcluidas: [...(form.jornadaAdicionais.adicionalNoturnoDatasExcluidas || [])],
+    },
     diferencasAbatimentos: {
       itens: form.diferencasAbatimentos.itens.map((it) => ({ ...it })),
     },

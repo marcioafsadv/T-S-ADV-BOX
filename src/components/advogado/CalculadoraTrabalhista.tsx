@@ -31,6 +31,7 @@ import {
   RESCISORIA_LINE_LABELS,
   TIPO_DOCUMENTO_LABELS,
   buildDefaultTrabalhistaForm,
+  type AdicionalNoturnoModo,
   type AdicionalRisco,
   type CompetenciaDiferenca,
   type DivisorMensal,
@@ -54,12 +55,13 @@ import {
 import {
   LIQUIDATION_GROUP_LABELS,
   calculateMonthsBetweenIso,
-  calculateNightHoursAssistant,
+  calculateNightHoursByCompetence,
   calculateTrabalhistaLiquidation,
   formatBaseAuditTooltip,
   formatCentsBRL,
   formatIsoBr,
   formatLiquidationForPetition,
+  formatYmBr,
   type LiquidationGroup,
 } from '@/lib/trabalhista/calculatorEngine';
 import { parseMoneyInput } from '@/lib/retainerPlans';
@@ -171,25 +173,39 @@ export default function CalculadoraTrabalhista() {
   const [copied, setCopied] = useState(false);
   const [seguroDuplicidadeConfirmada, setSeguroDuplicidadeConfirmada] = useState(false);
 
-  // Assistente rápido de apuração de horas noturnas (Leque B)
+  // Assistente rápido de apuração de horas noturnas por competência (Leque B)
   const [showNightAssistant, setShowNightAssistant] = useState(false);
-  const [nightStart, setNightStart] = useState('22:00');
-  const [nightEnd, setNightEnd] = useState('06:00');
-  const [nightDaysWeek, setNightDaysWeek] = useState(5);
-  const [nightExcecoesMes, setNightExcecoesMes] = useState(0);
-  const [nightProrrogSumula60, setNightProrrogSumula60] = useState(true);
+  const [newExcludedDate, setNewExcludedDate] = useState('');
 
-  const nightPreview = useMemo(
-    () =>
-      calculateNightHoursAssistant({
-        horaEntrada: nightStart,
-        horaSaida: nightEnd,
-        diasPorSemana: nightDaysWeek,
-        excecoesMes: nightExcecoesMes,
-        aplicarProrrogacaoSumula60: nightProrrogSumula60,
-      }),
-    [nightStart, nightEnd, nightDaysWeek, nightExcecoesMes, nightProrrogSumula60]
-  );
+  const nightCompetencePreview = useMemo(() => {
+    const startYm =
+      form.jornadaAdicionais.adicionalNoturnoPeriodoInicio ||
+      form.contratoRescisao.dataAdmissao.slice(0, 7);
+    const endYm =
+      form.jornadaAdicionais.adicionalNoturnoPeriodoFim ||
+      form.contratoRescisao.dataDemissao.slice(0, 7);
+    return calculateNightHoursByCompetence({
+      horaEntrada: form.jornadaAdicionais.adicionalNoturnoHoraEntrada || '22:00',
+      horaSaida: form.jornadaAdicionais.adicionalNoturnoHoraSaida || '06:00',
+      diasPorSemana: form.jornadaAdicionais.adicionalNoturnoDiasSemana ?? 5,
+      aplicarProrrogacaoSumula60: form.jornadaAdicionais.adicionalNoturnoProrrogacaoSumula60 ?? true,
+      startYm,
+      endYm,
+      admissionIso: form.contratoRescisao.dataAdmissao,
+      dismissalIso: form.contratoRescisao.dataDemissao,
+      datasExcluidas: form.jornadaAdicionais.adicionalNoturnoDatasExcluidas || [],
+    });
+  }, [
+    form.jornadaAdicionais.adicionalNoturnoPeriodoInicio,
+    form.jornadaAdicionais.adicionalNoturnoPeriodoFim,
+    form.jornadaAdicionais.adicionalNoturnoHoraEntrada,
+    form.jornadaAdicionais.adicionalNoturnoHoraSaida,
+    form.jornadaAdicionais.adicionalNoturnoDiasSemana,
+    form.jornadaAdicionais.adicionalNoturnoProrrogacaoSumula60,
+    form.jornadaAdicionais.adicionalNoturnoDatasExcluidas,
+    form.contratoRescisao.dataAdmissao,
+    form.contratoRescisao.dataDemissao,
+  ]);
 
   const mesesAteLiquidacao = useMemo(
     () =>
@@ -438,6 +454,7 @@ export default function CalculadoraTrabalhista() {
       jornadaAdicionais: {
         ...prev.jornadaAdicionais,
         incluirVerbasMerito: true,
+        adicionalNoturnoModo: 'override_manual',
         adicionalNoturnoHorasMensais: totalHoras,
         adicionalNoturnoEstimativaAtiva: true,
         adicionalNoturnoEstimativaLabel: label,
@@ -470,33 +487,69 @@ export default function CalculadoraTrabalhista() {
     }));
   };
 
-  const applyAssistedNoturno = () => {
-    const prevHoras = form.jornadaAdicionais.adicionalNoturnoHorasMensais;
+  const handleSwitchNightMode = (mode: AdicionalNoturnoModo) => {
+    const prevMode = form.jornadaAdicionais.adicionalNoturnoModo;
     setForm((prev) => ({
       ...prev,
       jornadaAdicionais: {
         ...prev.jornadaAdicionais,
         incluirVerbasMerito: true,
-        adicionalNoturnoHorasMensais: nightPreview.horasRelogioMensais,
-        aplicarHoraNoturnaReduzida: true,
-        adicionalNoturnoEstimativaAtiva: true,
-        adicionalNoturnoEstimativaLabel: nightPreview.resumoLabel,
+        adicionalNoturnoModo: mode,
+        adicionalNoturnoHorasMensais:
+          mode === 'media_competencia'
+            ? nightCompetencePreview.mediaHorasRelogioPorCompetencia
+            : prev.jornadaAdicionais.adicionalNoturnoHorasMensais ||
+              nightCompetencePreview.mediaHorasRelogioPorCompetencia,
+        aplicarHoraNoturnaReduzida:
+          mode === 'media_competencia' ? true : prev.jornadaAdicionais.aplicarHoraNoturnaReduzida,
+        adicionalNoturnoEstimativaAtiva: mode === 'media_competencia',
+        adicionalNoturnoEstimativaLabel:
+          mode === 'media_competencia' ? 'Estimativa assistida por competência' : '',
       },
     }));
 
-    const fieldPath = 'jornadaAdicionais.adicionalNoturnoHorasMensais';
-    if (auditLog || aiFieldStates[fieldPath]) {
+    if (auditLog || aiFieldStates['jornadaAdicionais.adicionalNoturnoModo']) {
       const tracked = recordManualFieldOverride({
         fieldStates: aiFieldStates,
         auditLog,
-        fieldPath,
-        previousValue: prevHoras,
-        newValue: `${nightPreview.horasRelogioMensais}h (${nightPreview.resumoLabel})`,
+        fieldPath: 'jornadaAdicionais.adicionalNoturnoModo',
+        previousValue: prevMode,
+        newValue: mode,
       });
       setAiFieldStates(tracked.fieldStates);
       setAuditLog(tracked.auditLog);
     }
-    setAiAlertasLequeB((prev) => prev.filter((msg) => !/adicional noturno/i.test(msg)));
+
+    if (mode === 'media_competencia') {
+      setShowNightAssistant(true);
+      setAiAlertasLequeB((prev) => prev.filter((msg) => !/adicional noturno/i.test(msg)));
+    }
+  };
+
+  const handleAddExcludedNightDate = () => {
+    const clean = newExcludedDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return;
+    const current = form.jornadaAdicionais.adicionalNoturnoDatasExcluidas || [];
+    if (current.includes(clean)) {
+      setNewExcludedDate('');
+      return;
+    }
+    const next = [...current, clean].sort();
+    updateField('jornadaAdicionais', 'adicionalNoturnoDatasExcluidas', next);
+    setNewExcludedDate('');
+  };
+
+  const handleRemoveExcludedNightDate = (dateIso: string) => {
+    const current = form.jornadaAdicionais.adicionalNoturnoDatasExcluidas || [];
+    updateField(
+      'jornadaAdicionais',
+      'adicionalNoturnoDatasExcluidas',
+      current.filter((d) => d !== dateIso)
+    );
+  };
+
+  const applyAssistedNoturno = () => {
+    handleSwitchNightMode('media_competencia');
   };
 
   const applyRegimeAtualizacao = (regime: RegimeAtualizacaoClt) => {
@@ -1333,23 +1386,72 @@ export default function CalculadoraTrabalhista() {
                   </div>
                 </div>
 
+                {/* Alternador de Modo de Apuração Noturna (Média automática por competência vs. Override manual) */}
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase text-slate-500">
+                      Modo de Apuração Noturna
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                        form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      }`}
+                    >
+                      Auditoria:{' '}
+                      {form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia'
+                        ? `Média p/ competência (${nightCompetencePreview.totalDatasExcluidasAplicadas} excl.)`
+                        : 'Override manual (h/mês)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchNightMode('media_competencia')}
+                      className={`px-2 py-1.5 rounded-lg border cursor-pointer ${
+                        form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia'
+                          ? 'bg-slate-900 text-[#e2c690] border-slate-900'
+                          : 'bg-white dark:bg-[#1a1a1a] border-slate-200 dark:border-slate-700 text-slate-600'
+                      }`}
+                    >
+                      Média automática p/ competência
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchNightMode('override_manual')}
+                      className={`px-2 py-1.5 rounded-lg border cursor-pointer ${
+                        form.jornadaAdicionais.adicionalNoturnoModo === 'override_manual'
+                          ? 'bg-sky-700 text-white border-sky-700'
+                          : 'bg-white dark:bg-[#1a1a1a] border-slate-200 dark:border-slate-700 text-slate-600'
+                      }`}
+                    >
+                      Override manual (h/mês)
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <div className="flex items-center justify-between gap-1 mb-1">
                       <label className="block text-[10px] font-bold uppercase text-slate-500">
-                        Horas Noturnas (h/mês)
+                        {form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia'
+                          ? 'Média Noturna (auto h/mês)'
+                          : 'Horas Noturnas (override h/mês)'}
                       </label>
                       {form.jornadaAdicionais.adicionalNoturnoEstimativaAtiva && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-[9px] font-bold">
                           <span>Estimativa</span>
-                          <button
-                            type="button"
-                            onClick={clearNoturnoEstimativa}
-                            title="Remover tag de estimativa"
-                            className="hover:text-red-600 cursor-pointer"
-                          >
-                            ×
-                          </button>
+                          {form.jornadaAdicionais.adicionalNoturnoModo === 'override_manual' && (
+                            <button
+                              type="button"
+                              onClick={clearNoturnoEstimativa}
+                              title="Remover tag de estimativa"
+                              className="hover:text-red-600 cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          )}
                         </span>
                       )}
                     </div>
@@ -1357,7 +1459,12 @@ export default function CalculadoraTrabalhista() {
                       type="number"
                       step="0.5"
                       min="0"
-                      value={form.jornadaAdicionais.adicionalNoturnoHorasMensais}
+                      disabled={form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia'}
+                      value={
+                        form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia'
+                          ? nightCompetencePreview.mediaHorasRelogioPorCompetencia
+                          : form.jornadaAdicionais.adicionalNoturnoHorasMensais
+                      }
                       onChange={(e) => {
                         const val = parseMoneyInput(e.target.value);
                         updateField('jornadaAdicionais', 'adicionalNoturnoHorasMensais', val);
@@ -1370,7 +1477,7 @@ export default function CalculadoraTrabalhista() {
                           );
                         }
                       }}
-                      className={`w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border ${getInputRingClass('jornadaAdicionais.adicionalNoturnoHorasMensais')}`}
+                      className={`w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border disabled:opacity-75 ${getInputRingClass('jornadaAdicionais.adicionalNoturnoHorasMensais')}`}
                     />
                     <div className="flex flex-wrap items-center gap-1 mt-1.5">
                       <span className="text-[9px] text-slate-400 font-semibold">Estimativa rápida:</span>
@@ -1393,7 +1500,7 @@ export default function CalculadoraTrabalhista() {
                         onClick={() => setShowNightAssistant((v) => !v)}
                         className="px-1.5 py-0.5 rounded bg-slate-900 text-[#e2c690] text-[9px] font-bold cursor-pointer"
                       >
-                        {showNightAssistant ? 'Ocultar Assistente' : 'Assistente de Jornada'}
+                        {showNightAssistant ? 'Ocultar Assistente' : 'Assistente p/ Competência'}
                       </button>
                     </div>
                     <AiFieldMetaBadge
@@ -1423,24 +1530,28 @@ export default function CalculadoraTrabalhista() {
                   </div>
                 </div>
 
-                {/* Assistente Rápido de Apuração de Horas Noturnas (52m30s + Súmula 60 TST) */}
-                {showNightAssistant && (
+                {/* Assistente de Apuração Noturna por Competência com Datas Excluídas Específicas (YYYY-MM-DD) */}
+                {(showNightAssistant ||
+                  form.jornadaAdicionais.adicionalNoturnoModo === 'media_competencia') && (
                   <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300 dark:border-amber-800 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-amber-900 dark:text-amber-200">
-                        Assistente de Apuração Noturna (52m30s + Súmula 60 TST)
+                        Assistente Noturno por Competência (52m30s + Súmula 60 TST)
                       </span>
                       <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-100">
                         Estimativa assistida
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       <div>
                         <label className="block text-[9px] font-bold uppercase text-slate-500">Entrada</label>
                         <input
                           type="time"
-                          value={nightStart}
-                          onChange={(e) => setNightStart(e.target.value)}
+                          value={form.jornadaAdicionais.adicionalNoturnoHoraEntrada}
+                          onChange={(e) =>
+                            updateField('jornadaAdicionais', 'adicionalNoturnoHoraEntrada', e.target.value)
+                          }
                           className="w-full px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
                         />
                       </div>
@@ -1448,8 +1559,10 @@ export default function CalculadoraTrabalhista() {
                         <label className="block text-[9px] font-bold uppercase text-slate-500">Saída</label>
                         <input
                           type="time"
-                          value={nightEnd}
-                          onChange={(e) => setNightEnd(e.target.value)}
+                          value={form.jornadaAdicionais.adicionalNoturnoHoraSaida}
+                          onChange={(e) =>
+                            updateField('jornadaAdicionais', 'adicionalNoturnoHoraSaida', e.target.value)
+                          }
                           className="w-full px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
                         />
                       </div>
@@ -1458,47 +1571,196 @@ export default function CalculadoraTrabalhista() {
                         <input
                           type="number"
                           step="0.5"
-                          min="1"
+                          min="0.5"
                           max="7"
-                          value={nightDaysWeek}
-                          onChange={(e) => setNightDaysWeek(Math.max(0.5, Math.min(7, Number(e.target.value) || 5)))}
-                          className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[9px] font-bold uppercase text-slate-500">Exceções/mês</label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="20"
-                          value={nightExcecoesMes}
-                          onChange={(e) => setNightExcecoesMes(Math.max(0, Number(e.target.value) || 0))}
+                          value={form.jornadaAdicionais.adicionalNoturnoDiasSemana}
+                          onChange={(e) =>
+                            updateField(
+                              'jornadaAdicionais',
+                              'adicionalNoturnoDiasSemana',
+                              Math.max(0.5, Math.min(7, Number(e.target.value) || 5))
+                            )
+                          }
                           className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
                         />
                       </div>
                     </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[9px] font-bold uppercase text-slate-500">
+                          Período Início (padrão admissão)
+                        </label>
+                        <input
+                          type="month"
+                          value={
+                            form.jornadaAdicionais.adicionalNoturnoPeriodoInicio ??
+                            form.contratoRescisao.dataAdmissao.slice(0, 7)
+                          }
+                          onChange={(e) =>
+                            updateField(
+                              'jornadaAdicionais',
+                              'adicionalNoturnoPeriodoInicio',
+                              e.target.value.trim() ? e.target.value : null
+                            )
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9px] font-bold uppercase text-slate-500">
+                          Período Fim (padrão demissão)
+                        </label>
+                        <input
+                          type="month"
+                          value={
+                            form.jornadaAdicionais.adicionalNoturnoPeriodoFim ??
+                            form.contratoRescisao.dataDemissao.slice(0, 7)
+                          }
+                          onChange={(e) =>
+                            updateField(
+                              'jornadaAdicionais',
+                              'adicionalNoturnoPeriodoFim',
+                              e.target.value.trim() ? e.target.value : null
+                            )
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                    </div>
+
                     <label className="flex items-center gap-2 text-[11px] cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={nightProrrogSumula60}
-                        onChange={(e) => setNightProrrogSumula60(e.target.checked)}
+                        checked={form.jornadaAdicionais.adicionalNoturnoProrrogacaoSumula60}
+                        onChange={(e) =>
+                          updateField(
+                            'jornadaAdicionais',
+                            'adicionalNoturnoProrrogacaoSumula60',
+                            e.target.checked
+                          )
+                        }
                         className="accent-[#b8975a] h-3.5 w-3.5"
                       />
                       <span>Aplicar prorrogação após 05h00 (Súmula 60, II, TST)</span>
                     </label>
+
+                    {/* Datas excluídas específicas (YYYY-MM-DD) vinculadas ao período */}
+                    <div className="pt-2 border-t border-amber-200 dark:border-amber-800/60 space-y-1.5">
+                      <label className="block text-[10px] font-bold uppercase text-amber-900 dark:text-amber-200">
+                        Datas excluídas específicas (YYYY-MM-DD) — desconta apenas na competência da data
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="date"
+                          value={newExcludedDate}
+                          onChange={(e) => setNewExcludedDate(e.target.value)}
+                          className="flex-1 px-2 py-1 text-xs font-mono rounded-lg bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddExcludedNightDate}
+                          disabled={!/^\d{4}-\d{2}-\d{2}$/.test(newExcludedDate)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] text-[10px] font-bold cursor-pointer disabled:opacity-40"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>Excluir data</span>
+                        </button>
+                      </div>
+
+                      {form.jornadaAdicionais.adicionalNoturnoDatasExcluidas.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {form.jornadaAdicionais.adicionalNoturnoDatasExcluidas.map((d) => {
+                            const outOfRange =
+                              nightCompetencePreview.datasExcluidasForaPeriodo.includes(d);
+                            return (
+                              <span
+                                key={d}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                                  outOfRange
+                                    ? 'bg-red-50 dark:bg-red-950/30 border-red-300 text-red-700 dark:text-red-300'
+                                    : 'bg-white dark:bg-[#1a1a1a] border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                                }`}
+                                title={
+                                  outOfRange
+                                    ? 'Data fora do período de apuração selecionado'
+                                    : `Desconta 1 dia apenas em ${formatYmBr(d.slice(0, 7))}`
+                                }
+                              >
+                                <span>
+                                  {d} ({formatYmBr(d.slice(0, 7))})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveExcludedNightDate(d)}
+                                  className="hover:text-red-600 cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {nightCompetencePreview.datasExcluidasForaPeriodo.length > 0 && (
+                        <p className="text-[10px] text-red-700 dark:text-red-300 font-semibold">
+                          ⚠ Data(s) fora do período de apuração (não descontadas):{' '}
+                          {nightCompetencePreview.datasExcluidasForaPeriodo.join(', ')}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Mini-tabela auditável por competência */}
+                    <div className="max-h-36 overflow-y-auto rounded-lg border border-amber-200 dark:border-amber-800/60 bg-white/80 dark:bg-[#1a1a1a]/80">
+                      <table className="w-full text-[10px] text-left">
+                        <thead className="bg-amber-100/70 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 font-bold">
+                          <tr>
+                            <th className="px-2 py-1">Comp.</th>
+                            <th className="px-2 py-1 text-right">Base</th>
+                            <th className="px-2 py-1 text-right">Excl.</th>
+                            <th className="px-2 py-1 text-right">Efet.</th>
+                            <th className="px-2 py-1 text-right">Horas</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-amber-100 dark:divide-amber-900/40 font-mono">
+                          {nightCompetencePreview.competencias.map((row) => (
+                            <tr
+                              key={row.competencia}
+                              className={
+                                row.datasExcluidas.length > 0
+                                  ? 'bg-amber-100/60 dark:bg-amber-900/30 font-bold'
+                                  : ''
+                              }
+                            >
+                              <td className="px-2 py-0.5">{formatYmBr(row.competencia)}</td>
+                              <td className="px-2 py-0.5 text-right">{row.turnosBase}t</td>
+                              <td className="px-2 py-0.5 text-right text-red-600 dark:text-red-400">
+                                {row.datasExcluidas.length > 0 ? `-${row.datasExcluidas.length}d` : '—'}
+                              </td>
+                              <td className="px-2 py-0.5 text-right">{row.turnosEfetivos}t</td>
+                              <td className="px-2 py-0.5 text-right">{row.horasRelogio}h</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-200 dark:border-amber-800/60">
                       <span className="text-[11px] text-amber-900 dark:text-amber-200">
-                        {nightPreview.horasRelogioPorTurno}h/turno × {nightPreview.turnosMes} turnos ={' '}
-                        <strong>{nightPreview.horasRelogioMensais}h relógio/mês</strong>{' '}
-                        ({nightPreview.horasComputadasReduzidasMensais}h reduzidas 52m30s)
+                        {nightCompetencePreview.totalCompetencias} comp. • Média:{' '}
+                        <strong>{nightCompetencePreview.mediaHorasRelogioPorCompetencia}h relógio/mês</strong>{' '}
+                        (Total: {nightCompetencePreview.totalHorasReduzidas}h reduzidas 52m30s)
                       </span>
-                      <button
-                        type="button"
-                        onClick={applyAssistedNoturno}
-                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] text-[10px] font-bold hover:bg-slate-800 cursor-pointer"
-                      >
-                        Aplicar Estimativa Assistida
-                      </button>
+                      {form.jornadaAdicionais.adicionalNoturnoModo !== 'media_competencia' && (
+                        <button
+                          type="button"
+                          onClick={applyAssistedNoturno}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 text-[#e2c690] text-[10px] font-bold hover:bg-slate-800 cursor-pointer"
+                        >
+                          Aplicar Média p/ Competência
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2511,6 +2773,18 @@ export default function CalculadoraTrabalhista() {
                         {l.isEstimativa && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
                             {l.verba.includes('Estimativa assistida') ? 'Estimativa assistida' : 'Estimativa'}
+                          </span>
+                        )}
+                        {l.auditBadge && (
+                          <span
+                            className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-800 dark:text-sky-200 cursor-help"
+                            title={
+                              l.id === 'mer-adicional-noturno' && result.adicionalNoturnoCompetenciasAudit
+                                ? result.adicionalNoturnoCompetenciasAudit.resumoAuditoria
+                                : l.auditBadge
+                            }
+                          >
+                            {l.auditBadge}
                           </span>
                         )}
                         {l.id === 'fgts-rescisorias' && (

@@ -21,6 +21,7 @@ import {
   applyPctCents,
   calculateFullYears,
   calculateNightHoursAssistant,
+  calculateNightHoursByCompetence,
   calculatePeriodCompetenceUnits,
   calculateProgressiveInssCents,
   calculateProportionalNoticeDays,
@@ -1135,4 +1136,80 @@ test('Cenário 3: reconciliação matemática exata (soma das linhas === subtota
       res.reconciliacao.deducaoFgtsVinculadoCents,
     res.reconciliacao.totalAtualizadoCents
   );
+});
+
+test('Assistente Noturno por competência: data excluída específica (2023-11-01) reduz 1 dia apenas em 11/2023 e alternância Média vs Override preserva Δ = R$ 0,00', () => {
+  const compResult = calculateNightHoursByCompetence({
+    horaEntrada: '22:00',
+    horaSaida: '06:00', // 8h relógio/turno (7h 22h-05h + 1h prorrogada Súmula 60)
+    diasPorSemana: 5,
+    aplicarProrrogacaoSumula60: true,
+    startYm: '2023-10',
+    endYm: '2023-12',
+    admissionIso: '2023-07-01',
+    dismissalIso: '2024-01-10',
+    datasExcluidas: ['2023-11-01', '2024-02-15'], // 2024-02-15 fora do período -> não pode descontar de nenhum mês!
+  });
+
+  assert.equal(compResult.totalCompetencias, 3);
+  assert.equal(compResult.totalDatasExcluidasAplicadas, 1);
+  assert.deepEqual(compResult.datasExcluidasForaPeriodo, ['2024-02-15']);
+
+  const out = compResult.competencias.find((r) => r.competencia === '2023-10')!;
+  const nov = compResult.competencias.find((r) => r.competencia === '2023-11')!;
+  const dez = compResult.competencias.find((r) => r.competencia === '2023-12')!;
+
+  // 10/2023 e 12/2023 permanecem intactos; apenas 11/2023 sofre desconto exato de 1 turno (8h relógio)
+  assert.deepEqual(out.datasExcluidas, []);
+  assert.equal(out.turnosEfetivos, out.turnosBase);
+  assert.deepEqual(nov.datasExcluidas, ['2023-11-01']);
+  assert.equal(nov.turnosEfetivos, Math.round((nov.turnosBase - 1) * 10) / 10);
+  assert.equal(Math.round((out.horasRelogio - nov.horasRelogio) * 100) / 100, 8);
+  assert.deepEqual(dez.datasExcluidas, []);
+  assert.equal(dez.turnosEfetivos, dez.turnosBase);
+
+  // Modo Média automática por competência no motor completo
+  const formMedia = buildDefaultTrabalhistaForm('2024-01-10');
+  formMedia.contratoRescisao = {
+    ...formMedia.contratoRescisao,
+    dataAdmissao: '2023-07-01',
+    dataDemissao: '2024-01-10',
+    salarioBase: 3900,
+  };
+  formMedia.jornadaAdicionais = {
+    ...formMedia.jornadaAdicionais,
+    incluirVerbasMerito: true,
+    adicionalNoturnoModo: 'media_competencia',
+    adicionalNoturnoPeriodoInicio: '2023-10',
+    adicionalNoturnoPeriodoFim: '2023-12',
+    adicionalNoturnoHoraEntrada: '22:00',
+    adicionalNoturnoHoraSaida: '06:00',
+    adicionalNoturnoDiasSemana: 5,
+    adicionalNoturnoProrrogacaoSumula60: true,
+    adicionalNoturnoDatasExcluidas: ['2023-11-01'],
+    aplicarHoraNoturnaReduzida: true,
+  };
+
+  const resMedia = calculateTrabalhistaLiquidation(formMedia);
+  const lineMedia = resMedia.linhas.find((l) => l.id === 'mer-adicional-noturno');
+  assert.ok(lineMedia);
+  assert.ok(lineMedia.auditBadge?.includes('-1 data(s) excl.'));
+  assert.equal(resMedia.reconciliacao.diferencaResidualTotalGeralCents, 0);
+  assert.equal(resMedia.reconciliacao.diferencaResidualLiquidoCents, 0);
+
+  // Alternando para Override manual (h/mês) -> exibe badge Override manual e preserva Δ = 0
+  const formOverride = {
+    ...formMedia,
+    jornadaAdicionais: {
+      ...formMedia.jornadaAdicionais,
+      adicionalNoturnoModo: 'override_manual' as const,
+      adicionalNoturnoHorasMensais: 150,
+    },
+  };
+  const resOverride = calculateTrabalhistaLiquidation(formOverride);
+  const lineOverride = resOverride.linhas.find((l) => l.id === 'mer-adicional-noturno');
+  assert.ok(lineOverride);
+  assert.equal(lineOverride.auditBadge, 'Override manual (h/mês)');
+  assert.equal(resOverride.reconciliacao.diferencaResidualTotalGeralCents, 0);
+  assert.equal(resOverride.reconciliacao.diferencaResidualLiquidoCents, 0);
 });

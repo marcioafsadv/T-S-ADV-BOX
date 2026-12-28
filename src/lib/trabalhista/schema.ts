@@ -120,6 +120,12 @@ export const ContratoRescisaoSchema = z.object({
   saldoFgtsInformado: z.number().min(0).nullable(),
 });
 
+export const AdicionalNoturnoModoSchema = z.enum([
+  'override_manual',
+  'media_competencia',
+]);
+export type AdicionalNoturnoModo = z.infer<typeof AdicionalNoturnoModoSchema>;
+
 /** Leque (b): Jornada e Adicionais */
 export const JornadaAdicionaisSchema = z.object({
   incluirVerbasMerito: z.boolean(),
@@ -127,10 +133,18 @@ export const JornadaAdicionaisSchema = z.object({
   divisorMensal: DivisorMensalSchema,
   horasExtras50Mensais: z.number().min(0),
   horasExtras100Mensais: z.number().min(0),
+  adicionalNoturnoModo: AdicionalNoturnoModoSchema.default('override_manual'),
   adicionalNoturnoHorasMensais: z.number().min(0),
   adicionalNoturnoPercentual: z.number().min(0).max(100), // padrão urbano: 20%
   adicionalNoturnoEstimativaAtiva: z.boolean().default(false),
   adicionalNoturnoEstimativaLabel: z.string().default(''),
+  adicionalNoturnoPeriodoInicio: YearMonthStringSchema.nullable().default(null),
+  adicionalNoturnoPeriodoFim: YearMonthStringSchema.nullable().default(null),
+  adicionalNoturnoHoraEntrada: z.string().regex(/^\d{2}:\d{2}$/).default('22:00'),
+  adicionalNoturnoHoraSaida: z.string().regex(/^\d{2}:\d{2}$/).default('06:00'),
+  adicionalNoturnoDiasSemana: z.number().min(0.5).max(7).default(5),
+  adicionalNoturnoProrrogacaoSumula60: z.boolean().default(true),
+  adicionalNoturnoDatasExcluidas: z.array(IsoDateStringSchema).default([]),
   aplicarHoraNoturnaReduzida: z.boolean(), // art. 73 §1º CLT (52min30s = 60/52.5)
   incluirReflexosDsr: z.boolean(),
   dsrPercentual: z.number().min(0).max(50), // padrão 16.67% (1/6)
@@ -363,8 +377,12 @@ export const FIELD_FRIENDLY_LABELS: Record<string, string> = {
   'jornadaAdicionais.divisorMensal': 'Divisor Mensal',
   'jornadaAdicionais.horasExtras50Mensais': 'Horas Extras 50% (h/mês)',
   'jornadaAdicionais.horasExtras100Mensais': 'Horas Extras 100% (h/mês)',
+  'jornadaAdicionais.adicionalNoturnoModo': 'Modo de Apuração Noturna (Média vs. Override)',
   'jornadaAdicionais.adicionalNoturnoHorasMensais': 'Horas Noturnas (h/mês)',
   'jornadaAdicionais.adicionalNoturnoPercentual': 'Adicional Noturno (%)',
+  'jornadaAdicionais.adicionalNoturnoPeriodoInicio': 'Início Período Noturno',
+  'jornadaAdicionais.adicionalNoturnoPeriodoFim': 'Fim Período Noturno',
+  'jornadaAdicionais.adicionalNoturnoDatasExcluidas': 'Datas Excluídas do Adicional Noturno',
   'jornadaAdicionais.aplicarHoraNoturnaReduzida': 'Hora Noturna Reduzida (52m30s)',
   'jornadaAdicionais.incluirReflexosDsr': 'Reflexos em DSR',
   'jornadaAdicionais.adicionalRisco': 'Insalubridade / Periculosidade',
@@ -447,10 +465,18 @@ export function buildDefaultTrabalhistaForm(referenceIsoDate?: string): Trabalhi
       divisorMensal: 220,
       horasExtras50Mensais: 0,
       horasExtras100Mensais: 0,
+      adicionalNoturnoModo: 'override_manual',
       adicionalNoturnoHorasMensais: 0,
       adicionalNoturnoPercentual: 20,
       adicionalNoturnoEstimativaAtiva: false,
       adicionalNoturnoEstimativaLabel: '',
+      adicionalNoturnoPeriodoInicio: null,
+      adicionalNoturnoPeriodoFim: null,
+      adicionalNoturnoHoraEntrada: '22:00',
+      adicionalNoturnoHoraSaida: '06:00',
+      adicionalNoturnoDiasSemana: 5,
+      adicionalNoturnoProrrogacaoSumula60: true,
+      adicionalNoturnoDatasExcluidas: [],
       aplicarHoraNoturnaReduzida: true,
       incluirReflexosDsr: true,
       dsrPercentual: 16.67,
