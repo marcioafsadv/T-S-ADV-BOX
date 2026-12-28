@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   Clock,
+  CheckCircle2,
   Plus,
   Inbox,
   FileText,
@@ -19,9 +20,6 @@ import {
   Video,
   Lightbulb,
   Copy,
-  ShieldCheck,
-  ShieldAlert,
-  AlertTriangle,
   Paperclip,
   RotateCcw,
 } from 'lucide-react';
@@ -49,6 +47,7 @@ interface PrazosPanelProps {
   onOpenNewModal: (presetType?: 'PRAZO' | 'AUDIENCIA') => void;
   onSelectDeadline: (deadline: PrazoFatal) => void;
   onOpenCompleteModal: (deadline: PrazoFatal) => void;
+  onReopenDeadline: (deadline: PrazoFatal) => void;
   onDeleteDeadline: (id: string) => void;
   onOpenValidateDocModal: (doc: DocumentoRecebido) => void;
 }
@@ -91,6 +90,7 @@ export default function PrazosPanel({
   onOpenNewModal,
   onSelectDeadline,
   onOpenCompleteModal,
+  onReopenDeadline,
   onDeleteDeadline,
   onOpenValidateDocModal,
 }: PrazosPanelProps) {
@@ -99,9 +99,6 @@ export default function PrazosPanel({
   const [lawyerFilter, setLawyerFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
-  const [completedAuditFilter, setCompletedAuditFilter] = useState<
-    'all' | 'pendente_conferencia' | 'sem_pdf' | 'auditado_ok'
-  >('all');
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -438,7 +435,6 @@ export default function PrazosPanel({
     const hasLink = !!dossier.meetingLink.trim();
     const hasStrategy = !!dossier.strategy.trim();
     const doneChecks = dossier.checklist.filter((c) => c.done).length;
-    const isReopened = item.status === 'PENDENTE' && fulfillment?.auditStatus === 'reaberto_divergencia';
 
     return (
       <div
@@ -523,15 +519,6 @@ export default function PrazosPanel({
                   Prep. {doneChecks}/{dossier.checklist.length}
                 </span>
               )}
-              {isReopened && (
-                <span
-                  title={fulfillment?.auditNotes ? `Reaberto na auditoria: ${fulfillment.auditNotes}` : 'Prazo contestado e reaberto na auditoria'}
-                  className="inline-flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-red-600 text-white"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  Reaberto na Auditoria
-                </span>
-              )}
             </div>
 
             <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
@@ -544,73 +531,64 @@ export default function PrazosPanel({
               </p>
             )}
 
-            {/* Faixa de Auditoria & Comprovante para prazos Cumpridos */}
-            {item.status === 'CONCLUIDO' && fulfillment && (
-              <div
-                className="flex flex-wrap items-center gap-1.5 pt-1"
-                onClick={(e) => e.stopPropagation()}
-              >
-                {fulfillment.protocolNumber ? (
-                  <button
-                    type="button"
-                    onClick={(e) =>
-                      handleCopyProcessNumber(e, `proto-${item.id}`, fulfillment.protocolNumber)
-                    }
-                    title="Copiar número de protocolo"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-[#14171f] border border-emerald-300/80 dark:border-emerald-800 text-[11px] font-mono font-bold text-slate-800 dark:text-slate-100 hover:border-[#b8975a] cursor-pointer"
-                  >
-                    <span>Protocolo: {fulfillment.protocolNumber}</span>
-                    {copiedKey === `proto-${item.id}` ? (
-                      <Check className="h-3 w-3 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-slate-400" />
-                    )}
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-[10px] font-bold text-red-700 dark:text-red-300">
-                    <AlertTriangle className="h-3 w-3" />
-                    Sem nº de protocolo
-                  </span>
-                )}
+            {/* Protocolo e Comprovante (exibe apenas se tiver sido informado opcionalmente) */}
+            {item.status === 'CONCLUIDO' &&
+              fulfillment &&
+              (fulfillment.protocolNumber || fulfillment.receiptUrl) && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 pt-1"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {fulfillment.protocolNumber && (
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        handleCopyProcessNumber(e, `proto-${item.id}`, fulfillment.protocolNumber)
+                      }
+                      title="Copiar número de protocolo"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-[#14171f] border border-emerald-300/80 dark:border-emerald-800 text-[11px] font-mono font-bold text-slate-800 dark:text-slate-100 hover:border-[#b8975a] cursor-pointer"
+                    >
+                      <span>Protocolo: {fulfillment.protocolNumber}</span>
+                      {copiedKey === `proto-${item.id}` ? (
+                        <Check className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3 w-3 text-slate-400" />
+                      )}
+                    </button>
+                  )}
 
-                {fulfillment.receiptUrl ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openReceiptDocument(
-                        fulfillment.receiptUrl,
-                        fulfillment.receiptFileName || 'comprovante-protocolo.pdf'
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold cursor-pointer"
-                  >
-                    <Paperclip className="h-3 w-3" />
-                    <span>Abrir Comprovante</span>
-                    <ExternalLink className="h-2.5 w-2.5" />
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                    <AlertTriangle className="h-3 w-3" />
-                    Sem PDF anexado
-                  </span>
-                )}
-              </div>
-            )}
+                  {fulfillment.receiptUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openReceiptDocument(
+                          fulfillment.receiptUrl,
+                          fulfillment.receiptFileName || 'comprovante-protocolo.pdf'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold cursor-pointer"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>Abrir Comprovante</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
             <p className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>resp.: {item.responsavelNome}</span>
-              {item.status === 'CONCLUIDO' && fulfillment && (
+              {item.status === 'CONCLUIDO' && fulfillment && fulfillment.completedAt && (
                 <>
                   <span>•</span>
                   <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    cumprido por <strong>{fulfillment.completedBy}</strong>
-                    {fulfillment.completedAt ? ` em ${formatAuditDateTime(fulfillment.completedAt)}` : ''}
+                    cumprido por <strong>{fulfillment.completedBy}</strong> em {formatAuditDateTime(fulfillment.completedAt)}
                   </span>
                 </>
               )}
               <span>•</span>
               <span className="text-[11px] text-[#8c6b39] dark:text-[#e2c690] font-medium">
-                {item.status === 'CONCLUIDO' ? 'clique p/ auditar no dossiê' : 'clique para abrir dossiê'}
+                clique para abrir dossiê
               </span>
             </p>
           </div>
@@ -653,24 +631,10 @@ export default function PrazosPanel({
               )}
             </div>
           ) : (
-            <div className="text-left sm:text-right space-y-1">
-              {fulfillment?.auditStatus === 'auditado_ok' ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold">
-                  <ShieldCheck className="h-3 w-3" />
-                  Auditado OK
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
-                  <ShieldAlert className="h-3 w-3" />
-                  Aguardando Conferência
-                </span>
-              )}
-              {fulfillment?.auditStatus === 'auditado_ok' && fulfillment.auditedBy && (
-                <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                  por {fulfillment.auditedBy.split(' ')[0]}
-                </span>
-              )}
-            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Cumprido
+            </span>
           )}
 
           <div className="flex items-center gap-1.5">
@@ -686,7 +650,7 @@ export default function PrazosPanel({
                 <span>Sala</span>
               </a>
             )}
-            {item.status === 'PENDENTE' && (
+            {item.status === 'PENDENTE' ? (
               <button
                 onClick={() => onOpenCompleteModal(item)}
                 title="Marcar prazo como cumprido"
@@ -694,6 +658,16 @@ export default function PrazosPanel({
               >
                 <Check className="h-3.5 w-3.5" />
                 <span>Concluir</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onReopenDeadline(item)}
+                title="Retornar prazo para a fila de pendentes"
+                className="px-2.5 py-1.5 bg-white dark:bg-[#14171f] hover:bg-amber-50 dark:hover:bg-amber-950/30 text-slate-700 dark:text-slate-200 hover:text-amber-700 dark:hover:text-amber-300 border border-slate-200 dark:border-slate-700 hover:border-amber-300 font-semibold text-xs rounded-lg transition-all cursor-pointer flex items-center gap-1"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Retornar p/ fila</span>
               </button>
             )}
             <button
@@ -885,11 +859,7 @@ export default function PrazosPanel({
             {loading ? '...' : kpis.cumpridos}
           </span>
           <span className="text-[11px] text-slate-400">
-            {kpiFilter === 'cumpridos'
-              ? 'clique p/ mostrar todos'
-              : kpis.cumpridosPendentesAuditoria > 0
-                ? `${kpis.cumpridosPendentesAuditoria} aguardando conferência`
-                : 'todos auditados'}
+            {kpiFilter === 'cumpridos' ? 'clique p/ mostrar todos' : 'marcados como concluídos'}
           </span>
         </button>
       </div>
@@ -1091,101 +1061,21 @@ export default function PrazosPanel({
                 </section>
               )}
 
-              {effectiveShowCompleted && grouped.concluidos.length > 0 && (() => {
-                const pendingAuditCount = grouped.concluidos.filter(
-                  (d) => d.fulfillment?.auditStatus !== 'auditado_ok'
-                ).length;
-                const noPdfCount = grouped.concluidos.filter(
-                  (d) => !d.fulfillment?.receiptUrl
-                ).length;
-                const auditedCount = grouped.concluidos.filter(
-                  (d) => d.fulfillment?.auditStatus === 'auditado_ok'
-                ).length;
-                const visibleConcluidos = grouped.concluidos.filter((d) => {
-                  if (completedAuditFilter === 'pendente_conferencia') {
-                    return d.fulfillment?.auditStatus !== 'auditado_ok';
-                  }
-                  if (completedAuditFilter === 'sem_pdf') {
-                    return !d.fulfillment?.receiptUrl;
-                  }
-                  if (completedAuditFilter === 'auditado_ok') {
-                    return d.fulfillment?.auditStatus === 'auditado_ok';
-                  }
-                  return true;
-                });
-
-                return (
-                  <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                          Cumpridos &amp; Auditoria
-                        </span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
-                          {visibleConcluidos.length}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
-                        <button
-                          type="button"
-                          onClick={() => setCompletedAuditFilter('all')}
-                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
-                            completedAuditFilter === 'all'
-                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
-                              : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                          }`}
-                        >
-                          Todos ({grouped.concluidos.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCompletedAuditFilter('pendente_conferencia')}
-                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
-                            completedAuditFilter === 'pendente_conferencia'
-                              ? 'bg-amber-500 text-white border-amber-500'
-                              : 'bg-amber-50/70 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
-                          }`}
-                        >
-                          Aguardando Conferência ({pendingAuditCount})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCompletedAuditFilter('sem_pdf')}
-                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
-                            completedAuditFilter === 'sem_pdf'
-                              ? 'bg-red-600 text-white border-red-600'
-                              : 'bg-red-50/70 dark:bg-red-950/20 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/60'
-                          }`}
-                        >
-                          Sem PDF ({noPdfCount})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCompletedAuditFilter('auditado_ok')}
-                          className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
-                            completedAuditFilter === 'auditado_ok'
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
-                          }`}
-                        >
-                          Auditados ({auditedCount})
-                        </button>
-                      </div>
-                    </div>
-
-                    {visibleConcluidos.length === 0 ? (
-                      <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-                        Nenhum prazo cumprido nesta categoria de auditoria.
-                      </p>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {visibleConcluidos.map((item) => renderItemCard(item, 'concluido'))}
-                      </div>
-                    )}
-                  </section>
-                );
-              })()}
+              {effectiveShowCompleted && grouped.concluidos.length > 0 && (
+                <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      Cumpridos
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                      {grouped.concluidos.length}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {grouped.concluidos.map((item) => renderItemCard(item, 'concluido'))}
+                  </div>
+                </section>
+              )}
 
               {/* Legenda discreta da paleta de cores */}
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[10px] text-slate-500">
