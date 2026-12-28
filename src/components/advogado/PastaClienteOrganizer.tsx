@@ -225,6 +225,7 @@ export default function PastaClienteOrganizer() {
   const [showDossierFields, setShowDossierFields] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savedProfileFeedback, setSavedProfileFeedback] = useState(false);
+  const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
 
   // Modal Nova Pasta
   const [showNewModal, setShowNewModal] = useState(false);
@@ -545,16 +546,64 @@ export default function PastaClienteOrganizer() {
     }
   };
 
-  const handleDeleteFolder = async (id: string) => {
-    if (!confirm('Deseja excluir esta pasta de documentos?')) return;
-    const next = folders.filter((f) => f.id !== id);
-    setFolders(next);
-    if (selectedId === id) setSelectedId(next[0]?.id || null);
+  const handleDeleteFolder = async (folder: ClientFolder) => {
+    const ok = confirm(
+      `Deseja excluir permanentemente a pasta de "${folder.client_name}"?\n\nOs dados da ficha e o checklist desta pasta serão removidos (processos e clientes cadastrados no portal permanecem intactos).`
+    );
+    if (!ok) return;
 
-    if (storageMode === 'supabase') {
-      await supabase.from('client_folders').delete().eq('id', id);
-    } else {
-      saveLocal(next);
+    setDeletingFolderId(folder.id);
+    try {
+      if (storageMode === 'supabase') {
+        const { data: deletedRows, error } = await supabase
+          .from('client_folders')
+          .delete()
+          .eq('id', folder.id)
+          .select('id');
+
+        if (error) throw error;
+
+        if (!deletedRows || deletedRows.length === 0) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const accessToken = sessionData.session?.access_token;
+          const res = await fetch(`/api/client-folders/${encodeURIComponent(folder.id)}`, {
+            method: 'DELETE',
+            headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+          });
+          const resData = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(resData.error || 'Sem permissão para excluir a pasta no banco de dados.');
+          }
+        }
+      }
+
+      const next = folders.filter((f) => f.id !== folder.id);
+      setFolders(next);
+      setProfileDrafts((prev) => {
+        if (!prev[folder.id]) return prev;
+        const copy = { ...prev };
+        delete copy[folder.id];
+        return copy;
+      });
+      if (selectedId === folder.id) setSelectedId(next[0]?.id || null);
+
+      // Mantém localStorage sincronizado mesmo em modo supabase
+      try {
+        const rawLocal = localStorage.getItem(STORAGE_KEY);
+        if (rawLocal) {
+          const parsedLocal = JSON.parse(rawLocal) as ClientFolder[];
+          saveLocal(parsedLocal.filter((f) => f.id !== folder.id));
+        } else if (storageMode === 'local') {
+          saveLocal(next);
+        }
+      } catch {
+        if (storageMode === 'local') saveLocal(next);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert('Erro ao excluir pasta: ' + msg);
+    } finally {
+      setDeletingFolderId(null);
     }
   };
 
@@ -927,10 +976,18 @@ export default function PastaClienteOrganizer() {
                   .toUpperCase();
 
                 return (
-                  <button
+                  <div
                     key={folder.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedId(folder.id)}
-                    className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(folder.id);
+                      }
+                    }}
+                    className={`group w-full text-left p-3 rounded-xl border transition-all cursor-pointer space-y-2 ${
                       active
                         ? 'border-[#b8975a] bg-[#b8975a]/10 shadow-xs'
                         : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -967,6 +1024,19 @@ export default function PastaClienteOrganizer() {
                           {folder.case_type} • Ficha {profStats.filled}/{profStats.total}
                         </span>
                       </div>
+                      <button
+                        type="button"
+                        disabled={deletingFolderId === folder.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteFolder(folder);
+                        }}
+                        title={`Excluir pasta de ${folder.client_name}`}
+                        aria-label={`Excluir pasta de ${folder.client_name}`}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-500/10 opacity-70 group-hover:opacity-100 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
 
                     <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
@@ -986,7 +1056,7 @@ export default function PastaClienteOrganizer() {
                         {pct}%
                       </span>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1093,6 +1163,17 @@ export default function PastaClienteOrganizer() {
                           e.target.value = '';
                         }}
                       />
+
+                      <button
+                        type="button"
+                        disabled={deletingFolderId === selectedFolder.id}
+                        onClick={() => handleDeleteFolder(selectedFolder)}
+                        title="Excluir pasta deste cliente"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 hover:border-red-300 dark:hover:border-red-800 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{deletingFolderId === selectedFolder.id ? 'Excluindo...' : 'Excluir Pasta'}</span>
+                      </button>
 
                       <button
                         type="button"
@@ -1580,10 +1661,12 @@ export default function PastaClienteOrganizer() {
                   <div className="pt-2 flex justify-between items-center text-[11px] text-slate-400">
                     <span>Marque para confirmar itens recebidos fora do sistema.</span>
                     <button
-                      onClick={() => handleDeleteFolder(selectedFolder.id)}
-                      className="text-red-500 hover:underline font-semibold cursor-pointer"
+                      type="button"
+                      disabled={deletingFolderId === selectedFolder.id}
+                      onClick={() => handleDeleteFolder(selectedFolder)}
+                      className="text-red-500 hover:underline font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      Excluir pasta
+                      {deletingFolderId === selectedFolder.id ? 'Excluindo...' : 'Excluir pasta'}
                     </button>
                   </div>
                 </div>
