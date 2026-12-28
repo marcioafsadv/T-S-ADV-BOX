@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { parseMoneyInput } from '@/lib/retainerPlans';
 import { parseLocalDate, toDateKey } from '@/lib/businessDays';
+import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
+import type { TrabalhistaExtractedData } from '@/lib/calculatorAiTypes';
 
 type TerminationType =
   | 'sem_justa_causa'
@@ -457,6 +459,47 @@ export default function CalculadoraTrabalhista() {
 
   return (
     <div className="space-y-5">
+      {/* Card de Leitura Automática de Sentença / Acórdão Trabalhista ou TRCT com IA */}
+      <AiDocumentExtractorCard<TrabalhistaExtractedData>
+        area="trabalhista"
+        title="Ler Sentença, Acórdão Trabalhista ou TRCT com IA"
+        subtitle="Anexe o PDF, DOCX ou foto da sentença/acórdão (ou TRCT) para preencher automaticamente admissão, demissão, salário, horas extras, adicionais, multas Arts. 477/467 e danos morais."
+        placeholderText="Cole aqui o dispositivo da sentença/acórdão trabalhista ou dados do TRCT (ex.: Admissão 10/02/2023, dispensa sem justa causa em 15/11/2025, salário R$ 3.500,00, deferidas horas extras 50%, insalubridade 20%, multa art. 477 e danos morais de R$ 8.000,00...)"
+        onExtracted={(ai) => {
+          if (ai.caseLabel) setCaseLabel(ai.caseLabel);
+          if (ai.terminationType) setTerminationType(ai.terminationType);
+          if (typeof ai.salary === 'number' && ai.salary > 0) setSalaryInput(String(ai.salary));
+          if (ai.admissionDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.admissionDate)) {
+            setAdmissionDate(ai.admissionDate);
+          }
+          if (ai.dismissalDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.dismissalDate)) {
+            setDismissalDate(ai.dismissalDate);
+          }
+          if (typeof ai.noticeIndemnified === 'boolean') setNoticeIndemnified(ai.noticeIndemnified);
+          if (typeof ai.expiredVacations === 'number') {
+            setExpiredVacations(String(Math.max(0, Math.min(2, Math.round(ai.expiredVacations)))));
+          }
+          if (typeof ai.claimMonths === 'number' && ai.claimMonths > 0) {
+            setClaimMonthsInput(String(ai.claimMonths));
+          }
+          if (typeof ai.divisor === 'number' && ai.divisor > 0) {
+            setDivisorInput(String(ai.divisor));
+          }
+          if (typeof ai.he50Monthly === 'number') setHe50MonthlyInput(String(ai.he50Monthly));
+          if (typeof ai.he100Monthly === 'number') setHe100MonthlyInput(String(ai.he100Monthly));
+          if (typeof ai.nightHoursMonthly === 'number') {
+            setNightHoursMonthlyInput(String(ai.nightHoursMonthly));
+          }
+          if (ai.hazardMode) setHazardMode(ai.hazardMode);
+          if (typeof ai.applyArt477 === 'boolean') setApplyArt477(ai.applyArt477);
+          if (typeof ai.applyArt467 === 'boolean') setApplyArt467(ai.applyArt467);
+          if (typeof ai.moralDamages === 'number') setMoralDamagesInput(String(ai.moralDamages));
+          if (typeof ai.sucumbenciaPct === 'number') {
+            setSucumbenciaPctInput(String(ai.sucumbenciaPct));
+          }
+        }}
+      />
+
       {/* Barra de ações */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">

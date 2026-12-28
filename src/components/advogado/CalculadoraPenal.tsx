@@ -13,6 +13,8 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { parseLocalDate, toDateKey } from '@/lib/businessDays';
+import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
+import type { PenalExtractedData } from '@/lib/calculatorAiTypes';
 
 const JUDICIAL_CIRCUMSTANCES = [
   { id: 'culpabilidade', label: 'Culpabilidade' },
@@ -393,6 +395,41 @@ export default function CalculadoraPenal() {
 
   return (
     <div className="space-y-5">
+      {/* Card de Leitura Automática de Sentença / Acórdão Penal com IA */}
+      <AiDocumentExtractorCard<PenalExtractedData>
+        area="penal"
+        title="Ler Sentença Criminal, Acórdão ou Guia SEEU com IA"
+        subtitle="Suba o PDF, DOCX ou foto da sentença/acórdão (ou cole o trecho da dosimetria) para preencher automaticamente as 3 fases, pena definitiva, detração, remição e fração de progressão."
+        placeholderText="Cole aqui a sentença penal ou guia de execução (ex.: Fixo a pena definitiva em 5 anos e 4 meses de reclusão, regime inicial semiaberto, réu primário, preso desde 12/03/2025...)"
+        onExtracted={(ai) => {
+          if (ai.caseLabel) setCaseLabel(ai.caseLabel);
+          if (ai.subMode === 'dosimetria' || ai.subMode === 'execucao') setSubMode(ai.subMode);
+          if (typeof ai.minYears === 'number') setMinYears(String(ai.minYears));
+          if (typeof ai.minMonths === 'number') setMinMonths(String(ai.minMonths));
+          if (typeof ai.maxYears === 'number') setMaxYears(String(ai.maxYears));
+          if (typeof ai.maxMonths === 'number') setMaxMonths(String(ai.maxMonths));
+          if (Array.isArray(ai.unfavorableIds)) setUnfavorableIds(ai.unfavorableIds);
+          if (typeof ai.aggravatingCount === 'number') setAggravatingCount(String(ai.aggravatingCount));
+          if (typeof ai.mitigatingCount === 'number') setMitigatingCount(String(ai.mitigatingCount));
+          if (typeof ai.isRecidivist === 'boolean') setIsRecidivist(ai.isRecidivist);
+          if (ai.increaseFrac) setIncreaseFrac(ai.increaseFrac);
+          if (ai.decreaseFrac) setDecreaseFrac(ai.decreaseFrac);
+          if (typeof ai.execYears === 'number') setExecYears(String(ai.execYears));
+          if (typeof ai.execMonths === 'number') setExecMonths(String(ai.execMonths));
+          if (typeof ai.execDays === 'number') setExecDays(String(ai.execDays));
+          if (ai.startDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.startDate)) setStartDate(ai.startDate);
+          if (typeof ai.detractionDays === 'number') {
+            setDetractionMode('days');
+            setDetractionDaysInput(String(ai.detractionDays));
+          }
+          if (typeof ai.workDays === 'number') setWorkDays(String(ai.workDays));
+          if (typeof ai.studyHours === 'number') setStudyHours(String(ai.studyHours));
+          if (typeof ai.booksRead === 'number') setBooksRead(String(ai.booksRead));
+          if (ai.progressionId) setProgressionId(ai.progressionId);
+          if (ai.paroleId) setParoleId(ai.paroleId);
+        }}
+      />
+
       {/* Barra de ações da Calculadora Penal */}
       <div className="no-print flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">

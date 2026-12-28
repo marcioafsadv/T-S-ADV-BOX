@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { parseLocalDate, toDateKey } from '@/lib/businessDays';
+import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
+import type { CivelExtractedData } from '@/lib/calculatorAiTypes';
 import type { CalculationParams, CalculationRecord } from '@/lib/types';
 
 const STORAGE_KEY = 'ts_advbox_value_calculations_v1';
@@ -418,6 +420,35 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
           </button>
         </div>
       </div>
+
+      {/* Card de Leitura Automática de Sentença / Acórdão com IA */}
+      <AiDocumentExtractorCard<CivelExtractedData>
+        area="civel"
+        title="Ler Sentença ou Acórdão Cível com IA"
+        subtitle="Anexe o PDF, DOCX ou foto da sentença/acórdão (ou cole o dispositivo) para preencher automaticamente valor da condenação, correção monetária e juros."
+        placeholderText="Cole aqui o dispositivo da sentença ou acórdão cível (ex.: Condeno o réu ao pagamento de R$ 15.000,00 corrigidos pelo IPCA-E desde 10/03/2025 e juros de 1% a.m. desde a citação...)"
+        onExtracted={(ai) => {
+          setParams((prev) => ({
+            ...prev,
+            label: ai.label || prev.label,
+            principal: typeof ai.principal === 'number' && ai.principal > 0 ? ai.principal : prev.principal,
+            startDate: ai.startDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.startDate) ? ai.startDate : prev.startDate,
+            interestStartDate:
+              ai.interestStartDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.interestStartDate)
+                ? ai.interestStartDate
+                : ai.startDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.startDate)
+                  ? ai.startDate
+                  : prev.interestStartDate,
+            indexMode: ai.indexMode || prev.indexMode,
+            interestRatePct:
+              typeof ai.interestRatePct === 'number' ? ai.interestRatePct : prev.interestRatePct,
+            applyArt523Fine:
+              typeof ai.applyArt523Fine === 'boolean' ? ai.applyArt523Fine : prev.applyArt523Fine,
+            applyArt523Fees:
+              typeof ai.applyArt523Fees === 'boolean' ? ai.applyArt523Fees : prev.applyArt523Fees,
+          }));
+        }}
+      />
 
       {/* 4 KPIs */}
       <div className="no-print grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

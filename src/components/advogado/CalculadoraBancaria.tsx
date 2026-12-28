@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { parseMoneyInput } from '@/lib/retainerPlans';
 import { toDateKey } from '@/lib/businessDays';
+import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
+import type { BancariaExtractedData } from '@/lib/calculatorAiTypes';
 
 type BankingModalityId =
   | 'BACEN_VEICULOS'
@@ -245,22 +247,22 @@ export default function CalculadoraBancaria() {
     }
   };
 
-  const handleFetchBacenRate = async () => {
+  const fetchBacenRateFor = async (targetModality: BankingModalityId, targetDate: string) => {
     setLoadingBacen(true);
     setBacenMsg('');
     try {
-      const base = new Date(`${contractDate}T12:00:00`);
+      const base = new Date(`${targetDate}T12:00:00`);
       const startWin = new Date(base.getFullYear(), base.getMonth() - 2, 1);
       const endWin = new Date(base.getFullYear(), base.getMonth() + 1, 28);
       const res = await fetch(
-        `/api/bcb/indices?index=${encodeURIComponent(modality)}&start=${toDateKey(startWin)}&end=${toDateKey(endWin)}`
+        `/api/bcb/indices?index=${encodeURIComponent(targetModality)}&start=${toDateKey(startWin)}&end=${toDateKey(endWin)}`
       );
       const data = await res.json();
       if (!res.ok || !data.rates) {
         throw new Error(data.error || 'Série indisponível para a data selecionada.');
       }
       const keys = Object.keys(data.rates).sort();
-      const targetKey = contractDate.slice(0, 7);
+      const targetKey = targetDate.slice(0, 7);
       const chosenKey = data.rates[targetKey] !== undefined ? targetKey : keys[keys.length - 1];
       if (!chosenKey || data.rates[chosenKey] === undefined) {
         throw new Error('Banco Central ainda não divulgou a taxa média para essa competência.');
@@ -277,6 +279,10 @@ export default function CalculadoraBancaria() {
     } finally {
       setLoadingBacen(false);
     }
+  };
+
+  const handleFetchBacenRate = async () => {
+    await fetchBacenRateFor(modality, contractDate);
   };
 
   const result = useMemo(() => {
@@ -402,6 +408,47 @@ export default function CalculadoraBancaria() {
 
   return (
     <div className="space-y-5">
+      {/* Card de Leitura Automática de Contrato / CCB com IA */}
+      <AiDocumentExtractorCard<BancariaExtractedData>
+        area="bancaria"
+        title="Ler Contrato de Financiamento / Empréstimo (CCB) com IA"
+        subtitle="Anexe o PDF ou foto da CCB/contrato bancário para extrair valor financiado, juros mensais, parcelas, tarifas embutidas (TAC/Prestamista) e buscar automaticamente a Taxa Média BACEN da data."
+        placeholderText="Cole aqui o quadro resumo da CCB / contrato bancário (ex.: Valor financiado R$ 52.000,00, 48 parcelas, taxa 3,15% a.m., Seguro Prestamista R$ 1.890,00, assinatura em 15/06/2025...)"
+        onExtracted={(ai) => {
+          const nextModality = ai.modality || modality;
+          const nextDate =
+            ai.contractDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.contractDate)
+              ? ai.contractDate
+              : contractDate;
+          if (ai.caseLabel) setCaseLabel(ai.caseLabel);
+          if (ai.modality) setModality(ai.modality);
+          if (ai.contractSystem) {
+            setContractSystem(ai.contractSystem);
+            setRevisedSystem(ai.contractSystem);
+          }
+          if (typeof ai.principal === 'number' && ai.principal > 0) {
+            setPrincipalInput(String(ai.principal));
+          }
+          if (typeof ai.abusiveFees === 'number') {
+            setAbusiveFeesInput(String(ai.abusiveFees));
+          }
+          if (typeof ai.months === 'number' && ai.months > 0) {
+            setMonthsInput(String(ai.months));
+          }
+          if (typeof ai.paidInstallments === 'number' && ai.paidInstallments >= 0) {
+            setPaidInstallmentsInput(String(ai.paidInstallments));
+          }
+          if (typeof ai.contractRate === 'number' && ai.contractRate > 0) {
+            setContractRateInput(ai.contractRate.toFixed(2));
+          }
+          if (ai.contractDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.contractDate)) {
+            setContractDate(ai.contractDate);
+          }
+          // Já puxa a taxa média oficial do Banco Central na data do contrato!
+          void fetchBacenRateFor(nextModality, nextDate);
+        }}
+      />
+
       {/* Barra de ações */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
