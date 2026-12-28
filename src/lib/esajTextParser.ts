@@ -119,23 +119,26 @@ function isEprocNoiseLine(line: string): boolean {
   if (!t) return true;
   // NUNCA descarta uma linha que contenha uma parte do eproc (CPF/CNPJ - Pessoa Física/Jurídica) ou nº CNJ
   if (/\(\s*[\d./-]{11,18}\s*\)\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)/i.test(t)) return false;
-  if (/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/.test(t)) return false;
+  if (/(?<!\d)\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}(?!\d)/.test(t)) return false;
   return EPROC_UI_NOISE_RE.test(t);
 }
 
 function cleanPartyCell(raw: string): string {
   // Remove ruído de ícones/tooltips do eproc
   let cut = stripInlineEprocNoise(raw);
-  // Remove linhas de advogado ("Advogado: ...", "Advogada: ...", "Defensor ...")
-  cut = cut.split(/\bAdvogad[oa]s?\s*:|\bDefensor(?:a)?\s*(?:P[uú]blic[oa])?\s*:|\bOAB\s*:/i)[0];
-  // Remove sufixo do eproc: "( 18.325.147/0001-17 ) - Pessoa Jurídica" ou "( 335.973.138-78 ) - Pessoa Física"
+  // Remove linhas de advogado ("Advogado: ...", "Advogada: ...", "Defensor ...", "Tipo de Usuário: ADVOGADO")
+  cut = cut.split(
+    /\bAdvogad[oa]s?\s*:|\bDefensor(?:a)?\s*(?:P[uú]blic[oa])?\s*:|\bOAB\s*:|\bTipo\s+de\s+Usu[aá]rio\s*:/i
+  )[0];
+  // Remove sufixo do eproc e tudo o que vier colado depois dele (ex.: primeiro advogado na mesma linha):
+  // "( 18.325.147/0001-17 ) - Pessoa Jurídica ANTONIO WASHINGTON... SP432030 Tipo de Usuário: ADVOGADO"
   cut = cut.replace(
-    /\(\s*[\d./-]{11,18}\s*\)\s*(?:-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica))?/gi,
+    /\(\s*[\d./-]{11,18}\s*\)\s*(?:-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica))?.*$/i,
     ''
   );
   // Remove sufixo PJe: "- CPF: 000.000.000-00 (AUTOR)" ou "- CNPJ: ..."
   cut = cut.replace(/\s*-\s*(?:CPF|CNPJ)\s*:\s*[\d./-]+.*$/i, '');
-  cut = cut.replace(/\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)\s*$/i, '');
+  cut = cut.replace(/\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica).*$/i, '');
   // Remove pontuações soltas nas pontas (ex.: "- DJE" ou "- ")
   return cut.replace(/^[-–—:,;\s]+/, '').replace(/\s+/g, ' ').replace(/[-–—:,;\s]+$/, '').trim();
 }
@@ -144,7 +147,10 @@ function isLawyerOrNoiseLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed || trimmed.length < 3) return true;
   if (isEprocNoiseLine(trimmed)) return true;
-  // Linha de advogado no eproc: contém código OAB ("SP385787", "SP432030", "OAB/SP 385787")
+  // Linha de advogado no eproc: "Tipo de Usuário: ADVOGADO" ou código OAB ("SP385787", "SP432030", "OAB/SP 385787")
+  if (/Tipo\s+de\s+Usu[aá]rio\s*:\s*ADVOGADO/i.test(trimmed)) {
+    return true;
+  }
   if (/\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\b/i.test(trimmed)) {
     return true;
   }
@@ -338,13 +344,15 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
         ? 'esaj'
         : 'generico';
 
-  // 1. Número CNJ (formatado ou 20 dígitos após "Nº do processo")
-  const cnjMatch = text.match(/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/);
-  let processNumber = cnjMatch ? formatCnjMask(cnjMatch[0]) : null;
-  if (!processNumber) {
-    const rawCnj = text.match(/n[º°o]?\s*do\s*processo[\s:\t\n]*(\d{20})\b/i);
-    if (rawCnj) processNumber = formatCnjMask(rawCnj[1]);
-  }
+  // 1. Número CNJ (prioriza o nº logo após "Nº do processo", mesmo colado sem espaço como "Nº do processo4032927-...",
+  // evitando capturar um processo relacionado mais abaixo na tela do eproc!)
+  const labeledCnj = text.match(
+    /n[º°o]?\s*do\s*processo[\s:\t\n]*(\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}|\d{20})(?!\d)/i
+  );
+  const cnjMatch = labeledCnj
+    ? labeledCnj
+    : text.match(/(?<!\d)(\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4})(?!\d)/);
+  const processNumber = cnjMatch ? formatCnjMask(cnjMatch[1]) : null;
 
   // Helper A: pares tabulares do eproc/PJe onde linha i tem cabeçalhos separados por \t e linha i+1 tem os valores correspondentes
   const tabularFields = new Map<string, string>();
@@ -438,9 +446,12 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
   const passiveList: string[] = [];
 
   const pushUnique = (target: string[], rawName: string) => {
+    const hasEprocPartySig = /\(\s*[\d./-]{11,18}\s*\)\s*-\s*Pessoa\s+(?:F[ií]sica|Jur[ií]dica)/i.test(
+      rawName
+    );
     const cleaned = cleanPartyCell(rawName);
     if (!cleaned || cleaned.length < 2) return;
-    if (isLawyerOrNoiseLine(rawName) || isLawyerOrNoiseLine(cleaned)) return;
+    if ((!hasEprocPartySig && isLawyerOrNoiseLine(rawName)) || isLawyerOrNoiseLine(cleaned)) return;
     if (/^(exequente|executado|autor|r[ée]u|requerente|requerido|reclamante|reclamado|partes e representantes|informa[çc][õo]es adicionais|a[çc][õo]es|eventos)$/i.test(cleaned)) {
       return;
     }
@@ -450,20 +461,38 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
   const roleLabels =
     '(?:Autor(?:a)?|Reqte|Requerente|Exeqte|Exequente|Reclamante|Impetrante|Apelante|Agravante|Embargante|Querelante|Inventariante|Polo Ativo|R[ée]u|R[ée]|Reqd[oa]|Requerid[oa]|Exectd[oa]|Executad[oa]|Reclamad[oa]|Impetrad[oa]|Apelad[oa]|Agravad[oa]|Embargad[oa]|Averiguad[oa]|Indiciad[oa]|Investigad[oa]|Acusad[oa]|Denunciad[oa]|Infrator(?:a)?|Querelad[oa]|Esp[óo]lio|Polo Passivo)';
 
-  // 2A. Tabela 2 colunas do eproc: cabeçalho "EXEQUENTE\tEXECUTADO" (ou "AUTOR\tRÉU" etc.)
-  // No Chrome/Edge, quando a célula esquerda tem várias linhas (parte + advogados), o \t aparece
-  // entre a última linha da coluna esquerda e a primeira linha da coluna direita!
+  // 2A. Tabela 2 colunas do eproc: cabeçalho "EXEQUENTE\tEXECUTADO" (1 linha com tab) OU
+  // cabeçalho empilhado em 2 linhas consecutivas ("EXEQUENTE\nEXECUTADO", formato real do Ctrl+A no eproc TJSP).
   const stopSectionRe =
     /^(?:informa[çc][õo]es\s+adicionais|a[çc][õo]es\b|eventos\b|movimenta[çc][õo]es\b|processos\s+relacionados|documentos\b|peti[çc][õo]es\b)/i;
+  const soloRoleRe = new RegExp(`^${roleLabels}$`, 'i');
 
   for (let i = 0; i < rawLines.length; i++) {
     const row = rawLines[i].trim();
-    if (!row.includes('\t')) continue;
-    const cols = row.split('\t').map((c) => c.trim().replace(/:$/, '')).filter(Boolean);
-    if (cols.length === 2 && isActiveRole(cols[0]) && isPassiveRole(cols[1])) {
+    let bodyStartIdx = -1;
+
+    if (row.includes('\t')) {
+      const cols = row.split('\t').map((c) => c.trim().replace(/:$/, '')).filter(Boolean);
+      if (cols.length === 2 && isActiveRole(cols[0]) && isPassiveRole(cols[1])) {
+        bodyStartIdx = i + 1;
+      }
+    } else if (i + 1 < rawLines.length) {
+      const firstRole = row.replace(/:$/, '').trim();
+      const secondRole = rawLines[i + 1].trim().replace(/:$/, '').trim();
+      if (
+        soloRoleRe.test(firstRole) &&
+        soloRoleRe.test(secondRole) &&
+        isActiveRole(firstRole) &&
+        isPassiveRole(secondRole)
+      ) {
+        bodyStartIdx = i + 2;
+      }
+    }
+
+    if (bodyStartIdx !== -1) {
       // Coleta todas as linhas da tabela de partes até a próxima seção do eproc
       const bodyLines: string[] = [];
-      for (let j = i + 1; j < rawLines.length; j++) {
+      for (let j = bodyStartIdx; j < rawLines.length; j++) {
         const probe = rawLines[j].trim();
         if (!probe) continue;
         if (stopSectionRe.test(probe)) break;
@@ -503,12 +532,37 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
         const found: string[] = [];
         const matches = chunk.matchAll(new RegExp(EPROC_PARTY_SIG_RE.source, 'gi'));
         for (const m of matches) {
-          const cleaned = cleanPartyCell(m[1]);
+          let rawCandidate = m[1];
+          // Caso um advogado tenha ficado colado ANTES da 2ª parte na mesma linha
+          rawCandidate = rawCandidate
+            .replace(/^.*Tipo\s+de\s+Usu[aá]rio\s*:\s*ADVOGADO\s*/i, '')
+            .replace(
+              /^.*\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\s+/i,
+              ''
+            );
+          const cleaned = cleanPartyCell(rawCandidate);
           if (cleaned && cleaned.length >= 2 && !isLawyerOrNoiseLine(cleaned) && !found.includes(cleaned)) {
             found.push(cleaned);
           }
         }
         return found;
+      };
+
+      // Verifica se uma linha com parte assinada também termina com um advogado colado logo após "- Pessoa Física/Jurídica"
+      const hasTrailingLawyerAfterParty = (line: string): boolean => {
+        let lastEnd = -1;
+        for (const m of line.matchAll(new RegExp(EPROC_PARTY_SIG_RE.source, 'gi'))) {
+          lastEnd = (m.index ?? 0) + m[0].length;
+        }
+        if (lastEnd < 0) return false;
+        const tail = line.slice(lastEnd).trim();
+        if (!tail) return false;
+        return (
+          /Tipo\s+de\s+Usu[aá]rio\s*:\s*ADVOGADO/i.test(tail) ||
+          /\b(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*\d{4,7}[A-Z]?\b/i.test(
+            tail
+          )
+        );
       };
 
       const allSignedParties = extractSignedParties(bodyRaw);
@@ -546,14 +600,29 @@ export function parseEsajClipboardText(rawText: string): ParsedEsajProcess {
           }
         } else {
           // Sem tab nas linhas das partes: separa pelo bloco de advogados entre polo ativo e polo passivo
+          // (incluindo o caso real do eproc em que o 1º advogado vem colado na mesma linha após "- Pessoa Jurídica/Física")
           let seenLawyerAfterActive = false;
           for (const bl of normalizedBodyLines) {
             const signedOnLine = extractSignedParties(bl);
             if (signedOnLine.length > 0) {
-              signedOnLine.forEach((p) => {
-                if (!seenLawyerAfterActive) pushUnique(activeList, p);
-                else pushUnique(passiveList, p);
-              });
+              if (
+                signedOnLine.length === 2 &&
+                activeList.length === 0 &&
+                passiveList.length === 0 &&
+                !seenLawyerAfterActive
+              ) {
+                pushUnique(activeList, signedOnLine[0]);
+                pushUnique(passiveList, signedOnLine[1]);
+                seenLawyerAfterActive = true;
+              } else {
+                signedOnLine.forEach((p) => {
+                  if (!seenLawyerAfterActive) pushUnique(activeList, p);
+                  else pushUnique(passiveList, p);
+                });
+                if (!seenLawyerAfterActive && activeList.length > 0 && hasTrailingLawyerAfterParty(bl)) {
+                  seenLawyerAfterActive = true;
+                }
+              }
             } else if (isLawyerOrNoiseLine(bl) && activeList.length > 0) {
               seenLawyerAfterActive = true;
             }
