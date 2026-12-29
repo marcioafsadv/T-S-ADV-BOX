@@ -13,56 +13,102 @@ import {
   X,
   Trash2,
   RotateCcw,
+  Plus,
+  ChevronDown,
+  ChevronUp,
+  ShieldCheck,
+  Scale,
+  Percent,
+  Calendar,
+  Wallet,
+  Play,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
-import { parseLocalDate, toDateKey } from '@/lib/businessDays';
 import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
+import CivelCopilotChat, {
+  type CopilotChatMessage,
+  type CopilotFileHash,
+} from '@/components/advogado/CivelCopilotChat';
 import type { CivelExtractedData } from '@/lib/calculatorAiTypes';
+import {
+  applyCopilotPlanToCivelState,
+  buildEmptyCivelFormState,
+  type CivelCopilotPlan,
+  type CivelFieldOrigin,
+  type CivelFormState,
+  type CivelIndexMode,
+  type CivelPenaltyBaseMode,
+  type CivelTitleType,
+} from '@/lib/civel/schema';
+import {
+  buildCivelPetitionSummary,
+  calculateCivelExecution,
+  computeTextSha256,
+  formatCentsBRL,
+  formatIsoDateBr,
+} from '@/lib/civel/calculatorEngine';
 import type { CalculationParams, CalculationRecord } from '@/lib/types';
 
 const STORAGE_KEY = 'ts_advbox_value_calculations_v1';
-const MONTH_SHORT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
-
-function formatCurrency(val: number): string {
-  return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-}
 
 function formatPct(val: number): string {
   return `${val.toFixed(2).replace('.', ',')}%`;
 }
 
-function safeDateBr(iso?: string | null): string {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '—';
-  return parseLocalDate(iso).toLocaleDateString('pt-BR');
+function OriginBadge({ origin }: { origin?: CivelFieldOrigin }) {
+  if (!origin) return null;
+  if (origin === 'ia') {
+    return (
+      <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+        IA
+      </span>
+    );
+  }
+  if (origin === 'revisar') {
+    return (
+      <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300">
+        Revisar
+      </span>
+    );
+  }
+  return (
+    <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-500">
+      Manual
+    </span>
+  );
 }
 
-function buildDefaultParams(): CalculationParams {
+function hydrateFromLegacyOrV2Params(raw: unknown): CivelFormState {
+  const empty = buildEmptyCivelFormState();
+  if (!raw || typeof raw !== 'object') return empty;
+  const obj = raw as Record<string, unknown>;
+  if ('baseAmount' in obj && 'correctionStartDate' in obj) {
+    return {
+      ...empty,
+      ...(obj as unknown as Partial<CivelFormState>),
+      subItems: Array.isArray(obj.subItems) ? (obj.subItems as CivelFormState['subItems']) : [],
+      payments: Array.isArray(obj.payments) ? (obj.payments as CivelFormState['payments']) : [],
+    };
+  }
+  // Retrocompatibilidade com registros salvos antes da v2
+  const legacy = raw as Partial<CalculationParams>;
   return {
-    label: '',
-    principal: 0,
-    startDate: '',
-    endDate: toDateKey(new Date()),
-    indexMode: 'manual',
-    monthlyRatePct: 0,
-    interestRatePct: 1.0,
-    interestStartDate: '',
-    applyArt523Fine: false,
-    applyArt523Fees: false,
-    contractFeePct: 30,
+    ...empty,
+    label: legacy.label || '',
+    baseAmount: Number(legacy.principal) || 0,
+    correctionStartDate: legacy.startDate || '',
+    interestStartDate: legacy.interestStartDate || legacy.startDate || '',
+    liquidationDate: legacy.endDate || empty.liquidationDate,
+    indexMode: (legacy.indexMode as CivelIndexMode) || 'manual',
+    monthlyFallbackRatePct: Number(legacy.monthlyRatePct) || 0,
+    interestRatePct: Number(legacy.interestRatePct) || 1.0,
+    applyArt523Fine: Boolean(legacy.applyArt523Fine),
+    applyArt523Fees: Boolean(legacy.applyArt523Fees),
+    contractFeePct: Number(legacy.contractFeePct ?? 30),
   };
 }
 
-interface MonthMemoryRow {
-  competence: string;
-  monthKey: string;
-  ratePct: number | null;
-  factor: number;
-  correctedPrincipal: number;
-  interestPctAccum: number;
-  interestValue: number;
-  subtotal: number;
-  source: 'base' | 'bcb' | 'manual';
-}
+type SectionKey = 'A' | 'B' | 'C' | 'D' | 'E';
 
 export default function CalculadoraAtualizacao({
   embedded = false,
@@ -71,24 +117,65 @@ export default function CalculadoraAtualizacao({
   embedded?: boolean;
   initialCalculoId?: string | null;
 }) {
-  const [params, setParams] = useState<CalculationParams>(() => buildDefaultParams());
+  const [state, setState] = useState<CivelFormState>(() => buildEmptyCivelFormState());
+  const [fieldOrigins, setFieldOrigins] = useState<Record<string, CivelFieldOrigin>>({});
+  const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
+    A: true,
+    B: true,
+    C: true,
+    D: false,
+    E: true,
+  });
+
+  // BCB
   const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
   const [loadingBcb, setLoadingBcb] = useState(false);
   const [bcbStatusMsg, setBcbStatusMsg] = useState('');
 
+  // Copiloto Chat + Premissas + Auditoria
+  const [chatMessages, setChatMessages] = useState<CopilotChatMessage[]>([]);
+  const [assumptions, setAssumptions] = useState<string[]>([]);
+  const [fileHashes, setFileHashes] = useState<CopilotFileHash[]>([]);
+  const [auditHash, setAuditHash] = useState<string | null>(null);
+  const [generatedAt, setGeneratedAt] = useState<string | null>(null);
+
+  // Sub-rubrica & Abatimento inputs rápidos
+  const [newSubLabel, setNewSubLabel] = useState('');
+  const [newSubAmount, setNewSubAmount] = useState('');
+  const [newPayDate, setNewPayDate] = useState('');
+  const [newPayAmount, setNewPayAmount] = useState('');
+  const [newPayDesc, setNewPayDesc] = useState('');
+
+  // Histórico e ações
   const [history, setHistory] = useState<CalculationRecord[]>([]);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
   const [showHistory, setShowHistory] = useState(false);
   const [copied, setCopied] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
 
-  const handleResetCalculation = () => {
-    setParams(buildDefaultParams());
-    setBcbRates({});
-    setBcbStatusMsg('');
+  const toggleSection = (key: SectionKey) =>
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  const patchField = <K extends keyof CivelFormState>(key: K, value: CivelFormState[K]) => {
+    setState((prev) => ({ ...prev, [key]: value }));
+    setFieldOrigins((prev) => ({ ...prev, [String(key)]: 'manual' }));
   };
 
+  const handleResetCalculation = () => {
+    setState(buildEmptyCivelFormState());
+    setFieldOrigins({});
+    setBcbRates({});
+    setBcbStatusMsg('');
+    setChatMessages([]);
+    setAssumptions([]);
+    setFileHashes([]);
+    setAuditHash(null);
+    setGeneratedAt(null);
+  };
+
+  // Carrega histórico (e abre apenas se initialCalculoId explícito for informado)
   useEffect(() => {
+    let cancelled = false;
     const loadHistory = async () => {
       let loaded: CalculationRecord[] = [];
       if (isSupabaseConfigured) {
@@ -99,6 +186,7 @@ export default function CalculadoraAtualizacao({
             .order('created_at', { ascending: false })
             .limit(30);
           if (error) throw error;
+          if (cancelled) return;
           setStorageMode('supabase');
           loaded = (data || []).map((r: Record<string, unknown>) => ({
             id: String(r.id),
@@ -112,13 +200,16 @@ export default function CalculadoraAtualizacao({
           setHistory(loaded);
           if (initialCalculoId) {
             const explicit = loaded.find((item) => item.id === initialCalculoId);
-            if (explicit?.params) setParams(explicit.params);
+            if (explicit?.params) {
+              setState(hydrateFromLegacyOrV2Params(explicit.params));
+            }
           }
           return;
         } catch {
           // fallback local
         }
       }
+      if (cancelled) return;
       setStorageMode('local');
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -127,7 +218,9 @@ export default function CalculadoraAtualizacao({
           setHistory(loaded);
           if (initialCalculoId) {
             const explicit = loaded.find((item) => item.id === initialCalculoId);
-            if (explicit?.params) setParams(explicit.params);
+            if (explicit?.params) {
+              setState(hydrateFromLegacyOrV2Params(explicit.params));
+            }
           }
         }
       } catch {
@@ -135,297 +228,207 @@ export default function CalculadoraAtualizacao({
       }
     };
     void loadHistory();
+    return () => {
+      cancelled = true;
+    };
   }, [initialCalculoId]);
 
-  const handleFetchBcb = async (indexName: CalculationParams['indexMode']) => {
+  const handleFetchBcb = async (
+    indexName: CivelIndexMode,
+    startOverride?: string,
+    endOverride?: string
+  ) => {
+    const startDate = startOverride ?? state.correctionStartDate;
+    const endDate = endOverride ?? state.liquidationDate;
     if (indexName === 'manual') {
       setBcbRates({});
       setBcbStatusMsg('');
+      return;
+    }
+    if (!startDate || !endDate) {
+      setBcbStatusMsg('Informe o marco inicial de correção e a data de liquidação para consultar o Banco Central.');
       return;
     }
     setLoadingBcb(true);
     setBcbStatusMsg('');
     try {
       const res = await fetch(
-        `/api/bcb/indices?index=${encodeURIComponent(indexName)}&start=${encodeURIComponent(params.startDate)}&end=${encodeURIComponent(params.endDate)}`
+        `/api/bcb/indices?index=${encodeURIComponent(indexName)}&start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}`
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro ao buscar índices.');
       setBcbRates(data.rates || {});
       setBcbStatusMsg(
-        `${data.count || 0} competências oficiais de ${indexName} carregadas do Banco Central (meses ainda não divulgados usam o percentual de fallback).`
+        `${data.count || 0} competências oficiais de ${indexName} carregadas do Banco Central.`
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setBcbStatusMsg(`Aviso: ${msg} — mantendo taxa manual como fallback.`);
+      setBcbStatusMsg(`Aviso BCB: ${msg} — mantendo taxa fallback.`);
     } finally {
       setLoadingBcb(false);
     }
   };
 
-  // Motor de Cálculo Jurídico Mês a Mês
-  const result = useMemo(() => {
-    const principal = Math.max(0, Number(params.principal) || 0);
-    const rows: MonthMemoryRow[] = [];
-    const msPerDay = 24 * 60 * 60 * 1000;
+  // Motor determinístico (centavos inteiros)
+  const result = useMemo(() => calculateCivelExecution(state, bcbRates), [state, bcbRates]);
 
-    if (!params.startDate || !params.endDate || principal <= 0) {
-      return {
-        rows,
-        factor: 1,
-        correctedPrincipal: principal,
-        correctionAmount: 0,
-        correctionPct: 0,
-        interestMonths: 0,
-        interestPct: 0,
-        interestAmount: 0,
-        subtotal: principal,
-        art523Fine: 0,
-        art523Fees: 0,
-        totalDue: principal,
-        clientCredit: principal,
-        contractFees: 0,
-        officeTotal: 0,
-        clientNet: principal,
-      };
-    }
+  const chatInstructionsLog = useMemo(
+    () => chatMessages.filter((m) => m.role === 'user').map((m) => m.text),
+    [chatMessages]
+  );
 
-    const start = parseLocalDate(params.startDate);
-    const end = parseLocalDate(params.endDate);
-    const intStart = parseLocalDate(params.interestStartDate || params.startDate);
-
-    if (end < start) {
-      return {
-        rows,
-        factor: 1,
-        correctedPrincipal: principal,
-        correctionAmount: 0,
-        correctionPct: 0,
-        interestMonths: 0,
-        interestPct: 0,
-        interestAmount: 0,
-        subtotal: principal,
-        art523Fine: 0,
-        art523Fees: 0,
-        totalDue: principal,
-        clientCredit: principal,
-        contractFees: 0,
-        officeTotal: 0,
-        clientNet: principal,
-      };
-    }
-
-    // Linha base
-    rows.push({
-      competence: `${start.toLocaleDateString('pt-BR')} • base`,
-      monthKey: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}`,
-      ratePct: null,
-      factor: 1,
-      correctedPrincipal: principal,
-      interestPctAccum: 0,
-      interestValue: 0,
-      subtotal: principal,
-      source: 'base',
+  const handleGenerateFinalCalculation = async () => {
+    const payload = JSON.stringify({
+      state,
+      totalDueCents: result.totalDueCents,
+      clientNetCents: result.clientNetCents,
+      fileHashes: fileHashes.map((f) => f.sha256),
+      chatInstructions: chatInstructionsLog,
     });
+    const hash = await computeTextSha256(payload);
+    setAuditHash(hash);
+    setGeneratedAt(new Date().toLocaleString('pt-BR'));
+  };
 
-    let factor = 1;
-    let cursorYear = start.getFullYear();
-    let cursorMonth = start.getMonth() + 1; // começa no mês seguinte à data base
-    if (cursorMonth > 11) {
-      cursorMonth = 0;
-      cursorYear += 1;
+  const handleApplyCopilotPlan = (
+    plan: CivelCopilotPlan,
+    options: { forceApplyAfterReview?: boolean; messageId: string }
+  ) => {
+    const outcome = applyCopilotPlanToCivelState(state, fieldOrigins, plan, {
+      forceApplyAfterReview: options.forceApplyAfterReview,
+    });
+    if (!outcome.applied) {
+      return { applied: false, blockedByConflict: outcome.blockedByConflict, changedCount: 0 };
     }
 
-    const endYear = end.getFullYear();
-    const endMonth = end.getMonth();
-    let safety = 0;
-
-    while ((cursorYear < endYear || (cursorYear === endYear && cursorMonth <= endMonth)) && safety < 360) {
-      safety += 1;
-      const monthKey = `${cursorYear}-${String(cursorMonth + 1).padStart(2, '0')}`;
-      const isLastMonth = cursorYear === endYear && cursorMonth === endMonth;
-      const daysInMonth = new Date(cursorYear, cursorMonth + 1, 0).getDate();
-      const refDate = isLastMonth ? end : new Date(cursorYear, cursorMonth, daysInMonth);
-
-      const useBcb = params.indexMode !== 'manual' && bcbRates[monthKey] !== undefined;
-      const rawMonthRate = useBcb ? bcbRates[monthKey] : Number(params.monthlyRatePct) || 0;
-      // Pró-rata no último mês se não fechar o mês inteiro
-      const effectiveRate = isLastMonth ? rawMonthRate * (end.getDate() / daysInMonth) : rawMonthRate;
-
-      factor *= 1 + effectiveRate / 100;
-      const corrected = principal * factor;
-
-      // Juros simples pró-rata a partir de interestStartDate até refDate
-      let interestMonths = 0;
-      if (refDate > intStart) {
-        const diffDays = Math.max(0, Math.round((refDate.getTime() - intStart.getTime()) / msPerDay));
-        interestMonths = diffDays / 30;
-      }
-      const interestPctAccum = interestMonths * (Number(params.interestRatePct) || 0);
-      const interestValue = corrected * (interestPctAccum / 100);
-
-      rows.push({
-        competence: `${MONTH_SHORT[cursorMonth]}/${cursorYear}`,
-        monthKey,
-        ratePct: rawMonthRate,
-        factor,
-        correctedPrincipal: corrected,
-        interestPctAccum,
-        interestValue,
-        subtotal: corrected + interestValue,
-        source: useBcb ? 'bcb' : 'manual',
-      });
-
-      cursorMonth += 1;
-      if (cursorMonth > 11) {
-        cursorMonth = 0;
-        cursorYear += 1;
-      }
+    setState(outcome.nextState);
+    setFieldOrigins(outcome.nextOrigins);
+    if (plan.assumptions && plan.assumptions.length > 0) {
+      setAssumptions((prev) => Array.from(new Set([...prev, ...plan.assumptions])));
     }
-
-    const correctedPrincipal = principal * factor;
-    const correctionAmount = correctedPrincipal - principal;
-    const correctionPct = (factor - 1) * 100;
-
-    const totalInterestDays = end > intStart ? Math.max(0, Math.round((end.getTime() - intStart.getTime()) / msPerDay)) : 0;
-    const interestMonths = totalInterestDays / 30;
-    const interestPct = interestMonths * (Number(params.interestRatePct) || 0);
-    const interestAmount = correctedPrincipal * (interestPct / 100);
-
-    const subtotal = correctedPrincipal + interestAmount;
-    const art523Fine = params.applyArt523Fine ? subtotal * 0.1 : 0;
-    const art523Fees = params.applyArt523Fees ? subtotal * 0.1 : 0;
-    const totalDue = subtotal + art523Fine + art523Fees;
-
-    // Prestação de contas: Crédito do cliente = subtotal + multa art. 523 (honorários art. 523 são do advogado)
-    const clientCredit = subtotal + art523Fine;
-    const contractFees = clientCredit * ((Number(params.contractFeePct) || 0) / 100);
-    const officeTotal = contractFees + art523Fees;
-    const clientNet = clientCredit - contractFees;
-
+    // Abre automaticamente a seção D se vieram abatimentos
+    if (outcome.nextState.payments.length > 0) {
+      setOpenSections((prev) => ({ ...prev, D: true }));
+    }
+    if (
+      outcome.nextState.indexMode !== 'manual' &&
+      outcome.nextState.correctionStartDate &&
+      outcome.nextState.liquidationDate
+    ) {
+      void handleFetchBcb(
+        outcome.nextState.indexMode,
+        outcome.nextState.correctionStartDate,
+        outcome.nextState.liquidationDate
+      );
+    }
     return {
-      rows,
-      factor,
-      correctedPrincipal,
-      correctionAmount,
-      correctionPct,
-      interestMonths,
-      interestPct,
-      interestAmount,
-      subtotal,
-      art523Fine,
-      art523Fees,
-      totalDue,
-      clientCredit,
-      contractFees,
-      officeTotal,
-      clientNet,
+      applied: true,
+      blockedByConflict: false,
+      changedCount: outcome.changedFields.length,
     };
-  }, [params, bcbRates]);
+  };
 
-  const plainSummary = useMemo(() => {
-    const startFmt = safeDateBr(params.startDate);
-    const endFmt = safeDateBr(params.endDate);
-    const idxDesc =
-      params.indexMode === 'manual'
-        ? `${params.monthlyRatePct}% a.m. (manual)`
-        : `${params.indexMode} (Banco Central / fallback ${params.monthlyRatePct}% a.m.)`;
-
-    return [
-      'TORRES & SILVA ADVOGADOS — MEMÓRIA DE CÁLCULO E ATUALIZAÇÃO',
-      params.label ? `Referência: ${params.label}` : '',
-      `Período: ${startFmt} a ${endFmt} | Índice: ${idxDesc}`,
-      '',
-      `Valor principal: ${formatCurrency(params.principal)}`,
-      `Correção monetária (${formatPct(result.correctionPct)}): ${formatCurrency(result.correctionAmount)}`,
-      `Principal corrigido (fator ${result.factor.toFixed(6)}): ${formatCurrency(result.correctedPrincipal)}`,
-      `Juros de mora simples (${formatPct(result.interestPct)} em ${result.interestMonths.toFixed(2)} meses): ${formatCurrency(result.interestAmount)}`,
-      `Subtotal (corrigido + juros): ${formatCurrency(result.subtotal)}`,
-      params.applyArt523Fine ? `Multa art. 523, §1º CPC (10%): ${formatCurrency(result.art523Fine)}` : '',
-      params.applyArt523Fees ? `Honorários art. 523, §1º CPC (10%): ${formatCurrency(result.art523Fees)}` : '',
-      `TOTAL DEVIDO: ${formatCurrency(result.totalDue)}`,
-      '',
-      'PRESTAÇÃO DE CONTAS / REPASSE',
-      `Crédito do cliente (subtotal + multa): ${formatCurrency(result.clientCredit)}`,
-      `Honorários contratuais (${params.contractFeePct}%): - ${formatCurrency(result.contractFees)}`,
-      params.applyArt523Fees ? `Honorários sucumbenciais/cumprimento art. 523 (do advogado): ${formatCurrency(result.art523Fees)}` : '',
-      `Total do escritório: ${formatCurrency(result.officeTotal)}`,
-      `REPASSE LÍQUIDO AO CLIENTE: ${formatCurrency(result.clientNet)}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
-  }, [params, result]);
+  const plainSummary = useMemo(
+    () =>
+      buildCivelPetitionSummary({
+        state,
+        result,
+        assumptions,
+        auditHash,
+        chatInstructions: chatInstructionsLog,
+      }),
+    [state, result, assumptions, auditHash, chatInstructionsLog]
+  );
 
   const handleSaveCalculation = async () => {
-    const label = params.label.trim() || `Cálculo ${safeDateBr(params.endDate)}`;
+    await handleGenerateFinalCalculation();
+    const label = state.label.trim() || `Cálculo Cível ${formatIsoDateBr(state.liquidationDate)}`;
+    const savedState: CivelFormState = { ...state, label };
     const recBase = {
       label,
-      principal_amount: params.principal,
-      total_due: Number(result.totalDue.toFixed(2)),
-      client_net: Number(result.clientNet.toFixed(2)),
-      params: { ...params, label },
+      principal_amount: result.effectivePrincipalCents / 100,
+      total_due: result.totalDueCents / 100,
+      client_net: result.clientNetCents / 100,
+      params: savedState as unknown as CalculationParams,
     };
 
     try {
-      if (storageMode === 'supabase') {
+      if (storageMode === 'supabase' && isSupabaseConfigured) {
         const { data, error } = await supabase
           .from('value_calculations')
-          .insert(recBase)
-          .select()
+          .insert([recBase])
+          .select('*')
           .single();
         if (error) throw error;
-        setHistory((prev) => [
-          {
-            id: String(data.id),
-            label: String(data.label),
-            principal_amount: Number(data.principal_amount),
-            total_due: Number(data.total_due),
-            client_net: Number(data.client_net),
-            params: data.params as CalculationParams,
-            created_at: String(data.created_at),
-          },
-          ...prev,
-        ]);
+        if (data) {
+          setHistory((prev) => [
+            {
+              id: String(data.id),
+              label: String(data.label),
+              principal_amount: Number(data.principal_amount),
+              total_due: Number(data.total_due),
+              client_net: Number(data.client_net),
+              params: data.params as CalculationParams,
+              created_at: String(data.created_at),
+            },
+            ...prev,
+          ]);
+        }
       } else {
         const localRec: CalculationRecord = {
           id: `calc-${Date.now()}`,
           ...recBase,
           created_at: new Date().toISOString(),
         };
-        const next = [localRec, ...history].slice(0, 30);
+        const next = [localRec, ...history];
         setHistory(next);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       }
       setSavedFeedback(true);
-      setTimeout(() => setSavedFeedback(false), 2000);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      alert('Erro ao salvar cálculo: ' + msg);
+      setTimeout(() => setSavedFeedback(false), 2500);
+    } catch {
+      const localRec: CalculationRecord = {
+        id: `calc-${Date.now()}`,
+        ...recBase,
+        created_at: new Date().toISOString(),
+      };
+      const next = [localRec, ...history];
+      setHistory(next);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignora
+      }
+      setSavedFeedback(true);
+      setTimeout(() => setSavedFeedback(false), 2500);
     }
   };
 
   const handleDeleteHistory = async (id: string) => {
-    const next = history.filter((h) => h.id !== id);
-    setHistory(next);
     if (storageMode === 'supabase' && !id.startsWith('calc-')) {
       await supabase.from('value_calculations').delete().eq('id', id);
-    } else {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    }
+    const next = history.filter((h) => h.id !== id);
+    setHistory(next);
+    if (storageMode === 'local') {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignora
+      }
     }
   };
 
-  const Wrapper = embedded ? 'div' : 'main';
-
   return (
-    <Wrapper className={embedded ? 'space-y-5' : 'flex-grow p-4 sm:p-6 space-y-5 overflow-y-auto'}>
-      {/* Cabeçalho */}
+    <div className={`${embedded ? 'space-y-5' : 'flex-grow p-4 sm:p-6 space-y-5 overflow-y-auto'}`}>
+      {/* Cabeçalho & Ações */}
       <div className="no-print flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-            Calculadora de Atualização de Valores
+            Calculadora Cível &amp; Execução de Títulos
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Correção monetária, juros de mora, art. 523 do CPC, memória mês a mês e prestação de contas do repasse ao cliente.
+            Atualização monetária BCB, cláusula penal/multas, abatimentos parciais, art. 523 do CPC e prestação de contas.
           </p>
         </div>
 
@@ -440,6 +443,7 @@ export default function CalculadoraAtualizacao({
           </button>
 
           <button
+            type="button"
             onClick={() => setShowHistory(true)}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2.5 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
           >
@@ -448,6 +452,7 @@ export default function CalculadoraAtualizacao({
           </button>
 
           <button
+            type="button"
             onClick={() => {
               navigator.clipboard?.writeText(plainSummary);
               setCopied(true);
@@ -456,11 +461,12 @@ export default function CalculadoraAtualizacao({
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2.5 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
           >
             {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copied ? 'Copiado!' : 'Copiar resumo'}</span>
+            <span>{copied ? 'Copiado!' : 'Copiar p/ Peça'}</span>
           </button>
 
           <button
-            onClick={handleSaveCalculation}
+            type="button"
+            onClick={() => void handleSaveCalculation()}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white border border-[#b8975a]/30 cursor-pointer"
           >
             {savedFeedback ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Save className="h-3.5 w-3.5 text-[#b8975a]" />}
@@ -468,7 +474,11 @@ export default function CalculadoraAtualizacao({
           </button>
 
           <button
-            onClick={() => window.print()}
+            type="button"
+            onClick={async () => {
+              await handleGenerateFinalCalculation();
+              setTimeout(() => window.print(), 120);
+            }}
             className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2.5 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-md cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />
@@ -477,24 +487,19 @@ export default function CalculadoraAtualizacao({
         </div>
       </div>
 
-      {/* Card de Leitura Automática de Sentença / Acórdão com IA */}
+      {/* 1. Card existente: Ler Sentença ou Acórdão Cível com IA */}
       <AiDocumentExtractorCard<CivelExtractedData>
         area="civel"
         title="Ler Sentença ou Acórdão Cível com IA"
         subtitle="Anexe o PDF, DOCX ou foto da sentença/acórdão (ou cole o dispositivo) para preencher automaticamente valor da condenação, correção monetária e juros."
-        placeholderText="Cole aqui o dispositivo da sentença ou acórdão cível (ex.: Condeno o réu ao pagamento de R$ 15.000,00 corrigidos pelo IPCA-E desde 10/03/2025 e juros de 1% a.m. desde a citação...)"
+        placeholderText="Cole aqui o dispositivo da sentença ou acórdão cível (ex.: Condeno a ré ao pagamento de R$ 15.000,00 com correção pelo IPCA-E e juros de 1% a.m. desde a citação)..."
         onExtracted={(ai) => {
-          setParams((prev) => ({
+          setState((prev) => ({
             ...prev,
             label: ai.label || prev.label,
-            principal: typeof ai.principal === 'number' && ai.principal > 0 ? ai.principal : prev.principal,
-            startDate: ai.startDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.startDate) ? ai.startDate : prev.startDate,
-            interestStartDate:
-              ai.interestStartDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.interestStartDate)
-                ? ai.interestStartDate
-                : ai.startDate && /^\d{4}-\d{2}-\d{2}$/.test(ai.startDate)
-                  ? ai.startDate
-                  : prev.interestStartDate,
+            baseAmount: typeof ai.principal === 'number' && ai.principal > 0 ? ai.principal : prev.baseAmount,
+            correctionStartDate: ai.startDate || prev.correctionStartDate,
+            interestStartDate: ai.interestStartDate || ai.startDate || prev.interestStartDate,
             indexMode: ai.indexMode || prev.indexMode,
             interestRatePct:
               typeof ai.interestRatePct === 'number' ? ai.interestRatePct : prev.interestRatePct,
@@ -503,441 +508,964 @@ export default function CalculadoraAtualizacao({
             applyArt523Fees:
               typeof ai.applyArt523Fees === 'boolean' ? ai.applyArt523Fees : prev.applyArt523Fees,
           }));
+          setFieldOrigins((prev) => ({
+            ...prev,
+            ...(ai.principal ? { baseAmount: 'ia' } : {}),
+            ...(ai.startDate ? { correctionStartDate: 'ia' } : {}),
+            ...(ai.indexMode ? { indexMode: 'ia' } : {}),
+          }));
         }}
       />
 
-      {/* 4 KPIs */}
-      <div className="no-print grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 2. NOVO: Copiloto Conversacional com Múltiplos Anexos (Estilo JUS IA) */}
+      <CivelCopilotChat
+        currentState={state}
+        messages={chatMessages}
+        onMessagesChange={setChatMessages}
+        onApplyPlan={handleApplyCopilotPlan}
+        onFileHashesAdded={(hashes) =>
+          setFileHashes((prev) => {
+            const seen = new Set(prev.map((h) => h.sha256));
+            return [...prev, ...hashes.filter((h) => !seen.has(h.sha256))];
+          })
+        }
+      />
+
+      {/* 3. 4 Cards de Resumo (Total Devido, Principal Corrigido, Multas/Encargos, Líquido ao Cliente) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-slate-900 dark:border-t-white border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Devido</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">
-            {formatCurrency(result.totalDue)}
+          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {formatCentsBRL(result.totalDueCents)}
           </span>
           <span className="text-xs text-slate-400">
-            em {safeDateBr(params.endDate)}
-            {params.applyArt523Fine || params.applyArt523Fees ? ' • com art. 523' : ''}
+            em {formatIsoDateBr(state.liquidationDate)}
+            {result.reconciliationDeltaCents === 0 ? ' • Δ R$ 0,00' : ''}
           </span>
         </div>
 
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-[#b8975a] border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Principal Corrigido</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">
-            {formatCurrency(result.correctedPrincipal)}
+          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
+            {formatCentsBRL(result.correctedPrincipalCents)}
           </span>
           <span className="text-xs text-slate-400">
-            fator {result.factor.toFixed(6)} • +{formatPct(result.correctionPct)}
+            fator {result.correctionFactor.toFixed(6)} • +{formatPct(result.correctionPct)}
           </span>
         </div>
 
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-amber-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Juros de Mora</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-[#8c6b39] dark:text-[#e2c690] mt-1">
-            {formatCurrency(result.interestAmount)}
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            Juros, Multas &amp; Encargos
+          </span>
+          <span className="block text-2xl sm:text-3xl font-bold text-[#8c6b39] dark:text-[#e2c690] mt-1 tabular-nums">
+            {formatCentsBRL(result.interestAmountCents + result.penaltiesAndChargesTotalCents)}
           </span>
           <span className="text-xs text-slate-400">
-            {formatPct(result.interestPct)} em {result.interestMonths.toFixed(2).replace('.', ',')} meses
+            Juros {formatCentsBRL(result.interestAmountCents)} • Encargos{' '}
+            {formatCentsBRL(result.penaltiesAndChargesTotalCents)}
           </span>
         </div>
 
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-emerald-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Líquido ao Cliente</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-            {formatCurrency(result.clientNet)}
+          <span className="block text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+            {formatCentsBRL(result.clientNetCents)}
           </span>
           <span className="text-xs text-slate-400">
-            após {params.contractFeePct}% de honorários contratuais
+            após {state.contractFeePct}% contratuais ({formatCentsBRL(result.officeTotalCents)} escritório)
           </span>
         </div>
       </div>
 
-      {/* Layout 2 colunas */}
+      {/* Alerta Art. 413 CC (se aplicável) */}
+      {result.art413Warning && (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 px-4 py-3 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+          <span>{result.art413Warning}</span>
+        </div>
+      )}
+
+      {/* Layout 2 colunas: Seções Estruturadas A–E (Esquerda) + Memória Auditável (Direita) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Parâmetros (Esquerda — oculto na impressão) */}
-        <div className="no-print xl:col-span-4 bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-          <h2 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Calculator className="h-4 w-4 text-[#b8975a]" />
-            <span>Parâmetros do Cálculo</span>
-          </h2>
+        {/* COLUNA ESQUERDA: 5 SEÇÕES COLAPSÁVEIS (A–E) */}
+        <div className="no-print xl:col-span-5 space-y-3">
+          {/* SEÇÃO A — TÍTULO E BASE */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('A')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/40"
+            >
+              <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Scale className="h-4 w-4 text-[#b8975a]" />
+                <span>A. Título e Base de Cálculo</span>
+              </span>
+              {openSections.A ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+            </button>
 
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
-            <span>
-              Você pode usar uma taxa mensal fixa para estimativa rápida ou puxar séries oficiais (IPCA-E, INPC, IGP-M, SELIC) direto do Banco Central. Confira sempre os parâmetros da sentença/acordo.
-            </span>
+            {openSections.A && (
+              <div className="px-4 pb-4 pt-1 space-y-3 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-500">Tipo de Título</label>
+                    <OriginBadge origin={fieldOrigins.titleType} />
+                  </div>
+                  <select
+                    value={state.titleType}
+                    onChange={(e) => patchField('titleType', e.target.value as CivelTitleType)}
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  >
+                    <option value="judicial">Título Judicial / Cumprimento de Sentença</option>
+                    <option value="extrajudicial">Título Executivo Extrajudicial</option>
+                    <option value="contrato_honorarios">Contrato de Honorários (Cláusula Penal / Cobrança)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-500">Cliente / Processo / Referência</label>
+                    <OriginBadge origin={fieldOrigins.label} />
+                  </div>
+                  <input
+                    type="text"
+                    value={state.label}
+                    onChange={(e) => patchField('label', e.target.value)}
+                    placeholder="Ex: Costa & Fonseca x Gilson dos Santos Rocha"
+                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-500">
+                      Valor Base / Valor da Causa (R$)
+                    </label>
+                    <OriginBadge origin={fieldOrigins.baseAmount} />
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={state.baseAmount || ''}
+                    onChange={(e) => patchField('baseAmount', Number(e.target.value) || 0)}
+                    placeholder="0,00"
+                    className="w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                  />
+                </div>
+
+                {/* Sub-rubricas / Parcelas adicionais */}
+                <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <span className="block text-[10px] font-bold uppercase text-slate-400">
+                    Sub-rubricas / Parcelas adicionais ({state.subItems.length})
+                  </span>
+                  {state.subItems.map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    >
+                      <span className="truncate font-medium">{sub.label}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-bold tabular-nums">{formatCentsBRL(Math.round(sub.amount * 100))}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchField(
+                              'subItems',
+                              state.subItems.filter((s) => s.id !== sub.id)
+                            )
+                          }
+                          className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newSubLabel}
+                      onChange={(e) => setNewSubLabel(e.target.value)}
+                      placeholder="Descrição (ex: Danos Morais)"
+                      className="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={newSubAmount}
+                      onChange={(e) => setNewSubAmount(e.target.value)}
+                      placeholder="R$"
+                      className="w-24 px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = Number(newSubAmount);
+                        if (!newSubLabel.trim() || !val || val <= 0) return;
+                        patchField('subItems', [
+                          ...state.subItems,
+                          { id: `sub-${Date.now()}`, label: newSubLabel.trim(), amount: val },
+                        ]);
+                        setNewSubLabel('');
+                        setNewSubAmount('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-[#e2c690] text-xs font-bold cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Cliente / Processo</label>
-            <input
-              type="text"
-              value={params.label}
-              onChange={(e) => setParams({ ...params, label: e.target.value })}
-              placeholder="Ex: Carlos Eduardo x Empresa X"
-              className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-            />
+          {/* SEÇÃO B — MULTAS E CLÁUSULA PENAL */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('B')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/40"
+            >
+              <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Percent className="h-4 w-4 text-[#b8975a]" />
+                <span>B. Multas e Cláusula Penal</span>
+              </span>
+              {openSections.B ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+            </button>
+
+            {openSections.B && (
+              <div className="px-4 pb-4 pt-1 space-y-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold text-slate-500">Multa Contratual (%)</label>
+                      <OriginBadge origin={fieldOrigins.contractualPenaltyPct} />
+                    </div>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={state.contractualPenaltyPct || ''}
+                      onChange={(e) => patchField('contractualPenaltyPct', Number(e.target.value) || 0)}
+                      placeholder="Ex: 15"
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold text-slate-500">Base de Incidência</label>
+                      <OriginBadge origin={fieldOrigins.penaltyBaseMode} />
+                    </div>
+                    <select
+                      value={state.penaltyBaseMode}
+                      onChange={(e) =>
+                        patchField('penaltyBaseMode', e.target.value as CivelPenaltyBaseMode)
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    >
+                      <option value="valor_base_causa">Valor Base / Valor da Causa</option>
+                      <option value="principal_corrigido">Principal Corrigido</option>
+                      <option value="subtotal_com_juros">Subtotal (Corrigido + Juros)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={state.penaltySubstitutesPrincipal}
+                    onChange={(e) => patchField('penaltySubstitutesPrincipal', e.target.checked)}
+                    className="h-3.5 w-3.5 mt-0.5 accent-[#b8975a] cursor-pointer"
+                  />
+                  <span>
+                    <strong>Execução exclusiva da cláusula penal:</strong> a multa (%) sobre o valor base É o principal exequendo (ex.: execução de 15% sobre o valor da causa de honorários).
+                  </span>
+                </label>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Teto Art. 412 CC (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={state.penaltyCapLegal ?? ''}
+                      onChange={(e) =>
+                        patchField('penaltyCapLegal', e.target.value ? Number(e.target.value) : null)
+                      }
+                      placeholder="Opcional"
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Multa Moratória (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={state.moratoryPenaltyPct || ''}
+                      onChange={(e) => patchField('moratoryPenaltyPct', Number(e.target.value) || 0)}
+                      placeholder="0"
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Astreintes (R$/dia × dias)
+                    </label>
+                    <div className="flex gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        value={state.dailyFineAmount || ''}
+                        onChange={(e) => patchField('dailyFineAmount', Number(e.target.value) || 0)}
+                        placeholder="R$"
+                        className="w-1/2 px-1.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        value={state.dailyFineDays || ''}
+                        onChange={(e) => patchField('dailyFineDays', Number(e.target.value) || 0)}
+                        placeholder="dias"
+                        className="w-1/2 px-1.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Valor principal (R$)</label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={params.principal}
-              onChange={(e) => setParams({ ...params, principal: Number(e.target.value) })}
-              className="w-full px-3 py-2 text-sm font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-            />
+          {/* SEÇÃO C — ATUALIZAÇÃO E MARCOS TEMPORAIS */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('C')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/40"
+            >
+              <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-[#b8975a]" />
+                <span>C. Atualização e Marcos Temporais</span>
+              </span>
+              {openSections.C ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+            </button>
+
+            {openSections.C && (
+              <div className="px-4 pb-4 pt-1 space-y-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-semibold text-slate-500">Marco Correção</label>
+                      <OriginBadge origin={fieldOrigins.correctionStartDate} />
+                    </div>
+                    <input
+                      type="date"
+                      value={state.correctionStartDate}
+                      onChange={(e) => patchField('correctionStartDate', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-semibold text-slate-500">Marco Juros</label>
+                      <OriginBadge origin={fieldOrigins.interestStartDate} />
+                    </div>
+                    <input
+                      type="date"
+                      value={state.interestStartDate}
+                      onChange={(e) => patchField('interestStartDate', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-semibold text-slate-500">Data Liquidação</label>
+                      <OriginBadge origin={fieldOrigins.liquidationDate} />
+                    </div>
+                    <input
+                      type="date"
+                      value={state.liquidationDate}
+                      onChange={(e) => patchField('liquidationDate', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-500">Índice de Correção</label>
+                    <OriginBadge origin={fieldOrigins.indexMode} />
+                  </div>
+                  <div className="flex gap-2">
+                    <select
+                      value={state.indexMode}
+                      onChange={(e) => {
+                        const mode = e.target.value as CivelIndexMode;
+                        patchField('indexMode', mode);
+                        void handleFetchBcb(mode);
+                      }}
+                      className="flex-1 px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    >
+                      <option value="manual">Manual (% fixa a.m.)</option>
+                      <option value="IPCA-E">IPCA-E (Série Oficial BCB)</option>
+                      <option value="INPC">INPC (Série Oficial BCB)</option>
+                      <option value="IGP-M">IGP-M (Série Oficial BCB)</option>
+                      <option value="SELIC">SELIC (BCB — engloba juros)</option>
+                    </select>
+                    {state.indexMode !== 'manual' && (
+                      <button
+                        type="button"
+                        disabled={loadingBcb}
+                        onClick={() => void handleFetchBcb(state.indexMode)}
+                        className="px-2.5 py-2 rounded-lg bg-slate-900 text-[#e2c690] text-xs font-bold cursor-pointer disabled:opacity-50"
+                        title="Atualizar série oficial do Banco Central"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${loadingBcb ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
+                  </div>
+                  {bcbStatusMsg && <p className="text-[10px] text-slate-500 mt-1">{bcbStatusMsg}</p>}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Taxa Fallback (% a.m.)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={state.monthlyFallbackRatePct || ''}
+                      onChange={(e) => patchField('monthlyFallbackRatePct', Number(e.target.value) || 0)}
+                      placeholder="0,00"
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-semibold text-slate-500">Juros (% a.m.)</label>
+                      <OriginBadge origin={fieldOrigins.interestRatePct} />
+                    </div>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      disabled={state.indexMode === 'SELIC'}
+                      value={state.indexMode === 'SELIC' ? 0 : state.interestRatePct}
+                      onChange={(e) => patchField('interestRatePct', Number(e.target.value) || 0)}
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Capitalização
+                    </label>
+                    <select
+                      value={state.capitalization}
+                      onChange={(e) =>
+                        patchField('capitalization', e.target.value as 'simples' | 'composta')
+                      }
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    >
+                      <option value="simples">Simples</option>
+                      <option value="composta">Composta</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Data base (correção)</label>
-              <input
-                type="date"
-                value={params.startDate}
-                onChange={(e) => setParams({ ...params, startDate: e.target.value })}
-                className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Data final</label>
-              <input
-                type="date"
-                value={params.endDate}
-                onChange={(e) => setParams({ ...params, endDate: e.target.value })}
-                className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-              />
-            </div>
+          {/* SEÇÃO D — ABATIMENTOS E PAGAMENTOS PARCIAIS */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('D')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/40"
+            >
+              <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-[#b8975a]" />
+                <span>D. Abatimentos e Pagamentos ({state.payments.length})</span>
+              </span>
+              {openSections.D ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+            </button>
+
+            {openSections.D && (
+              <div className="px-4 pb-4 pt-1 space-y-3 border-t border-slate-100 dark:border-slate-800">
+                {state.payments.length > 0 && (
+                  <div className="space-y-1.5">
+                    {state.payments.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 text-xs px-2.5 py-2 rounded-lg bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/50"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold block truncate">{p.description}</span>
+                          <span className="text-[10px] text-slate-500">
+                            {formatIsoDateBr(p.date)} {p.origin === 'ia' ? '• IA' : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-bold text-rose-700 dark:text-rose-300 tabular-nums">
+                            - {formatCentsBRL(Math.round(p.amount * 100))}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              patchField(
+                                'payments',
+                                state.payments.filter((item) => item.id !== p.id)
+                              )
+                            }
+                            className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-12 gap-1.5">
+                  <input
+                    type="date"
+                    value={newPayDate}
+                    onChange={(e) => setNewPayDate(e.target.value)}
+                    className="col-span-4 px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={newPayAmount}
+                    onChange={(e) => setNewPayAmount(e.target.value)}
+                    placeholder="Valor R$"
+                    className="col-span-3 px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  />
+                  <input
+                    type="text"
+                    value={newPayDesc}
+                    onChange={(e) => setNewPayDesc(e.target.value)}
+                    placeholder="Descrição (ex: Pix parcial)"
+                    className="col-span-4 px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const amt = Number(newPayAmount);
+                      if (!newPayDate || !amt || amt <= 0) return;
+                      patchField('payments', [
+                        ...state.payments,
+                        {
+                          id: `pay-${Date.now()}`,
+                          date: newPayDate,
+                          amount: amt,
+                          description: newPayDesc.trim() || 'Pagamento parcial',
+                          origin: 'manual',
+                        },
+                      ]);
+                      setNewPayDate('');
+                      setNewPayAmount('');
+                      setNewPayDesc('');
+                    }}
+                    className="col-span-1 flex items-center justify-center rounded-lg bg-slate-900 text-[#e2c690] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Índice de correção */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-[11px] font-bold uppercase text-slate-500">Correção Monetária</label>
-            <div className="flex gap-2">
-              <select
-                value={params.indexMode}
-                onChange={(e) => {
-                  const nextMode = e.target.value as CalculationParams['indexMode'];
-                  setParams({ ...params, indexMode: nextMode });
-                  if (nextMode !== 'manual') handleFetchBcb(nextMode);
-                  else {
-                    setBcbRates({});
-                    setBcbStatusMsg('');
-                  }
-                }}
-                className="flex-1 px-3 py-2 text-xs font-semibold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-              >
-                <option value="manual">Taxa mensal manual (% a.m.)</option>
-                <option value="IPCA-E">IPCA-E oficial (Banco Central)</option>
-                <option value="INPC">INPC oficial (Banco Central)</option>
-                <option value="IGP-M">IGP-M oficial (Banco Central)</option>
-                <option value="SELIC">SELIC oficial (Banco Central)</option>
-              </select>
-              {params.indexMode !== 'manual' && (
-                <button
-                  type="button"
-                  onClick={() => handleFetchBcb(params.indexMode)}
-                  disabled={loadingBcb}
-                  title="Recarregar índices do Banco Central"
-                  className="px-3 py-2 rounded-lg bg-slate-900 text-[#e2c690] hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingBcb ? 'animate-spin' : ''}`} />
-                </button>
+          {/* SEÇÃO E — EXECUÇÃO E REPASSE */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection('E')}
+              className="w-full px-4 py-3 flex items-center justify-between text-left cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900/40"
+            >
+              <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Calculator className="h-4 w-4 text-[#b8975a]" />
+                <span>E. Execução (Art. 523 CPC) e Repasse</span>
+              </span>
+              {openSections.E ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+            </button>
+
+            {openSections.E && (
+              <div className="px-4 pb-4 pt-1 space-y-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="space-y-1.5">
+                  <label className="flex items-center justify-between text-xs cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={state.applyArt523Fine}
+                        onChange={(e) => patchField('applyArt523Fine', e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#b8975a]"
+                      />
+                      <span>Multa Art. 523, § 1º CPC (10%)</span>
+                    </span>
+                    <OriginBadge origin={fieldOrigins.applyArt523Fine} />
+                  </label>
+
+                  <label className="flex items-center justify-between text-xs cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={state.applyArt523Fees}
+                        onChange={(e) => patchField('applyArt523Fees', e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#b8975a]"
+                      />
+                      <span>Honorários Art. 523, § 1º CPC (10%)</span>
+                    </span>
+                    <OriginBadge origin={fieldOrigins.applyArt523Fees} />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Custas (R$)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={state.courtCosts || ''}
+                      onChange={(e) => patchField('courtCosts', Number(e.target.value) || 0)}
+                      placeholder="0,00"
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Hon. Contrat. (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      max="100"
+                      value={state.contractFeePct}
+                      onChange={(e) => patchField('contractFeePct', Number(e.target.value) || 0)}
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Sucumbência (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      max="100"
+                      value={state.succumbenceFeePct || ''}
+                      onChange={(e) => patchField('succumbenceFeePct', Number(e.target.value) || 0)}
+                      placeholder="0"
+                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Botão principal: Gerar Cálculo Final com SHA-256 */}
+          <button
+            type="button"
+            onClick={() => void handleGenerateFinalCalculation()}
+            className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/50 text-xs font-bold shadow-md flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Play className="h-4 w-4" />
+            <span>Gerar Cálculo Final &amp; Selo de Auditoria SHA-256</span>
+          </button>
+        </div>
+
+        {/* COLUNA DIREITA: MEMÓRIA LINHA A LINHA + PREMISSAS + MÊS A MÊS */}
+        <div className="xl:col-span-7 space-y-5">
+          {/* Memória de Cálculo Auditável Linha a Linha */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-serif font-bold text-slate-900 dark:text-white">
+                  Memória de Cálculo Discriminada
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  {state.label || 'Cálculo Cível'} • {formatIsoDateBr(state.correctionStartDate)} a{' '}
+                  {formatIsoDateBr(state.liquidationDate)}
+                </span>
+              </div>
+              {auditHash && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  SHA-256: {auditHash.slice(0, 12)}...
+                </span>
               )}
             </div>
 
-            {bcbStatusMsg && (
-              <p className="text-[11px] text-emerald-700 dark:text-emerald-400">{bcbStatusMsg}</p>
-            )}
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                {params.indexMode === 'manual' ? 'Índice mensal (% a.m.)' : 'Taxa fallback para mês ainda não divulgado (% a.m.)'}
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={params.monthlyRatePct}
-                onChange={(e) => setParams({ ...params, monthlyRatePct: Number(e.target.value) })}
-                className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-              />
-            </div>
-          </div>
-
-          {/* Juros de mora */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-[11px] font-bold uppercase text-slate-500">Juros de Mora (Simples)</label>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Taxa (% a.m.)</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  value={params.interestRatePct}
-                  onChange={(e) => setParams({ ...params, interestRatePct: Number(e.target.value) })}
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Contam a partir de</label>
-                <input
-                  type="date"
-                  value={params.interestStartDate}
-                  onChange={(e) => setParams({ ...params, interestStartDate: e.target.value })}
-                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Art. 523 CPC */}
-          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-[11px] font-bold uppercase text-slate-500">Art. 523, §1º, CPC</label>
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={params.applyArt523Fine}
-                onChange={(e) => setParams({ ...params, applyArt523Fine: e.target.checked })}
-                className="accent-[#b8975a] h-4 w-4 rounded"
-              />
-              <span>Multa de 10% (não pagou em 15 dias)</span>
-            </label>
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={params.applyArt523Fees}
-                onChange={(e) => setParams({ ...params, applyArt523Fees: e.target.checked })}
-                className="accent-[#b8975a] h-4 w-4 rounded"
-              />
-              <span>Honorários de 10% da fase de cumprimento</span>
-            </label>
-          </div>
-
-          {/* Repasse */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-            <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-              Honorários Contratuais sobre o crédito (%)
-            </label>
-            <input
-              type="number"
-              step="1"
-              min="0"
-              max="50"
-              value={params.contractFeePct}
-              onChange={(e) => setParams({ ...params, contractFeePct: Number(e.target.value) })}
-              className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-            />
-          </div>
-        </div>
-
-        {/* Resumo + Memória Mês a Mês (Direita — imprimível em A4 limpo!) */}
-        <div className="xl:col-span-8 print-only-document space-y-5">
-          {/* Cabeçalho exclusivo de impressão */}
-          <div className="hidden print:block border-b-2 border-[#b8975a] pb-3 mb-4">
-            <h1 className="text-lg font-serif font-bold uppercase tracking-widest">
-              TORRES & SILVA ADVOGADOS ASSOCIADOS
-            </h1>
-            <p className="text-xs text-slate-600">
-              Demonstrativo de Atualização Monetária e Prestação de Contas • {params.label || 'Cálculo Judicial'}
-            </p>
-          </div>
-
-          {/* Card Resumo + Repasse */}
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <h2 className="text-base font-serif font-bold text-slate-900 dark:text-white">
-                Resumo do Cálculo
-              </h2>
-              <span className="text-xs text-slate-500">
-                {safeDateBr(params.startDate)} a {safeDateBr(params.endDate)}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
-              {/* Esquerda: Débito atualizado */}
-              <div className="space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Valor principal</span>
-                  <strong className="text-slate-900 dark:text-white">{formatCurrency(params.principal)}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">
-                    Correção monetária ({params.indexMode === 'manual' ? `${params.monthlyRatePct}% a.m.` : params.indexMode})
-                  </span>
-                  <strong className="text-slate-900 dark:text-white">{formatCurrency(result.correctionAmount)}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Juros de mora ({formatPct(result.interestPct)})</span>
-                  <strong className="text-slate-900 dark:text-white">{formatCurrency(result.interestAmount)}</strong>
-                </div>
-                <div className="flex justify-between pt-2 border-t border-slate-100 dark:border-slate-800 font-semibold">
-                  <span className="text-slate-700 dark:text-slate-300">Subtotal (corrigido + juros)</span>
-                  <span className="text-slate-900 dark:text-white">{formatCurrency(result.subtotal)}</span>
-                </div>
-                {params.applyArt523Fine && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Multa art. 523 (10%)</span>
-                    <strong className="text-slate-900 dark:text-white">{formatCurrency(result.art523Fine)}</strong>
-                  </div>
-                )}
-                {params.applyArt523Fees && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Honorários art. 523 (10%)</span>
-                    <strong className="text-slate-900 dark:text-white">{formatCurrency(result.art523Fees)}</strong>
-                  </div>
-                )}
-                <div className="flex justify-between pt-2.5 border-t-2 border-slate-900 dark:border-slate-600 text-sm font-bold">
-                  <span className="text-slate-900 dark:text-white">Total devido</span>
-                  <span className="text-[#8c6b39] dark:text-[#e2c690]">{formatCurrency(result.totalDue)}</span>
-                </div>
-              </div>
-
-              {/* Direita: Repasse ao cliente */}
-              <div className="space-y-2 md:border-l md:border-slate-100 md:dark:border-slate-800 md:pl-6">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Crédito do cliente (subtotal + multa)</span>
-                  <strong className="text-slate-900 dark:text-white">{formatCurrency(result.clientCredit)}</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Honorários contratuais ({params.contractFeePct}%)</span>
-                  <strong className="text-red-600 dark:text-red-400">- {formatCurrency(result.contractFees)}</strong>
-                </div>
-                {params.applyArt523Fees && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Honorários art. 523 (do advogado)</span>
-                    <strong className="text-slate-900 dark:text-white">{formatCurrency(result.art523Fees)}</strong>
-                  </div>
-                )}
-                <div className="flex justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <span className="text-slate-500">Total do escritório</span>
-                  <strong className="text-slate-900 dark:text-white">{formatCurrency(result.officeTotal)}</strong>
-                </div>
-                <div className="flex justify-between pt-2.5 border-t-2 border-emerald-600 text-sm font-bold">
-                  <span className="text-emerald-700 dark:text-emerald-400">Repasse líquido ao cliente</span>
-                  <span className="text-emerald-700 dark:text-emerald-400">{formatCurrency(result.clientNet)}</span>
-                </div>
-                <p className="text-[10px] text-slate-400 pt-1 leading-relaxed">
-                  Honorários contratuais calculados sobre o crédito do cliente; honorários do art. 523 pertencem ao advogado (art. 23, Lei 8.906/94).
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Memória de Cálculo Mês a Mês */}
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-            <h2 className="text-base font-serif font-bold text-slate-900 dark:text-white">
-              Memória de Cálculo Mês a Mês ({result.rows.length} linhas)
-            </h2>
-
-            <div className="overflow-x-auto max-h-[420px] print:max-h-none overflow-y-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-900 text-[10px] uppercase tracking-wider text-slate-500 font-bold border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="py-2 px-2">Competência</th>
-                    <th className="py-2 px-2 text-right">Índice</th>
-                    <th className="py-2 px-2 text-right">Fator Acum.</th>
-                    <th className="py-2 px-2 text-right">Valor Corrigido</th>
-                    <th className="py-2 px-2 text-right">Juros Acum.</th>
-                    <th className="py-2 px-2 text-right">Juros (R$)</th>
-                    <th className="py-2 px-2 text-right">Subtotal</th>
+                    <th className="px-4 py-2.5">Rubrica / Fórmula</th>
+                    <th className="px-3 py-2.5">Marco</th>
+                    <th className="px-3 py-2.5 text-right">Base</th>
+                    <th className="px-3 py-2.5 text-right">Abatimento</th>
+                    <th className="px-4 py-2.5 text-right">Subtotal</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono text-[11px]">
-                  {result.rows.map((r, idx) => (
-                    <tr key={`${r.monthKey}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
-                      <td className="py-2 px-2 font-sans font-medium text-slate-800 dark:text-slate-200">
-                        {r.competence}
-                        {r.source === 'bcb' && (
-                          <span className="ml-1.5 text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
-                            BCB
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 px-2 text-right text-slate-500">
-                        {r.ratePct === null ? '—' : formatPct(r.ratePct)}
-                      </td>
-                      <td className="py-2 px-2 text-right text-slate-600 dark:text-slate-400">
-                        {r.factor.toFixed(6).replace('.', ',')}
-                      </td>
-                      <td className="py-2 px-2 text-right font-semibold text-slate-900 dark:text-white">
-                        {formatCurrency(r.correctedPrincipal)}
-                      </td>
-                      <td className="py-2 px-2 text-right text-slate-500">
-                        {r.interestPctAccum === 0 ? '—' : formatPct(r.interestPctAccum)}
-                      </td>
-                      <td className="py-2 px-2 text-right text-slate-700 dark:text-slate-300">
-                        {r.interestValue === 0 ? '—' : formatCurrency(r.interestValue)}
-                      </td>
-                      <td className="py-2 px-2 text-right font-bold text-[#8c6b39] dark:text-[#e2c690]">
-                        {formatCurrency(r.subtotal)}
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {result.lines.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                        Informe os parâmetros nas seções A–E ou use o Copiloto Chat acima para gerar a memória discriminada.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    result.lines.map((line) => (
+                      <tr key={line.id}>
+                        <td className="px-4 py-2.5">
+                          <span className="block font-bold text-slate-800 dark:text-slate-100">
+                            {line.label}
+                          </span>
+                          <span className="block text-[10px] text-slate-400">{line.formula}</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] text-slate-500 whitespace-nowrap">
+                          {line.referenceDate}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {formatCentsBRL(line.baseCents)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                          {line.deductionCents > 0 ? `- ${formatCentsBRL(line.deductionCents)}` : '—'}
+                        </td>
+                        <td
+                          className={`px-4 py-2.5 text-right font-bold tabular-nums whitespace-nowrap ${
+                            line.subtotalCents < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {line.subtotalCents < 0
+                            ? `- ${formatCentsBRL(Math.abs(line.subtotalCents))}`
+                            : formatCentsBRL(line.subtotalCents)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
+                {result.lines.length > 0 && (
+                  <tfoot className="bg-amber-50/70 dark:bg-amber-950/20 border-t-2 border-slate-900 dark:border-slate-700 font-bold">
+                    <tr>
+                      <td colSpan={4} className="px-4 py-3 text-slate-900 dark:text-white">
+                        TOTAL DEVIDO ATUALIZADO
+                      </td>
+                      <td className="px-4 py-3 text-right text-sm tabular-nums text-slate-900 dark:text-white">
+                        {formatCentsBRL(result.totalDueCents)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
+
+            {/* Bloco de Prestação de Contas / Repasse */}
+            {result.hasInput && (
+              <div className="px-5 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/30 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Crédito do cliente (subtotal + multa 523)</span>
+                    <span className="font-bold tabular-nums">{formatCentsBRL(result.clientCreditCents)}</span>
+                  </div>
+                  <div className="flex justify-between text-rose-600 dark:text-rose-400">
+                    <span>Honorários contratuais ({state.contractFeePct}%)</span>
+                    <span className="font-bold tabular-nums">- {formatCentsBRL(result.contractFeesCents)}</span>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Total do escritório (contratuais + 523 + sucumb.)</span>
+                    <span className="font-bold tabular-nums">{formatCentsBRL(result.officeTotalCents)}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-extrabold text-sm">
+                    <span>Repasse líquido ao cliente</span>
+                    <span className="tabular-nums">{formatCentsBRL(result.clientNetCents)}</span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Quadro de Premissas, Ressalvas e Log de Auditoria do Chat */}
+          {(assumptions.length > 0 || chatInstructionsLog.length > 0 || auditHash) && (
+            <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-3 text-xs">
+              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                Premissas, Ressalvas e Auditoria do Copiloto
+              </h3>
+
+              {assumptions.length > 0 && (
+                <ul className="list-disc list-inside space-y-1 text-slate-600 dark:text-slate-300">
+                  {assumptions.map((a, idx) => (
+                    <li key={idx}>{a}</li>
+                  ))}
+                </ul>
+              )}
+
+              {chatInstructionsLog.length > 0 && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-slate-400">
+                    Log de instruções do chat registradas neste cálculo:
+                  </span>
+                  {chatInstructionsLog.map((inst, idx) => (
+                    <p key={idx} className="text-[11px] text-slate-500">
+                      {idx + 1}. {inst}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {(auditHash || fileHashes.length > 0) && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] font-mono text-slate-400 space-y-0.5">
+                  {auditHash && (
+                    <p>
+                      SHA-256 do Cálculo: {auditHash} {generatedAt ? `(${generatedAt})` : ''}
+                    </p>
+                  )}
+                  {fileHashes.map((fh) => (
+                    <p key={fh.sha256}>
+                      Anexo: {fh.fileName} — SHA-256: {fh.sha256.slice(0, 24)}...
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Memória Mês a Mês (quando houver período válido) */}
+          {result.monthlyRows.length > 0 && (
+            <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                  Evolução Mês a Mês ({result.monthlyRows.length} competências)
+                </h3>
+                <span className="text-[10px] uppercase font-bold text-slate-400">
+                  Índice: {state.indexMode}
+                </span>
+              </div>
+              <div className="max-h-72 overflow-y-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 text-[10px] uppercase text-slate-500 font-bold border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-4 py-2">Comp.</th>
+                      <th className="px-3 py-2 text-right">Índice</th>
+                      <th className="px-3 py-2 text-right">Fator</th>
+                      <th className="px-3 py-2 text-right">Corrigido</th>
+                      <th className="px-3 py-2 text-right">Juros</th>
+                      <th className="px-4 py-2 text-right">Subtotal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {result.monthlyRows.map((row) => (
+                      <tr key={row.monthKey}>
+                        <td className="px-4 py-1.5 font-medium">{row.competence}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums text-slate-500">
+                          {row.ratePct !== null ? formatPct(row.ratePct) : '—'}
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-mono text-[11px] text-slate-500">
+                          {row.factor.toFixed(6)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatCentsBRL(row.correctedPrincipalCents)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums text-amber-700 dark:text-amber-300">
+                          {formatCentsBRL(row.interestValueCents)}
+                        </td>
+                        <td className="px-4 py-1.5 text-right font-bold tabular-nums">
+                          {formatCentsBRL(row.subtotalCents)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Modal Histórico */}
+      {/* Modal de Histórico */}
       {showHistory && (
-        <div className="no-print fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-2xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[85vh] flex flex-col">
-            <button
-              onClick={() => setShowHistory(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
+        <div className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full max-h-[80vh] overflow-y-auto border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-serif font-bold text-slate-900 dark:text-white">
+                Histórico de Cálculos Cíveis ({history.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowHistory(false)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-4">
-              Cálculos Salvos
-            </h3>
-
-            <div className="overflow-y-auto space-y-2.5 flex-1">
-              {history.length === 0 ? (
-                <p className="text-center text-sm text-slate-400 py-10">Nenhum cálculo salvo ainda.</p>
-              ) : (
-                history.map((item) => (
+            {history.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-6">
+                Nenhum cálculo salvo ainda.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {history.map((item) => (
                   <div
                     key={item.id}
-                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <span className="block text-sm font-bold text-slate-900 dark:text-white truncate">
+                      <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
                         {item.label}
                       </span>
-                      <span className="block text-xs text-slate-500">
-                        Total: <strong>{formatCurrency(item.total_due)}</strong> • Líquido cliente:{' '}
-                        <strong className="text-emerald-600">{formatCurrency(item.client_net)}</strong>
+                      <span className="block text-[11px] text-slate-500">
+                        Total: {formatCentsBRL(Math.round(item.total_due * 100))} • Líquido:{' '}
+                        {formatCentsBRL(Math.round(item.client_net * 100))}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
+                        type="button"
                         onClick={() => {
-                          if (item.params) setParams(item.params);
+                          setState(hydrateFromLegacyOrV2Params(item.params));
+                          setFieldOrigins({});
                           setShowHistory(false);
                         }}
-                        className="px-3 py-1.5 text-xs font-bold rounded-lg bg-[#b8975a] text-[#111111] cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-[#b8975a] text-[#111111] text-[11px] font-bold cursor-pointer"
                       >
-                        Abrir
+                        Carregar
                       </button>
                       <button
-                        onClick={() => handleDeleteHistory(item.id)}
-                        className="p-1.5 text-slate-400 hover:text-red-500 cursor-pointer"
+                        type="button"
+                        onClick={() => void handleDeleteHistory(item.id)}
+                        className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
-    </Wrapper>
+    </div>
   );
 }
