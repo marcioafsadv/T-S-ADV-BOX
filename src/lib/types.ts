@@ -210,6 +210,46 @@ export interface FolderChecklistItem {
   checked: boolean;
 }
 
+export type PreLawsuitDocSlot =
+  | 'ata_sentenca'
+  | 'contrato_honorarios'
+  | 'procuracao'
+  | 'peticao_inicial_origem'
+  | 'conversas_whatsapp'
+  | 'notificacao_cobranca'
+  | 'calculo_planilha'
+  | 'outros';
+
+export interface PreLawsuitAttachment {
+  id: string;
+  slot: PreLawsuitDocSlot;
+  originalName: string;
+  standardName: string;
+  sizeKb: number;
+  uploadedAt: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  driveFolderUrl?: string;
+  storageProvider?: 'google_drive' | 'local';
+}
+
+export interface PreLawsuitCaseData {
+  opposingPartyName: string;
+  opposingPartyCpfCnpj?: string | null;
+  opposingPartyQualification?: string | null;
+  actionType: string;
+  originProcessNumber?: string | null;
+  estimatedValue?: string | null;
+  finePercent?: string | null;
+  emailNotes?: string | null;
+  status: 'A_DISTRIBUIR' | 'PRONTO_PROTOCOLO' | 'DISTRIBUIDO';
+  distributedLawsuitId?: string | null;
+  distributedProcessNumber?: string | null;
+  distributedAt?: string | null;
+  driveFolderUrl?: string | null;
+  attachments: PreLawsuitAttachment[];
+}
+
 export interface FolderFileItem {
   id: string;
   originalName: string;
@@ -217,7 +257,12 @@ export interface FolderFileItem {
   sizeKb: number;
   checklistItemId: string | null;
   uploadedAt: string;
-  kind?: 'document' | 'clt_calculation' | 'contract_advisory' | 'contract_deadline';
+  kind?:
+    | 'document'
+    | 'clt_calculation'
+    | 'contract_advisory'
+    | 'contract_deadline'
+    | 'pre_lawsuit_case';
   calculationSnapshot?: Record<string, unknown>;
   driveFileId?: string;
   driveWebViewLink?: string;
@@ -229,6 +274,7 @@ export interface FolderFileItem {
   contractDueDate?: string | null;
   contractStatus?: 'PENDENTE' | 'CONCLUIDO' | 'VIGENTE' | 'ENCERRADO' | null;
   contractNotes?: string | null;
+  preLawsuitData?: PreLawsuitCaseData;
 }
 
 export interface ClientFolder {

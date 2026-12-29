@@ -57,6 +57,7 @@ import { calculateTrabalhistaLiquidation, formatCentsBRL } from '@/lib/trabalhis
 import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import ClientContractsPanel from '@/components/advogado/ClientContractsPanel';
+import PreLawsuitsPanel from '@/components/advogado/PreLawsuitsPanel';
 import type {
   ClientFolder,
   ClienteCadastrado,
@@ -266,7 +267,7 @@ interface UnifiedClientItem {
   folderTotal: number;
 }
 
-type DetailTab = 'ficha' | 'processos' | 'contratos' | 'pasta' | 'financeiro';
+type DetailTab = 'ficha' | 'processos' | 'a_distribuir' | 'contratos' | 'pasta' | 'financeiro';
 type ListFilter = 'all' | 'individual' | 'corporate' | 'com_pasta' | 'com_processos';
 
 export default function PastaClienteOrganizer() {
@@ -1361,6 +1362,13 @@ export default function PastaClienteOrganizer() {
     );
   }, [selectedFolder]);
 
+  const preLawsuitsBadgeCount = useMemo(() => {
+    if (!selectedFolder) return 0;
+    return (selectedFolder.files || []).filter(
+      (f) => f.kind === 'pre_lawsuit_case' && f.preLawsuitData?.status !== 'DISTRIBUIDO'
+    ).length;
+  }, [selectedFolder]);
+
   const contractsTabBadgeCount = useMemo(() => {
     if (!selectedFolder) return 0;
     return (selectedFolder.files || []).filter(
@@ -1938,7 +1946,7 @@ export default function PastaClienteOrganizer() {
                   </div>
                 </div>
 
-                {/* Navegação Interna 360º (5 Sub-Abas) */}
+                {/* Navegação Interna 360º (6 Sub-Abas) */}
                 <div className="px-4 sm:px-5 pt-2.5 flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1a1a1a]">
                   {(
                     [
@@ -1948,6 +1956,12 @@ export default function PastaClienteOrganizer() {
                         label: 'Processos & Prazos',
                         icon: Scale,
                         badge: selectedItem.lawsuits.length + selectedItem.pendingDeadlinesCount,
+                      },
+                      {
+                        id: 'a_distribuir',
+                        label: 'Processos a Distribuir',
+                        icon: FolderPlus,
+                        badge: preLawsuitsBadgeCount,
                       },
                       {
                         id: 'contratos',
@@ -2570,6 +2584,28 @@ export default function PastaClienteOrganizer() {
                       )}
                     </div>
                   </div>
+                )}
+
+                {/* SUB-ABA 2A: PROCESSOS A DISTRIBUIR (PRÉ-PROTOCOLO / INICIAIS DE EXECUÇÃO) */}
+                {detailTab === 'a_distribuir' && (
+                  <PreLawsuitsPanel
+                    clientId={selectedItem.client?.id || null}
+                    clientName={selectedItem.displayName}
+                    folder={selectedFolder}
+                    driveConnected={Boolean(
+                      driveStatus?.connected && driveStatus.autoSyncClientFolders
+                    )}
+                    onEnsureFolder={async () => {
+                      if (!activeProfile) return null;
+                      return ensureFolderForItem(selectedItem, activeProfile);
+                    }}
+                    onPersistFolder={async (updated) => {
+                      await persistFolderUpdate(updated);
+                    }}
+                    onLawsuitDistributed={(created) => {
+                      setLawsuits((prev) => [created, ...prev]);
+                    }}
+                  />
                 )}
 
                 {/* SUB-ABA 2B: CONTRATOS & PRAZOS (CONSULTIVO / NÃO PROCESSUAL) */}
