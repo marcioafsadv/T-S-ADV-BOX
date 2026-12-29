@@ -305,3 +305,81 @@ export async function uploadBufferToGoogleDrive(params: {
     sizeBytes: json.size ? Number(json.size) : params.buffer.length,
   };
 }
+
+/**
+ * Baixa um arquivo diretamente do Google Drive do escritório (metadados + conteúdo binário)
+ * para análise multimodal por IA no servidor, sem precisar reenviar o arquivo manualmente.
+ */
+export async function downloadDriveFileBuffer(params: {
+  accessToken: string;
+  fileId: string;
+  maxBytes?: number;
+}): Promise<{
+  id: string;
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}> {
+  const { accessToken, fileId, maxBytes = 15 * 1024 * 1024 } = params;
+  const cleanId = fileId.trim();
+  if (!cleanId) {
+    throw new Error('ID de arquivo do Google Drive inválido.');
+  }
+
+  const metaRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}?fields=id,name,mimeType,size`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15000),
+    }
+  );
+  const metaJson = (await metaRes.json().catch(() => ({}))) as {
+    id?: string;
+    name?: string;
+    mimeType?: string;
+    size?: string;
+    error?: { message?: string };
+  };
+  if (!metaRes.ok || !metaJson.id) {
+    throw new Error(
+      `Não foi possível ler metadados no Google Drive (${cleanId}): ${metaJson.error?.message || metaRes.status}`
+    );
+  }
+
+  const declaredSize = metaJson.size ? Number(metaJson.size) : 0;
+  if (declaredSize > maxBytes) {
+    throw new Error(
+      `O arquivo "${metaJson.name || cleanId}" excede o limite de ${Math.round(maxBytes / (1024 * 1024))} MB.`
+    );
+  }
+
+  const isGoogleNativeDoc = (metaJson.mimeType || '').startsWith('application/vnd.google-apps.');
+  const downloadUrl = isGoogleNativeDoc
+    ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}/export?mimeType=application/pdf`
+    : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}?alt=media`;
+
+  const mediaRes = await fetch(downloadUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!mediaRes.ok) {
+    const errText = await mediaRes.text().catch(() => `HTTP ${mediaRes.status}`);
+    throw new Error(
+      `Falha ao baixar "${metaJson.name || cleanId}" do Google Drive: ${errText.slice(0, 160)}`
+    );
+  }
+
+  const buffer = Buffer.from(await mediaRes.arrayBuffer());
+  if (buffer.length > maxBytes) {
+    throw new Error(
+      `O arquivo "${metaJson.name || cleanId}" excede o limite de ${Math.round(maxBytes / (1024 * 1024))} MB.`
+    );
+  }
+
+  return {
+    id: metaJson.id,
+    name: metaJson.name || `${cleanId}.pdf`,
+    mimeType: isGoogleNativeDoc ? 'application/pdf' : metaJson.mimeType || 'application/pdf',
+    buffer,
+  };
+}

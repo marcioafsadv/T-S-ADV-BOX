@@ -224,9 +224,13 @@ function makeParagraphXml(text: string): string {
   // Detecta estilo ideal do parágrafo mantendo fidelidade absoluta ao padrão jurídico T&S
   const isEnderecamento = /^(AO JU[ÍI]ZO|EXCELENT[ÍI]SSIMO|ILUSTR[ÍI]SSIMO|EGR[ÉE]GI[OA]|COLEND[OA])/i.test(trimmed);
   const isCenteredTitle =
-    /^(CONTRATO\s+DE\s+PRESTA[ÇC][ÃA]O|PROCURA[ÇC][ÃA]O\s+AD\s+JUDICIA|DECLARA[ÇC][ÃA]O\s+DE\s+HIPOSSUFICI|RECURSO\s+INOMINADO|RAZ[ÕO]ES\s+DE\s+|CONTESTA[ÇC][ÃA]O|R[ÉE]PLICA|APELA[ÇC][ÃA]O|AGRAVO\s+DE\s+INSTRUMENTO|EMBARGOS\s+|PETI[ÇC][ÃA]O\s+INICIAL|MANIFESTA[ÇC][ÃA]O|CONTRARRAZ[ÕO]ES|CHECKLIST\s+OBRIGAT[ÓO]RIO)/i.test(
+    /^(EXECU[ÇC][ÃA]O\s+POR\s+T[ÍI]TULO|A[ÇC][ÃA]O\s+DE\s+EXECU[ÇC][ÃA]O|CONTRATO\s+DE\s+PRESTA[ÇC][ÃA]O|PROCURA[ÇC][ÃA]O\s+AD\s+JUDICIA|DECLARA[ÇC][ÃA]O\s+DE\s+HIPOSSUFICI|RECURSO\s+INOMINADO|RAZ[ÕO]ES\s+DE\s+|CONTESTA[ÇC][ÃA]O|R[ÉE]PLICA|APELA[ÇC][ÃA]O|AGRAVO\s+DE\s+INSTRUMENTO|EMBARGOS\s+|PETI[ÇC][ÃA]O\s+INICIAL|MANIFESTA[ÇC][ÃA]O|CONTRARRAZ[ÕO]ES|CHECKLIST\s+OBRIGAT[ÓO]RIO)/i.test(
       trimmed
     ) && trimmed.length <= 125;
+  const isCalcBox = /^DEMONSTRATIVO\s+DISCRIMINADO\s+E\s+ATUALIZADO\s+DO\s+D[ÉE]BITO/i.test(trimmed);
+  const isLegalQuote =
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 60) ||
+    /^["“](Art\.\s+\d+|PROCESSUAL\s+CIVIL|4\.\s+DA\s+MULTA)/i.test(trimmed);
   const isSignatureLine =
     /^_{6,}$/.test(trimmed) ||
     /^\((Contratante|Contratada|Outorgante|Declarante)/i.test(trimmed) ||
@@ -234,7 +238,7 @@ function makeParagraphXml(text: string): string {
   const isPixLine = /^(Chave\s+Pix|Titular\s*:|Institui[çc][ãa]o\s*:|Ag[êe]ncia\s*:|Conta\s+Corrente\s*:)/i.test(
     trimmed
   );
-  const isMetaLine = /^(Processo\s+n|Classe\s*:|RECORRENTE\s*:|RECORRID[OA]\s*:|PROCESSO\s+DE\s+ORIGEM\s*:|AUTOR\s*:|R[ÉE]U\s*:)/i.test(
+  const isMetaLine = /^(Processo\s+n|PROCEDIMENTO\s+DO\s+JUIZADO|Classe\s*:|RECORRENTE\s*:|RECORRID[OA]\s*:|PROCESSO\s+DE\s+ORIGEM\s*:|AUTOR\s*:|R[ÉE]U\s*:)/i.test(
     trimmed
   );
   const isSectionHeading =
@@ -244,6 +248,35 @@ function makeParagraphXml(text: string): string {
     trimmed.length <= 115 &&
     trimmed === trimmed.toLocaleUpperCase('pt-BR');
   const isChecklistLine = /^\[[ xX]?\]/.test(trimmed);
+
+  // Quadro de Cálculo Discriminado formatado com borda dourada/azul-marinho e fundo suave no Word
+  if (isCalcBox) {
+    const calcLines = trimmed.split('\n');
+    const runs = calcLines
+      .map((line, idx) => {
+        const escaped = escapeXml(line);
+        const breakXml = idx > 0 ? '<w:br/>' : '';
+        const isBoldLine = idx === 0 || /^TOTAL\s+DEVIDO/i.test(line.trim());
+        const rPr = `${FONT_RPR}<w:sz w:val="20"/><w:szCs w:val="20"/>${isBoldLine ? '<w:b/><w:bCs/>' : ''}`;
+        return `<w:r><w:rPr>${rPr}</w:rPr>${breakXml}<w:t xml:space="preserve">${escaped}</w:t></w:r>`;
+      })
+      .join('');
+    return `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:pBdr><w:top w:val="single" w:sz="8" w:space="6" w:color="0F172A"/><w:left w:val="single" w:sz="18" w:space="8" w:color="B8975A"/><w:bottom w:val="single" w:sz="8" w:space="6" w:color="0F172A"/><w:right w:val="single" w:sz="4" w:space="8" w:color="CBD5E1"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/><w:spacing w:before="140" w:after="160" w:line="276" w:lineRule="auto"/><w:ind w:left="283" w:right="283"/><w:jc w:val="left"/></w:pPr>${runs}</w:p>`;
+  }
+
+  // Citação jurídica / cláusula contratual com recuo ABNT (4 cm = 2268 twips) e fonte menor
+  if (isLegalQuote) {
+    const quoteLines = trimmed.split('\n');
+    const rPr = `${FONT_RPR}<w:i/><w:iCs/><w:sz w:val="20"/><w:szCs w:val="20"/>`;
+    const runs = quoteLines
+      .map((line, idx) => {
+        const escaped = escapeXml(line);
+        const breakXml = idx > 0 ? '<w:br/>' : '';
+        return `<w:r><w:rPr>${rPr}</w:rPr>${breakXml}<w:t xml:space="preserve">${escaped}</w:t></w:r>`;
+      })
+      .join('');
+    return `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="80" w:after="140" w:line="240" w:lineRule="auto"/><w:ind w:left="2268"/><w:jc w:val="both"/><w:rPr>${rPr}</w:rPr></w:pPr>${runs}</w:p>`;
+  }
 
   const lines = trimmed.split('\n');
   const bold = isEnderecamento || isCenteredTitle || isSectionHeading;

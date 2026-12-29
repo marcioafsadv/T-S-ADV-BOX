@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { loadOfficeConfig, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
+import ExecucaoGeneratorPanel from '@/components/advogado/ExecucaoGeneratorPanel';
 import type { ClienteCadastrado, OfficeSettings, ProcessoAtivo } from '@/lib/types';
 import {
   GED_AREAS,
@@ -75,6 +76,7 @@ const STATUS_BADGES: Record<GedGovernanceStatus, { label: string; cls: string }>
 };
 
 export default function GedJuridicoPanel() {
+  const [workspaceMode, setWorkspaceMode] = useState<'gerador' | 'acervo'>('gerador');
   const [docs, setDocs] = useState<GedDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
@@ -767,37 +769,74 @@ export default function GedJuridicoPanel() {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Library className="h-6 w-6 text-[#b8975a]" />
-                <span>Banco de Peças &amp; GED Jurídico</span>
+                <span>Gerador de Petições</span>
               </h1>
               <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
-                Governança T&amp;S
+                IA + GED Jurídico
               </span>
             </div>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              Acervo centralizado de modelos de peças, contratos, procurações, sentenças, acórdãos favoráveis e teses com auto-preenchimento.
+              Gere petições de execução direto das pastas de Processos a Distribuir (com cálculo atualizado e Word timbrado 2027) ou gerencie seu acervo de modelos.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openCreateModal('sentenca_acordao')}
-              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/30 cursor-pointer transition-all"
-            >
-              <Award className="h-4 w-4 text-emerald-400" />
-              <span>Catalogar Sentença / Acórdão</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreateModal()}
-              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-md cursor-pointer transition-all"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Novo Modelo / Peça</span>
-            </button>
+            {workspaceMode === 'acervo' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openCreateModal('sentenca_acordao')}
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/30 cursor-pointer transition-all"
+                >
+                  <Award className="h-4 w-4 text-emerald-400" />
+                  <span>Catalogar Sentença / Acórdão</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateModal()}
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-md cursor-pointer transition-all"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Novo Modelo / Peça</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
+        {/* Seletor Principal: Gerador de Petições (IA) vs Acervo de Modelos & GED */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('gerador')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              workspaceMode === 'gerador'
+                ? 'bg-[#0f172a] text-[#e2c690] shadow-md border border-[#b8975a]/40'
+                : 'bg-white dark:bg-[#1a1a1a] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-[#b8975a]'
+            }`}
+          >
+            <Sparkles className="h-4 w-4 text-[#b8975a]" />
+            <span>Gerador de Petições — Execução Extrajudicial (IA)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('acervo')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              workspaceMode === 'acervo'
+                ? 'bg-[#0f172a] text-[#e2c690] shadow-md border border-[#b8975a]/40'
+                : 'bg-white dark:bg-[#1a1a1a] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-[#b8975a]'
+            }`}
+          >
+            <Library className="h-4 w-4 text-[#b8975a]" />
+            <span>Acervo de Modelos &amp; GED ({kpis.total})</span>
+          </button>
+        </div>
+
+        {workspaceMode === 'gerador' ? (
+          <ExecucaoGeneratorPanel />
+        ) : (
+          <>
         {/* Banner se SQL ainda não foi rodado no Supabase */}
         {storageMode === 'local' && (
           <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -1226,6 +1265,8 @@ export default function GedJuridicoPanel() {
               );
             })}
           </div>
+        )}
+          </>
         )}
 
         {/* Modal: Criar / Editar Item no GED */}

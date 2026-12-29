@@ -1,0 +1,1450 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Sparkles,
+  FolderOpen,
+  FileText,
+  Download,
+  Printer,
+  Copy,
+  Check,
+  Loader2,
+  AlertTriangle,
+  CheckCircle2,
+  HardDrive,
+  Scale,
+  RefreshCw,
+  Upload,
+  X,
+  ShieldCheck,
+  CloudUpload,
+  ChevronRight,
+} from 'lucide-react';
+import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
+import { readOfficeConfigLocal } from '@/lib/officeConfig';
+import type {
+  ClientFolder,
+  FolderFileItem,
+  PreLawsuitAttachment,
+  PreLawsuitCaseData,
+} from '@/lib/types';
+import type { CivelIndexMode } from '@/lib/civel/schema';
+import { computeTextSha256, formatCentsBRL, formatIsoDateBr } from '@/lib/civel/calculatorEngine';
+import { openCivelPdfReport } from '@/lib/civel/civelPdfReport';
+import {
+  buildDefaultExecucaoFormState,
+  buildExecucaoPetitionText,
+  computeExecucaoCalculation,
+  mergeExtractionIntoExecucaoForm,
+  type ExecucaoExtractionPayload,
+  type ExecucaoPetitionFormState,
+} from '@/lib/peticoes/execucaoExtrajudicial';
+
+const CLIENT_FOLDERS_STORAGE_KEY = 'ts_advbox_client_folders_v1';
+
+interface PreLawsuitEntry {
+  folderId: string;
+  clientName: string;
+  itemId: string;
+  caseData: PreLawsuitCaseData;
+  uploadedAt: string;
+}
+
+interface AnalyzedFileHash {
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  source: 'google_drive' | 'upload_local';
+}
+
+const SLOT_LABELS: Record<string, string> = {
+  ata_sentenca: 'Ata / Sentença',
+  contrato_honorarios: 'Contrato de Honorários',
+  procuracao: 'Procuração',
+  peticao_inicial_origem: 'Inicial Origem (TRT)',
+  conversas_whatsapp: 'WhatsApp',
+  notificacao_cobranca: 'Notificação',
+  calculo_planilha: 'Cálculo',
+  outros: 'Outro',
+};
+
+const PRIORITY_SLOTS = new Set([
+  'ata_sentenca',
+  'contrato_honorarios',
+  'peticao_inicial_origem',
+]);
+
+function parseMoneyBr(raw?: string | null): number {
+  if (!raw) return 0;
+  const cleaned = raw.replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return 0;
+  const normalized =
+    cleaned.includes(',') && cleaned.includes('.')
+      ? cleaned.replace(/\./g, '').replace(',', '.')
+      : cleaned.includes(',')
+        ? cleaned.replace(',', '.')
+        : cleaned;
+  const n = Number.parseFloat(normalized);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function parsePctBr(raw?: string | null): number {
+  if (!raw) return 15;
+  const cleaned = raw.replace(/[^\d.,]/g, '').replace(',', '.');
+  const n = Number.parseFloat(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : 15;
+}
+
+export default function ExecucaoGeneratorPanel() {
+  const [loadingCases, setLoadingCases] = useState(true);
+  const [preLawsuits, setPreLawsuits] = useState<PreLawsuitEntry[]>([]);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedAttachmentIds, setSelectedAttachmentIds] = useState<string[]>([]);
+  const [localExtraFiles, setLocalExtraFiles] = useState<File[]>([]);
+  const [extraInstruction, setExtraInstruction] = useState('');
+
+  const [form, setForm] = useState<ExecucaoPetitionFormState>(() => buildDefaultExecucaoFormState());
+  const [aiFilledFields, setAiFilledFields] = useState<Set<string>>(new Set());
+  const [extraction, setExtraction] = useState<ExecucaoExtractionPayload | null>(null);
+  const [extractionModel, setExtractionModel] = useState<string | null>(null);
+  const [analyzedHashes, setAnalyzedHashes] = useState<AnalyzedFileHash[]>([]);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+
+  // Índices oficiais BCB
+  const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
+  const [loadingBcb, setLoadingBcb] = useState(false);
+  const [bcbStatus, setBcbStatus] = useState<string | null>(null);
+
+  // Ações de exportação
+  const [exportingDocx, setExportingDocx] = useState(false);
+  const [savingToDrive, setSavingToDrive] = useState(false);
+  const [driveSavedLink, setDriveSavedLink] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState(false);
+  const [auditHash, setAuditHash] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const office = useMemo(() => readOfficeConfigLocal(), []);
+
+  const fetchPreLawsuitEntries = async (): Promise<PreLawsuitEntry[]> => {
+    let folders: ClientFolder[] = [];
+    if (isSupabaseConfigured) {
+      const { data, error } = await supabase
+        .from('client_folders')
+        .select('*')
+        .order('updated_at', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        folders = data as ClientFolder[];
+      }
+    }
+    if (folders.length === 0) {
+      try {
+        const raw = localStorage.getItem(CLIENT_FOLDERS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) folders = parsed as ClientFolder[];
+        }
+      } catch {
+        // ignora
+      }
+    }
+
+    const entries: PreLawsuitEntry[] = [];
+    for (const folder of folders) {
+      const files = Array.isArray(folder.files) ? folder.files : [];
+      for (const f of files as FolderFileItem[]) {
+        if (f.kind === 'pre_lawsuit_case' && f.preLawsuitData) {
+          entries.push({
+            folderId: folder.id,
+            clientName: folder.client_name,
+            itemId: f.id,
+            caseData: f.preLawsuitData,
+            uploadedAt: f.uploadedAt || folder.updated_at || '',
+          });
+        }
+      }
+    }
+    entries.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+    return entries;
+  };
+
+  // Carrega todos os dossiês de "Processos a Distribuir" das Pastas dos Clientes (Supabase + localStorage)
+  const loadPreLawsuits = async () => {
+    setLoadingCases(true);
+    try {
+      const entries = await fetchPreLawsuitEntries();
+      setPreLawsuits(entries);
+    } finally {
+      setLoadingCases(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const entries = await fetchPreLawsuitEntries();
+        if (!cancelled) setPreLawsuits(entries);
+      } finally {
+        if (!cancelled) setLoadingCases(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectedEntry = useMemo(
+    () => preLawsuits.find((e) => `${e.folderId}::${e.itemId}` === selectedKey) || null,
+    [preLawsuits, selectedKey]
+  );
+
+  const handleSelectCase = (entry: PreLawsuitEntry) => {
+    const key = `${entry.folderId}::${entry.itemId}`;
+    setSelectedKey(key);
+    setAnalyzeError(null);
+    setExtraction(null);
+    setAnalyzedHashes([]);
+    setDriveSavedLink(null);
+    setAuditHash(null);
+
+    // Pré-seleciona automaticamente Ata/Sentença, Contrato de Honorários e Inicial Origem (ou todos com Drive ID se não houver match)
+    const attachments = entry.caseData.attachments || [];
+    const preferred = attachments
+      .filter((a) => PRIORITY_SLOTS.has(a.slot) && Boolean(a.driveFileId))
+      .map((a) => a.id);
+    const fallback = attachments.filter((a) => Boolean(a.driveFileId)).slice(0, 5).map((a) => a.id);
+    setSelectedAttachmentIds(preferred.length > 0 ? preferred : fallback);
+
+    // Pré-carrega os metadados já existentes na pasta de Processos a Distribuir
+    const base = buildDefaultExecucaoFormState();
+    const estValue = parseMoneyBr(entry.caseData.estimatedValue);
+    const finePct = parsePctBr(entry.caseData.finePercent);
+
+    setForm({
+      ...base,
+      executadoNome: entry.caseData.opposingPartyName || '',
+      executadoCpf: entry.caseData.opposingPartyCpfCnpj || '',
+      numeroProcessoOrigem: entry.caseData.originProcessNumber || '',
+      valorCausaOriginal: estValue,
+      percentualMultaContratual: finePct,
+    });
+    setAiFilledFields(new Set());
+  };
+
+  const toggleAttachment = (attId: string) => {
+    setSelectedAttachmentIds((prev) =>
+      prev.includes(attId) ? prev.filter((id) => id !== attId) : [...prev, attId]
+    );
+  };
+
+  const fetchBcbSeries = async (mode: CivelIndexMode, startIso: string, endIso: string) => {
+    if (mode === 'manual' || !startIso || !endIso) return;
+    setLoadingBcb(true);
+    setBcbStatus(null);
+    try {
+      const res = await fetch(
+        `/api/bcb/indices?index=${encodeURIComponent(mode)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`
+      );
+      const json = (await res.json()) as {
+        rates?: Record<string, number>;
+        count?: number;
+        error?: string;
+      };
+      if (res.ok && json.rates) {
+        setBcbRates(json.rates);
+        setBcbStatus(
+          `${mode} BCB sincronizado (${Object.keys(json.rates).length} competência${Object.keys(json.rates).length === 1 ? '' : 's'})`
+        );
+      } else {
+        setBcbStatus(json.error || `Série ${mode} ainda sem divulgação para o período selecionado.`);
+      }
+    } catch {
+      setBcbStatus('Não foi possível consultar a série oficial do BCB agora.');
+    } finally {
+      setLoadingBcb(false);
+    }
+  };
+
+  // Cálculo determinístico em tempo real
+  const { civelState, calcResult, usedMinimumWageFloor } = useMemo(
+    () => computeExecucaoCalculation(form, bcbRates),
+    [form, bcbRates]
+  );
+
+  // Petição montada em tempo real
+  const { fullText, pendingPlaceholders } = useMemo(
+    () =>
+      buildExecucaoPetitionText({
+        form,
+        calcResult,
+        usedMinimumWageFloor,
+        office,
+        auditHash,
+      }),
+    [form, calcResult, usedMinimumWageFloor, office, auditHash]
+  );
+
+  // Analisa os anexos selecionados (direto do Google Drive + eventuais locais) via Gemini
+  const handleAnalyzeWithAi = async () => {
+    setAnalyzeError(null);
+    const chosenAttachments: PreLawsuitAttachment[] = (selectedEntry?.caseData.attachments || []).filter(
+      (a) => selectedAttachmentIds.includes(a.id) && Boolean(a.driveFileId)
+    );
+
+    if (chosenAttachments.length === 0 && localExtraFiles.length === 0) {
+      setAnalyzeError(
+        'Selecione ao menos um arquivo sincronizado no Google Drive da pasta acima (ou anexe PDFs locais).'
+      );
+      return;
+    }
+
+    setAnalyzing(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (!token) {
+        setAnalyzeError('Sessão expirada. Faça login novamente no painel.');
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append(
+        'driveAttachments',
+        JSON.stringify(
+          chosenAttachments.map((a) => ({
+            driveFileId: a.driveFileId,
+            fileName: a.originalName || a.standardName,
+            slot: a.slot,
+          }))
+        )
+      );
+      if (selectedEntry) {
+        fd.append(
+          'caseContext',
+          JSON.stringify({
+            clienteExequente: selectedEntry.clientName,
+            executado: selectedEntry.caseData.opposingPartyName,
+            cpfCnpj: selectedEntry.caseData.opposingPartyCpfCnpj,
+            qualificacaoAnotada: selectedEntry.caseData.opposingPartyQualification,
+            processoOrigem: selectedEntry.caseData.originProcessNumber,
+            valorEstimado: selectedEntry.caseData.estimatedValue,
+            percentualMulta: selectedEntry.caseData.finePercent,
+            notasEmail: selectedEntry.caseData.emailNotes,
+          })
+        );
+      }
+      if (extraInstruction.trim()) {
+        fd.append('extraInstruction', extraInstruction.trim());
+      }
+      for (const f of localExtraFiles) {
+        fd.append('localFiles', f);
+      }
+
+      const res = await fetch('/api/peticoes/execucao-extrajudicial', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+
+      const json = (await res.json()) as {
+        success?: boolean;
+        model?: string;
+        fileHashes?: AnalyzedFileHash[];
+        extracted?: ExecucaoExtractionPayload;
+        error?: string;
+      };
+
+      if (!res.ok || !json.success || !json.extracted) {
+        setAnalyzeError(json.error || 'Não foi possível extrair os dados dos documentos.');
+        return;
+      }
+
+      const { nextState, aiFilledFields: filled } = mergeExtractionIntoExecucaoForm(
+        form,
+        json.extracted
+      );
+      setForm(nextState);
+      setAiFilledFields(new Set(filled));
+      setExtraction(json.extracted);
+      setExtractionModel(json.model || null);
+      setAnalyzedHashes(json.fileHashes || []);
+
+      // Gera hash SHA-256 de auditoria do conjunto
+      const hashPayload = JSON.stringify({
+        state: nextState,
+        files: (json.fileHashes || []).map((f) => f.sha256),
+      });
+      const digest = await computeTextSha256(hashPayload);
+      setAuditHash(digest);
+
+      // Se a IA extraiu data da audiência e o índice é oficial BCB, já busca os índices do Banco Central
+      if (nextState.dataEventoIso && nextState.indexMode !== 'manual') {
+        void fetchBcbSeries(
+          nextState.indexMode,
+          nextState.dataEventoIso,
+          nextState.dataLiquidacaoIso
+        );
+      }
+    } catch (err: unknown) {
+      setAnalyzeError(
+        err instanceof Error ? err.message : 'Erro inesperado ao consultar a IA.'
+      );
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const generateDocxBlob = async (): Promise<{ blob: Blob; fileName: string }> => {
+    const cleanExec = (form.executadoNome || 'EXECUTADO')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .toUpperCase()
+      .slice(0, 48);
+    const title = `EXECUCAO_TITULO_EXTRAJUDICIAL_${cleanExec}`;
+
+    const res = await fetch('/api/ged/export-docx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title,
+        content: fullText,
+        includePetitionClosing: true,
+      }),
+    });
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errJson.error || 'Erro ao gerar arquivo Word timbrado.');
+    }
+    const blob = await res.blob();
+    return { blob, fileName: `${title}.docx` };
+  };
+
+  const handleDownloadDocx = async () => {
+    setExportingDocx(true);
+    try {
+      const { blob, fileName } = await generateDocxBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Falha ao baixar .docx');
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const handleSaveDocxToDrive = async () => {
+    if (!selectedEntry) {
+      alert('Selecione primeiro uma pasta em "Processos a Distribuir" para salvar no Drive.');
+      return;
+    }
+    setSavingToDrive(true);
+    setDriveSavedLink(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (!token) {
+        alert('Sessão expirada. Faça login novamente.');
+        return;
+      }
+
+      const { blob, fileName } = await generateDocxBlob();
+      const file = new File([blob], fileName, {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      });
+
+      const cleanClient = selectedEntry.clientName || 'COSTA & FONSECA';
+      const cleanOpposing = selectedEntry.caseData.opposingPartyName || form.executadoNome || 'Caso';
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('scope', 'client');
+      fd.append('clientName', cleanClient);
+      fd.append('subPath', `Processos a Distribuir/${cleanOpposing}`);
+      fd.append('standardName', fileName);
+
+      const uploadRes = await fetch('/api/connectors/google/drive/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const uploadJson = (await uploadRes.json()) as {
+        success?: boolean;
+        file?: { webViewLink?: string };
+        error?: string;
+      };
+      if (!uploadRes.ok || !uploadJson.success) {
+        throw new Error(uploadJson.error || 'Falha ao salvar no Google Drive.');
+      }
+      setDriveSavedLink(uploadJson.file?.webViewLink || 'saved');
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Erro ao enviar petição para o Google Drive.');
+    } finally {
+      setSavingToDrive(false);
+    }
+  };
+
+  const handleOpenCalcPdf = async () => {
+    const hash =
+      auditHash ||
+      (await computeTextSha256(
+        JSON.stringify({ form, totalDueCents: calcResult.totalDueCents })
+      ));
+    setAuditHash(hash);
+    openCivelPdfReport({
+      state: civelState,
+      result: calcResult,
+      office,
+      assumptions: [
+        `Cláusula penal contratual de ${form.percentualMultaContratual}% sobre o valor da causa originária (${formatCentsBRL(Math.round(form.valorCausaOriginal * 100))}) nos termos do contrato de honorários.`,
+        usedMinimumWageFloor
+          ? `Aplicado piso contratual mínimo de 01 salário-mínimo (${formatCentsBRL(Math.round(form.salarioMinimoReferencia * 100))}).`
+          : '',
+        form.numeroProcessoOrigem
+          ? `Processo trabalhista originário: ${form.numeroProcessoOrigem}.`
+          : '',
+      ].filter(Boolean),
+      attachmentHashes: analyzedHashes.map((h) => ({ fileName: h.fileName, sha256: h.sha256 })),
+      auditHash: hash,
+      auditTimestamp: new Date().toLocaleString('pt-BR'),
+      includeClientStatementDefault: false,
+    });
+  };
+
+  const updateField = <K extends keyof ExecucaoPetitionFormState>(
+    key: K,
+    value: ExecucaoPetitionFormState[K]
+  ) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const fieldBadge = (key: keyof ExecucaoPetitionFormState, val: string | number) => {
+    const empty = typeof val === 'number' ? val <= 0 : !String(val || '').trim();
+    if (empty) {
+      return (
+        <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">
+          Preencher
+        </span>
+      );
+    }
+    if (aiFilledFields.has(String(key))) {
+      return (
+        <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300">
+          IA
+        </span>
+      );
+    }
+    return null;
+  };
+
+  // Renderiza prévia destacando campos [PREENCHER: ...] em marca-texto amarelo
+  const renderHighlightedPreview = (text: string) => {
+    const parts = text.split(/(\[PREENCHER:[^\]]+\])/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('[PREENCHER:')) {
+        return (
+          <mark
+            key={idx}
+            className="bg-amber-200 dark:bg-amber-500/40 text-amber-950 dark:text-amber-100 px-1 py-0.5 rounded font-bold"
+          >
+            {part}
+          </mark>
+        );
+      }
+      return <span key={idx}>{part}</span>;
+    });
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Banner do Template Oficial Ativo */}
+      <div className="rounded-2xl bg-gradient-to-r from-[#0f172a] via-[#131f33] to-[#1e293b] text-white p-5 border border-[#b8975a]/40 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/20 text-[#e2c690] border border-[#b8975a]/40">
+              <Sparkles className="h-3 w-3" />
+              Template Inteligente Ativo
+            </span>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+              Google Drive + IA + Cálculo Cível + DOCX 2027
+            </span>
+          </div>
+          <h2 className="text-lg font-serif font-bold text-white">
+            TORRES &amp; SILVA — Execução de Título Extrajudicial (Costa &amp; Fonseca · 2027)
+          </h2>
+          <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
+            Selecione abaixo uma pasta de <strong>Processos a Distribuir</strong>, escolha os anexos (Ata/Sentença, Contrato de Honorários e Inicial Trabalhista) e gere a petição inicial de execução já preenchida, com cálculo cível atualizado e pronta em <strong>Word (.docx) Timbrado 2027</strong> + <strong>Demonstrativo Pericial PDF</strong>.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void loadPreLawsuits()}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer shrink-0"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loadingCases ? 'animate-spin' : ''}`} />
+          <span>Atualizar Pastas</span>
+        </button>
+      </div>
+
+      {/* PASSO 1: SELECIONAR PASTA EM "PROCESSOS A DISTRIBUIR" E ARQUIVOS */}
+      <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-7 rounded-lg bg-[#0f172a] text-[#e2c690] font-bold text-xs flex items-center justify-center">
+              1
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Selecionar Pasta em &ldquo;Processos a Distribuir&rdquo;
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Os dossiês salvos na aba <strong>Clientes &amp; Pastas → Processos a Distribuir</strong> aparecem automaticamente aqui.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-semibold text-slate-500">
+            {preLawsuits.length} dossiê{preLawsuits.length === 1 ? '' : 's'} encontrado{preLawsuits.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        {loadingCases ? (
+          <div className="py-8 flex items-center justify-center gap-2 text-slate-500 text-xs">
+            <Loader2 className="h-4 w-4 animate-spin text-[#b8975a]" />
+            <span>Buscando dossiês de Processos a Distribuir...</span>
+          </div>
+        ) : preLawsuits.length === 0 ? (
+          <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+            <FolderOpen className="h-7 w-7 text-slate-400 mx-auto" />
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Nenhuma pasta cadastrada em &ldquo;Processos a Distribuir&rdquo; ainda.
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Você pode criar uma em <strong>Clientes &amp; Pastas → Costa &amp; Fonseca → Processos a Distribuir</strong> ou anexar os PDFs manualmente logo abaixo.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {preLawsuits.map((entry) => {
+              const key = `${entry.folderId}::${entry.itemId}`;
+              const isSelected = selectedKey === key;
+              const driveCount = (entry.caseData.attachments || []).filter((a) => a.driveFileId).length;
+              const totalCount = (entry.caseData.attachments || []).length;
+              const isDistributed = entry.caseData.status === 'DISTRIBUIDO';
+
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectCase(entry)}
+                  className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-[#b8975a] ring-2 ring-[#b8975a]/35 bg-[#b8975a]/5 dark:bg-[#b8975a]/10 shadow-sm'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/60 bg-slate-50/50 dark:bg-slate-900/40'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
+                      {entry.clientName}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        isDistributed
+                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {isDistributed ? 'Distribuído' : `${totalCount} anexo(s)`}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white mt-1 line-clamp-1">
+                    {entry.caseData.opposingPartyName}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
+                    {entry.caseData.originProcessNumber
+                      ? `Origem: ${entry.caseData.originProcessNumber}`
+                      : entry.caseData.actionType}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2.5 text-[10px]">
+                    {entry.caseData.estimatedValue && (
+                      <span className="px-2 py-0.5 rounded bg-slate-900 text-[#e2c690] font-bold">
+                        {entry.caseData.estimatedValue}{' '}
+                        {entry.caseData.finePercent ? `(${entry.caseData.finePercent})` : ''}
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold">
+                      <HardDrive className="h-3 w-3" />
+                      {driveCount} no Drive
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Arquivos da Pasta Selecionada + Upload complementar */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+          {selectedEntry && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <FolderOpen className="h-4 w-4 text-[#b8975a]" />
+                  <span>
+                    Arquivos de <strong>{selectedEntry.caseData.opposingPartyName}</strong> (selecione os PDFs para a IA ler direto do Google Drive):
+                  </span>
+                </p>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedAttachmentIds(
+                        (selectedEntry.caseData.attachments || [])
+                          .filter((a) => Boolean(a.driveFileId))
+                          .map((a) => a.id)
+                      )
+                    }
+                    className="text-[#8c6b39] dark:text-[#e2c690] font-semibold hover:underline cursor-pointer"
+                  >
+                    Marcar todos
+                  </button>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedAttachmentIds(
+                        (selectedEntry.caseData.attachments || [])
+                          .filter((a) => PRIORITY_SLOTS.has(a.slot) && Boolean(a.driveFileId))
+                          .map((a) => a.id)
+                      )
+                    }
+                    className="text-slate-600 dark:text-slate-300 font-semibold hover:underline cursor-pointer"
+                  >
+                    Apenas 3 essenciais (Ata, Contrato e Inicial)
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {(selectedEntry.caseData.attachments || []).map((att) => {
+                  const hasDrive = Boolean(att.driveFileId);
+                  const checked = selectedAttachmentIds.includes(att.id);
+                  return (
+                    <label
+                      key={att.id}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs transition-all ${
+                        !hasDrive
+                          ? 'opacity-60 border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/30 cursor-not-allowed'
+                          : checked
+                            ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!hasDrive}
+                        checked={checked}
+                        onChange={() => toggleAttachment(att.id)}
+                        className="mt-0.5 accent-emerald-600"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-900 text-[#e2c690]">
+                            {SLOT_LABELS[att.slot] || att.slot}
+                          </span>
+                          {!hasDrive && (
+                            <span className="text-[9px] text-amber-600 font-semibold">
+                              Só local
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-semibold text-slate-800 dark:text-slate-100 truncate mt-1">
+                          {att.originalName || att.standardName}
+                        </p>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Upload local opcional + instrução complementar + Botão Analisar */}
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 pt-1">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.docx,.txt,image/*"
+              className="hidden"
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                e.target.value = '';
+                if (picked.length > 0) {
+                  setLocalExtraFiles((prev) => [...prev, ...picked].slice(0, 8));
+                }
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#b8975a] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5 text-[#b8975a]" />
+              <span>Anexar PDF extra (opcional)</span>
+            </button>
+
+            <input
+              type="text"
+              value={extraInstruction}
+              onChange={(e) => setExtraInstruction(e.target.value)}
+              placeholder="Instrução opcional para a IA (ex.: usar índice INPC ou destacar notificação de 04/12/2026)..."
+              className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+            />
+
+            <button
+              type="button"
+              disabled={analyzing}
+              onClick={() => void handleAnalyzeWithAi()}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#b8975a] to-[#d4b475] hover:brightness-105 text-[#0f172a] font-extrabold text-xs shadow-md cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              {analyzing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Lendo PDFs no Drive &amp; Calculando...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4" />
+                  <span>Analisar Documentos com IA &amp; Montar Execução</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {localExtraFiles.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {localExtraFiles.map((f, idx) => (
+                <span
+                  key={`${f.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                >
+                  <FileText className="h-3 w-3 text-[#b8975a]" />
+                  <span>{f.name}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLocalExtraFiles((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {analyzeError && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 text-xs font-medium flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{analyzeError}</span>
+            </div>
+          )}
+
+          {extraction && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  <span>
+                    Análise concluída ({extractionModel || 'Gemini'}) · {analyzedHashes.length} documento(s) lido(s)
+                  </span>
+                </div>
+                {auditHash && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200">
+                    SHA-256: {auditHash.slice(0, 14)}…
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-emerald-900 dark:text-emerald-100 leading-relaxed">
+                {extraction.assistantSummary}
+              </p>
+              {extraction.citations.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 pt-1">
+                  {extraction.citations.slice(0, 6).map((c, idx) => (
+                    <div
+                      key={idx}
+                      className="text-[10px] p-2 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-emerald-200/70 dark:border-emerald-800/60"
+                    >
+                      <div className="flex items-center justify-between font-bold text-slate-700 dark:text-slate-200">
+                        <span>
+                          {c.fileName} {c.page ? `· ${c.page}` : ''}
+                        </span>
+                        <span className="text-emerald-600">
+                          {Math.round((c.confidence || 0.85) * 100)}%
+                        </span>
+                      </div>
+                      <p className="text-slate-500 dark:text-slate-400 italic mt-0.5 line-clamp-2">
+                        &ldquo;{c.quote}&rdquo;
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* PASSO 2 + PASSO 3: FORMULÁRIO DE REVISÃO / CÁLCULO + PRÉVIA DA PETIÇÃO */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* COLUNA ESQUERDA: CAMPOS EM AMARELO + CÁLCULO CÍVEL */}
+        <div className="xl:col-span-5 space-y-4">
+          {/* Bloco A: Foro & Qualificação do Executado */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-md bg-[#0f172a] text-[#e2c690] font-bold text-[11px] flex items-center justify-center">
+                2
+              </span>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                Campos da Petição (Foro, Executado &amp; Origem)
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-12 gap-2.5">
+              <div className="col-span-7">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Comarca (Foro do Réu)</span>
+                  {fieldBadge('comarcaForo', form.comarcaForo)}
+                </label>
+                <input
+                  type="text"
+                  value={form.comarcaForo}
+                  onChange={(e) => updateField('comarcaForo', e.target.value)}
+                  placeholder="Ex.: Buritis"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  UF
+                </label>
+                <input
+                  type="text"
+                  maxLength={2}
+                  value={form.ufForo}
+                  onChange={(e) => updateField('ufForo', e.target.value.toUpperCase())}
+                  className="w-full px-2 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 uppercase text-center font-bold outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Vara (opc.)
+                </label>
+                <input
+                  type="text"
+                  value={form.varaNumero}
+                  onChange={(e) => updateField('varaNumero', e.target.value)}
+                  placeholder="___ª"
+                  className="w-full px-2 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-9">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Nome Completo do Executado</span>
+                  {fieldBadge('executadoNome', form.executadoNome)}
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoNome}
+                  onChange={(e) => updateField('executadoNome', e.target.value)}
+                  placeholder="Nome completo"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Gênero
+                </label>
+                <select
+                  value={form.executadoGenero}
+                  onChange={(e) => updateField('executadoGenero', e.target.value as 'M' | 'F')}
+                  className="w-full px-2 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                >
+                  <option value="M">Masc.</option>
+                  <option value="F">Fem.</option>
+                </select>
+              </div>
+
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Estado Civil</span>
+                  {fieldBadge('executadoEstadoCivil', form.executadoEstadoCivil)}
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoEstadoCivil}
+                  onChange={(e) => updateField('executadoEstadoCivil', e.target.value)}
+                  placeholder="solteiro / casado..."
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Data de Nascimento</span>
+                  {fieldBadge('executadoDataNascimento', form.executadoDataNascimento)}
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoDataNascimento}
+                  onChange={(e) => updateField('executadoDataNascimento', e.target.value)}
+                  placeholder="DD/MM/AAAA"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>CPF</span>
+                  {fieldBadge('executadoCpf', form.executadoCpf)}
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoCpf}
+                  onChange={(e) => updateField('executadoCpf', e.target.value)}
+                  placeholder="000.000.000-00"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-6">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  RG (opcional se constar)
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoRg}
+                  onChange={(e) => updateField('executadoRg', e.target.value)}
+                  placeholder="RG + Órgão"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-6">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Profissão
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoProfissao}
+                  onChange={(e) => updateField('executadoProfissao', e.target.value)}
+                  placeholder="Ex.: trabalhador rural"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-6">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Filiação (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoFiliacao}
+                  onChange={(e) => updateField('executadoFiliacao', e.target.value)}
+                  placeholder="Nome da mãe / pai"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-12">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Endereço Completo do Executado</span>
+                  {fieldBadge('executadoEndereco', form.executadoEndereco)}
+                </label>
+                <input
+                  type="text"
+                  value={form.executadoEndereco}
+                  onChange={(e) => updateField('executadoEndereco', e.target.value)}
+                  placeholder="Rua, nº, bairro, cidade/UF, CEP"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-12 gap-2.5">
+              <div className="col-span-5">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Data do Contrato</span>
+                  {fieldBadge('dataAssinaturaContrato', form.dataAssinaturaContrato)}
+                </label>
+                <input
+                  type="text"
+                  value={form.dataAssinaturaContrato}
+                  onChange={(e) => updateField('dataAssinaturaContrato', e.target.value)}
+                  placeholder="DD/MM/AAAA"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-7">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Nº Processo Trabalhista (Origem)</span>
+                  {fieldBadge('numeroProcessoOrigem', form.numeroProcessoOrigem)}
+                </label>
+                <input
+                  type="text"
+                  value={form.numeroProcessoOrigem}
+                  onChange={(e) => updateField('numeroProcessoOrigem', e.target.value)}
+                  placeholder="0000000-00.2026.5.00.0000"
+                  className="w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Vara do Trabalho Origem</span>
+                  {fieldBadge('varaTrabalhoOrigem', form.varaTrabalhoOrigem)}
+                </label>
+                <input
+                  type="text"
+                  value={form.varaTrabalhoOrigem}
+                  onChange={(e) => updateField('varaTrabalhoOrigem', e.target.value)}
+                  placeholder="Ex.: Vara do Trabalho de Unaí/MG"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Reclamada na Ação Origem</span>
+                  {fieldBadge('nomeReclamadaOrigem', form.nomeReclamadaOrigem)}
+                </label>
+                <input
+                  type="text"
+                  value={form.nomeReclamadaOrigem}
+                  onChange={(e) => updateField('nomeReclamadaOrigem', e.target.value)}
+                  placeholder="Nome da empresa / empregador"
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-8">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Motivo do Descumprimento Contratual
+                </label>
+                <select
+                  value={form.motivoInadimplemento}
+                  onChange={(e) => {
+                    const m = e.target.value as ExecucaoPetitionFormState['motivoInadimplemento'];
+                    setForm((prev) => ({
+                      ...prev,
+                      motivoInadimplemento: m,
+                      percentualMultaContratual: m === 'destituicao' ? 30 : 15,
+                    }));
+                  }}
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                >
+                  <option value="ausencia_audiencia">Ausência em Audiência / Arquivamento Art. 844 CLT (15%)</option>
+                  <option value="desistencia">Desistência da Ação Após Propositura (15%)</option>
+                  <option value="destituicao">Destituição / Revogação de Poderes — Cláusula 4.1 (30%)</option>
+                  <option value="outro">Outro Descumprimento Contratual</option>
+                </select>
+              </div>
+              <div className="col-span-4 flex items-end pb-1">
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.incluirJusticaGratuita}
+                    onChange={(e) => updateField('incluirJusticaGratuita', e.target.checked)}
+                    className="accent-[#b8975a]"
+                  />
+                  <span>Justiça Gratuita</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Bloco B: Motor de Cálculo Cível Integrado */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Scale className="h-4 w-4 text-[#b8975a]" />
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                  Cálculo Cível Determinístico (Embutido na Peça)
+                </h3>
+              </div>
+              <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
+                {formatCentsBRL(calcResult.totalDueCents)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-12 gap-2.5">
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Valor da Causa Origem (R$)</span>
+                  {fieldBadge('valorCausaOriginal', form.valorCausaOriginal)}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={form.valorCausaOriginal || ''}
+                  onChange={(e) =>
+                    updateField('valorCausaOriginal', Number.parseFloat(e.target.value) || 0)
+                  }
+                  placeholder="59769.54"
+                  className="w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Multa (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={form.percentualMultaContratual}
+                  onChange={(e) =>
+                    updateField('percentualMultaContratual', Number.parseFloat(e.target.value) || 0)
+                  }
+                  className="w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Juros (% a.m.)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={form.interestRatePct}
+                  onChange={(e) =>
+                    updateField('interestRatePct', Number.parseFloat(e.target.value) || 0)
+                  }
+                  className="w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-6">
+                <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  <span>Marco Inicial (Audiência)</span>
+                  {fieldBadge('dataEventoIso', form.dataEventoIso)}
+                </label>
+                <input
+                  type="date"
+                  value={form.dataEventoIso}
+                  onChange={(e) => updateField('dataEventoIso', e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="col-span-6">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Data-Base Liquidação
+                </label>
+                <input
+                  type="date"
+                  value={form.dataLiquidacaoIso}
+                  onChange={(e) => updateField('dataLiquidacaoIso', e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+
+              <div className="col-span-7">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Índice de Correção (BCB)
+                </label>
+                <select
+                  value={form.indexMode}
+                  onChange={(e) => {
+                    const nextIdx = e.target.value as CivelIndexMode;
+                    updateField('indexMode', nextIdx);
+                    if (nextIdx !== 'manual' && form.dataEventoIso) {
+                      void fetchBcbSeries(nextIdx, form.dataEventoIso, form.dataLiquidacaoIso);
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                >
+                  <option value="IPCA-E">IPCA-E (Oficial BCB)</option>
+                  <option value="INPC">INPC (Oficial BCB)</option>
+                  <option value="IGP-M">IGP-M (Oficial BCB)</option>
+                  <option value="SELIC">SELIC (Oficial BCB)</option>
+                  <option value="manual">Manual (% fixa a.m.)</option>
+                </select>
+              </div>
+              <div className="col-span-5 flex items-end">
+                <button
+                  type="button"
+                  disabled={loadingBcb || form.indexMode === 'manual' || !form.dataEventoIso}
+                  onClick={() =>
+                    void fetchBcbSeries(form.indexMode, form.dataEventoIso, form.dataLiquidacaoIso)
+                  }
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingBcb ? 'animate-spin' : ''}`} />
+                  <span>Puxar BCB</span>
+                </button>
+              </div>
+            </div>
+
+            {bcbStatus && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">{bcbStatus}</p>
+            )}
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-500">
+                  Multa Base ({form.percentualMultaContratual}%):
+                </span>
+                <strong className="font-mono text-slate-800 dark:text-slate-100">
+                  {formatCentsBRL(calcResult.effectivePrincipalCents)}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Correção Monetária:</span>
+                <strong className="font-mono text-slate-800 dark:text-slate-100">
+                  {formatCentsBRL(calcResult.correctionAmountCents)}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">
+                  Juros de Mora ({calcResult.interestPct.toFixed(2).replace('.', ',')}%):
+                </span>
+                <strong className="font-mono text-amber-700 dark:text-amber-300">
+                  {formatCentsBRL(calcResult.interestAmountCents)}
+                </strong>
+              </div>
+              <div className="flex justify-between pt-1.5 mt-1 border-t border-slate-200 dark:border-slate-700 text-xs">
+                <span className="font-bold text-slate-900 dark:text-white">
+                  TOTAL ATUALIZADO ({formatIsoDateBr(form.dataLiquidacaoIso)}):
+                </span>
+                <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                  {formatCentsBRL(calcResult.totalDueCents)}
+                </strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* COLUNA DIREITA: PRÉVIA DA PETIÇÃO + EXPORTAÇÃO */}
+        <div className="xl:col-span-7 bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-md bg-[#0f172a] text-[#e2c690] font-bold text-[11px] flex items-center justify-center">
+                3
+              </span>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Petição de Execução Pronta (Timbrado Oficial 2027)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {pendingPlaceholders.length === 0 ? (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold inline-flex items-center gap-1">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Todos os campos obrigatórios preenchidos!
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 dark:text-amber-300 font-semibold inline-flex items-center gap-1">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      {pendingPlaceholders.length} campo(s) pendente(s) destacado(s) em amarelo
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(fullText);
+                  setCopiedText(true);
+                  setTimeout(() => setCopiedText(false), 2000);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#b8975a] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                {copiedText ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copiedText ? 'Copiado!' : 'Copiar'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenCalcPdf()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-xs font-bold cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Cálculo PDF</span>
+              </button>
+
+              {selectedEntry && (
+                <button
+                  type="button"
+                  disabled={savingToDrive}
+                  onClick={() => void handleSaveDocxToDrive()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {savingToDrive ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CloudUpload className="h-3.5 w-3.5" />
+                  )}
+                  <span>Salvar no Drive</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={exportingDocx}
+                onClick={() => void handleDownloadDocx()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#0f172a] text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {exportingDocx ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>Baixar Word (.docx)</span>
+              </button>
+            </div>
+          </div>
+
+          {driveSavedLink && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                Petição .docx salva diretamente na pasta do caso no Google Drive!
+              </span>
+              {driveSavedLink.startsWith('http') && (
+                <a
+                  href={driveSavedLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 underline font-bold"
+                >
+                  Abrir no Drive <ChevronRight className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* Prévia em folha A4 simulada */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-5 sm:p-7 max-h-[760px] overflow-y-auto shadow-inner">
+            <div className="font-serif text-[13px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
+              {renderHighlightedPreview(fullText)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

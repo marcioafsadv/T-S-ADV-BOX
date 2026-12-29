@@ -95,11 +95,11 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         badge: 'SIGN',
       },
       {
-        label: 'Banco de Peças (GED)',
+        label: 'Gerador de Petições',
         href: '/dashboard/advogado/ged',
         icon: Library,
         match: (p) => p.startsWith('/dashboard/advogado/ged'),
-        badge: 'GED',
+        badge: 'IA',
       },
       {
         label: 'Calculadora Jurídica',
@@ -168,7 +168,7 @@ function getBreadcrumbTitle(pathname: string, tab: string | null): string {
   if (pathname.startsWith('/dashboard/advogado/crm')) return 'CRM de Leads & Funil Comercial';
   if (pathname.startsWith('/dashboard/advogado/documentos')) return 'Gerador de Contrato e Procuração';
   if (pathname.startsWith('/dashboard/advogado/assinador')) return 'Assinador Eletrônico Jurídico (MP 2.200-2)';
-  if (pathname.startsWith('/dashboard/advogado/ged')) return 'Banco de Peças & GED Jurídico';
+  if (pathname.startsWith('/dashboard/advogado/ged')) return 'Gerador de Petições & Acervo GED';
   if (pathname.startsWith('/dashboard/advogado/honorarios')) return 'Controle de Honorários & Despesas';
   if (pathname.startsWith('/dashboard/advogado/pastas')) return 'Clientes & Pastas — Visão 360º';
   if (pathname.startsWith('/dashboard/advogado/consulta')) return 'Ata da Primeira Consulta';
