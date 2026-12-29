@@ -114,13 +114,12 @@ function parsePctBr(raw?: string | null): number {
 }
 
 function isEntryCompleted(entry: PreLawsuitEntry): boolean {
-  if (entry.caseData.status === 'DISTRIBUIDO') return true;
-  const atts = entry.caseData.attachments || [];
-  return atts.some((a) => a.slot === 'peticao_gerada');
+  return entry.caseData.status === 'DISTRIBUIDO' || Boolean(entry.caseData.generatorCompletedAt);
 }
 
 export default function ExecucaoGeneratorPanel() {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [queueFilter, setQueueFilter] = useState<'pending' | 'completed'>('pending');
   const [caseSearch, setCaseSearch] = useState('');
   const [loadingCases, setLoadingCases] = useState(true);
   const [preLawsuits, setPreLawsuits] = useState<PreLawsuitEntry[]>([]);
@@ -234,12 +233,18 @@ export default function ExecucaoGeneratorPanel() {
     [preLawsuits]
   );
 
-  const completedPreLawsuitsCount = preLawsuits.length - pendingPreLawsuits.length;
+  const completedPreLawsuits = useMemo(
+    () => preLawsuits.filter((e) => isEntryCompleted(e)),
+    [preLawsuits]
+  );
 
-  const filteredPendingPreLawsuits = useMemo(() => {
+  const completedPreLawsuitsCount = completedPreLawsuits.length;
+  const activeQueueList = queueFilter === 'pending' ? pendingPreLawsuits : completedPreLawsuits;
+
+  const filteredQueuePreLawsuits = useMemo(() => {
     const q = caseSearch.trim().toLowerCase();
-    if (!q) return pendingPreLawsuits;
-    return pendingPreLawsuits.filter((e) => {
+    if (!q) return activeQueueList;
+    return activeQueueList.filter((e) => {
       const hay = [
         e.clientName,
         e.caseData.opposingPartyName,
@@ -251,11 +256,11 @@ export default function ExecucaoGeneratorPanel() {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [pendingPreLawsuits, caseSearch]);
+  }, [activeQueueList, caseSearch]);
 
   const selectedEntry = useMemo(
-    () => pendingPreLawsuits.find((e) => `${e.folderId}::${e.itemId}` === selectedKey) || null,
-    [pendingPreLawsuits, selectedKey]
+    () => activeQueueList.find((e) => `${e.folderId}::${e.itemId}` === selectedKey) || null,
+    [activeQueueList, selectedKey]
   );
 
   const handleSelectCase = (entry: PreLawsuitEntry) => {
@@ -666,6 +671,7 @@ export default function ExecucaoGeneratorPanel() {
             ...item,
             preLawsuitData: {
               ...item.preLawsuitData,
+              generatorCompletedAt: nowIso,
               driveFolderUrl: folderUrlFinal || item.preLawsuitData.driveFolderUrl,
               attachments: [...filtered, petAttachment, calcAttachment],
             },
@@ -725,6 +731,7 @@ export default function ExecucaoGeneratorPanel() {
             ...entry,
             caseData: {
               ...entry.caseData,
+              generatorCompletedAt: nowIso,
               driveFolderUrl: folderUrlFinal || entry.caseData.driveFolderUrl,
               attachments: [...filtered, petAttachment, calcAttachment],
             },
@@ -1151,19 +1158,41 @@ export default function ExecucaoGeneratorPanel() {
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-                  {pendingPreLawsuits.length} pendente{pendingPreLawsuits.length === 1 ? '' : 's'}
-                </span>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueueFilter('pending');
+                    setSelectedKey(null);
+                  }}
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                    queueFilter === 'pending'
+                      ? 'bg-[#0f172a] text-[#e2c690] shadow-sm'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  A Distribuir ({pendingPreLawsuits.length})
+                </button>
                 {completedPreLawsuitsCount > 0 && (
-                  <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                    ({completedPreLawsuitsCount} já na pasta do cliente)
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueueFilter('completed');
+                      setSelectedKey(null);
+                    }}
+                    className={`text-xs font-bold px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                      queueFilter === 'completed'
+                        ? 'bg-[#0f172a] text-[#e2c690] shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Concluídos ({completedPreLawsuitsCount})
+                  </button>
                 )}
               </div>
             </div>
 
-            {pendingPreLawsuits.length > 0 && (
+            {activeQueueList.length > 0 && (
               <div className="relative">
                 <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1188,31 +1217,36 @@ export default function ExecucaoGeneratorPanel() {
             {loadingCases ? (
               <div className="py-8 flex items-center justify-center gap-2 text-slate-500 text-xs">
                 <Loader2 className="h-4 w-4 animate-spin text-[#b8975a]" />
-                <span>Buscando dossiês pendentes de Processos a Distribuir...</span>
+                <span>Buscando dossiês de Processos a Distribuir...</span>
               </div>
-            ) : pendingPreLawsuits.length === 0 ? (
+            ) : activeQueueList.length === 0 ? (
               <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1.5">
                 <CheckCircle2 className="h-7 w-7 text-emerald-500 mx-auto" />
                 <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  Nenhum processo pendente para gerar petição!
+                  {queueFilter === 'pending'
+                    ? 'Nenhum processo pendente para gerar petição!'
+                    : 'Nenhum dossiê concluído/distribuído ainda.'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {completedPreLawsuitsCount > 0
-                    ? `Todos os ${completedPreLawsuitsCount} dossiê(s) já tiveram petição + cálculo salvos ou foram distribuídos e permanecem na pasta do cliente em Clientes & Pastas.`
-                    : 'Cadastre uma nova pasta em Clientes & Pastas → Processos a Distribuir para ela aparecer aqui.'}
+                  {queueFilter === 'pending'
+                    ? completedPreLawsuitsCount > 0
+                      ? `Todos os ${completedPreLawsuitsCount} dossiê(s) já foram salvos ou distribuídos e permanecem na pasta do cliente em Clientes & Pastas.`
+                      : 'Cadastre uma nova pasta em Clientes & Pastas → Processos a Distribuir para ela aparecer aqui.'
+                    : 'Quando você clicar em Salvar Petição + Cálculo ou distribuir uma ação, ela aparecerá aqui e na pasta do cliente.'}
                 </p>
               </div>
-            ) : filteredPendingPreLawsuits.length === 0 ? (
+            ) : filteredQueuePreLawsuits.length === 0 ? (
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
-                Nenhum dossiê pendente encontrado para &ldquo;{caseSearch}&rdquo;.
+                Nenhum dossiê encontrado para &ldquo;{caseSearch}&rdquo;.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
-                {filteredPendingPreLawsuits.map((entry) => {
+                {filteredQueuePreLawsuits.map((entry) => {
                   const key = `${entry.folderId}::${entry.itemId}`;
                   const isSelected = selectedKey === key;
                   const driveCount = (entry.caseData.attachments || []).filter((a) => a.driveFileId).length;
                   const totalCount = (entry.caseData.attachments || []).length;
+                  const isDistributed = entry.caseData.status === 'DISTRIBUIDO';
 
                   return (
                     <button
@@ -1233,10 +1267,16 @@ export default function ExecucaoGeneratorPanel() {
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                             isSelected
                               ? 'bg-[#0f172a] text-[#e2c690]'
-                              : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                              : isDistributed
+                                ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
                           }`}
                         >
-                          {isSelected ? 'Aberto ▲' : `${totalCount} anexo(s)`}
+                          {isSelected
+                            ? 'Aberto ▲'
+                            : isDistributed
+                              ? 'Distribuído'
+                              : `${totalCount} anexo(s)`}
                         </span>
                       </div>
                       <p className="text-sm font-bold text-slate-900 dark:text-white mt-1 line-clamp-1">
