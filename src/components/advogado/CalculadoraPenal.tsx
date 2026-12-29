@@ -78,6 +78,7 @@ function formatYmd(totalDays: number): string {
 }
 
 function addDaysToIso(isoDate: string, daysToAdd: number): string {
+  if (!isoDate) return '';
   const d = parseLocalDate(isoDate);
   d.setDate(d.getDate() + Math.round(daysToAdd));
   return toDateKey(d);
@@ -102,37 +103,33 @@ export default function CalculadoraPenal() {
   const [copied, setCopied] = useState(false);
 
   // ---------------- DOSIMETRIA TRIFÁSICA (ART. 68 CP) ----------------
-  const [minYears, setMinYears] = useState('5');
-  const [minMonths, setMinMonths] = useState('0');
-  const [maxYears, setMaxYears] = useState('15');
-  const [maxMonths, setMaxMonths] = useState('0');
+  const [minYears, setMinYears] = useState('');
+  const [minMonths, setMinMonths] = useState('');
+  const [maxYears, setMaxYears] = useState('');
+  const [maxMonths, setMaxMonths] = useState('');
   const [unfavorableIds, setUnfavorableIds] = useState<string[]>([]);
   const [phase1Rule, setPhase1Rule] = useState<'stj_1_8' | 'min_1_6'>('stj_1_8');
   const [aggravatingCount, setAggravatingCount] = useState('0');
-  const [mitigatingCount, setMitigatingCount] = useState('1');
+  const [mitigatingCount, setMitigatingCount] = useState('0');
   const [isRecidivist, setIsRecidivist] = useState(false);
   const [increaseFrac, setIncreaseFrac] = useState('0');
-  const [decreaseFrac, setDecreaseFrac] = useState('2/3'); // ex: tráfico privilegiado 2/3
+  const [decreaseFrac, setDecreaseFrac] = useState('0');
 
   // ---------------- EXECUÇÃO PENAL (DETRAÇÃO, REMIÇÃO, PROGRESSÃO) ----------------
-  const [execYears, setExecYears] = useState('6');
-  const [execMonths, setExecMonths] = useState('0');
-  const [execDays, setExecDays] = useState('0');
-  const [startDate, setStartDate] = useState(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() - 8);
-    return toDateKey(d);
-  });
+  const [execYears, setExecYears] = useState('');
+  const [execMonths, setExecMonths] = useState('');
+  const [execDays, setExecDays] = useState('');
+  const [startDate, setStartDate] = useState('');
   const [detractionMode, setDetractionMode] = useState<'days' | 'period'>('days');
-  const [detractionDaysInput, setDetractionDaysInput] = useState('45');
+  const [detractionDaysInput, setDetractionDaysInput] = useState('');
   const [detractionStart, setDetractionStart] = useState('');
   const [detractionEnd, setDetractionEnd] = useState('');
 
   // Remição (Art. 126 LEP)
-  const [workDays, setWorkDays] = useState('90');
-  const [studyHours, setStudyHours] = useState('120');
+  const [workDays, setWorkDays] = useState('');
+  const [studyHours, setStudyHours] = useState('');
   const [studyCompletedBonus, setStudyCompletedBonus] = useState(false);
-  const [booksRead, setBooksRead] = useState('3');
+  const [booksRead, setBooksRead] = useState('');
 
   // Progressão e Livramento
   const [progressionId, setProgressionId] = useState<(typeof PROGRESSION_FRACTIONS)[number]['id']>('16');

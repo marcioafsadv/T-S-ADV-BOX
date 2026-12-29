@@ -216,17 +216,13 @@ export default function CalculadoraBancaria() {
   const [modality, setModality] = useState<BankingModalityId>('BACEN_VEICULOS');
   const [contractSystem, setContractSystem] = useState<AmortizationSystem>('price');
   const [revisedSystem, setRevisedSystem] = useState<AmortizationSystem>('price');
-  const [principalInput, setPrincipalInput] = useState('55000');
-  const [abusiveFeesInput, setAbusiveFeesInput] = useState('2450'); // Seguro prestamista / TAC / Avaliação
-  const [monthsInput, setMonthsInput] = useState('48');
-  const [paidInstallmentsInput, setPaidInstallmentsInput] = useState('14');
-  const [contractRateInput, setContractRateInput] = useState('3.25');
-  const [marketRateInput, setMarketRateInput] = useState('1.85');
-  const [contractDate, setContractDate] = useState(() => {
-    const d = new Date();
-    d.setFullYear(d.getFullYear() - 1);
-    return toDateKey(d);
-  });
+  const [principalInput, setPrincipalInput] = useState('');
+  const [abusiveFeesInput, setAbusiveFeesInput] = useState('');
+  const [monthsInput, setMonthsInput] = useState('');
+  const [paidInstallmentsInput, setPaidInstallmentsInput] = useState('');
+  const [contractRateInput, setContractRateInput] = useState('');
+  const [marketRateInput, setMarketRateInput] = useState('');
+  const [contractDate, setContractDate] = useState('');
 
   const [loadingBacen, setLoadingBacen] = useState(false);
   const [bacenMsg, setBacenMsg] = useState('');
@@ -239,10 +235,6 @@ export default function CalculadoraBancaria() {
     if (meta) {
       setContractSystem(meta.defaultSystem);
       setRevisedSystem(meta.defaultSystem);
-      setContractRateInput(meta.defaultContractRate);
-      setMarketRateInput(meta.defaultMarketRate);
-      setPrincipalInput(meta.defaultPrincipal);
-      setMonthsInput(meta.defaultMonths);
       setBacenMsg('');
     }
   };

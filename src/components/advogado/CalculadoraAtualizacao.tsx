@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   X,
   Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { parseLocalDate, toDateKey } from '@/lib/businessDays';
@@ -30,21 +31,23 @@ function formatPct(val: number): string {
   return `${val.toFixed(2).replace('.', ',')}%`;
 }
 
+function safeDateBr(iso?: string | null): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '—';
+  return parseLocalDate(iso).toLocaleDateString('pt-BR');
+}
+
 function buildDefaultParams(): CalculationParams {
-  const now = new Date();
-  const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), 10);
-  const interestStart = new Date(now.getFullYear() - 1, now.getMonth() + 1, 2);
   return {
     label: '',
-    principal: 12500,
-    startDate: toDateKey(oneYearAgo),
-    endDate: toDateKey(now),
+    principal: 0,
+    startDate: '',
+    endDate: toDateKey(new Date()),
     indexMode: 'manual',
-    monthlyRatePct: 0.45,
+    monthlyRatePct: 0,
     interestRatePct: 1.0,
-    interestStartDate: toDateKey(interestStart),
-    applyArt523Fine: true,
-    applyArt523Fees: true,
+    interestStartDate: '',
+    applyArt523Fine: false,
+    applyArt523Fees: false,
     contractFeePct: 30,
   };
 }
@@ -61,7 +64,13 @@ interface MonthMemoryRow {
   source: 'base' | 'bcb' | 'manual';
 }
 
-export default function CalculadoraAtualizacao({ embedded = false }: { embedded?: boolean }) {
+export default function CalculadoraAtualizacao({
+  embedded = false,
+  initialCalculoId = null,
+}: {
+  embedded?: boolean;
+  initialCalculoId?: string | null;
+}) {
   const [params, setParams] = useState<CalculationParams>(() => buildDefaultParams());
   const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
   const [loadingBcb, setLoadingBcb] = useState(false);
@@ -73,8 +82,15 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
   const [copied, setCopied] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
 
+  const handleResetCalculation = () => {
+    setParams(buildDefaultParams());
+    setBcbRates({});
+    setBcbStatusMsg('');
+  };
+
   useEffect(() => {
     const loadHistory = async () => {
+      let loaded: CalculationRecord[] = [];
       if (isSupabaseConfigured) {
         try {
           const { data, error } = await supabase
@@ -84,17 +100,20 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
             .limit(30);
           if (error) throw error;
           setStorageMode('supabase');
-          setHistory(
-            (data || []).map((r: Record<string, unknown>) => ({
-              id: String(r.id),
-              label: String(r.label || 'Cálculo'),
-              principal_amount: Number(r.principal_amount || 0),
-              total_due: Number(r.total_due || 0),
-              client_net: Number(r.client_net || 0),
-              params: r.params as CalculationParams,
-              created_at: String(r.created_at || ''),
-            }))
-          );
+          loaded = (data || []).map((r: Record<string, unknown>) => ({
+            id: String(r.id),
+            label: String(r.label || 'Cálculo'),
+            principal_amount: Number(r.principal_amount || 0),
+            total_due: Number(r.total_due || 0),
+            client_net: Number(r.client_net || 0),
+            params: r.params as CalculationParams,
+            created_at: String(r.created_at || ''),
+          }));
+          setHistory(loaded);
+          if (initialCalculoId) {
+            const explicit = loaded.find((item) => item.id === initialCalculoId);
+            if (explicit?.params) setParams(explicit.params);
+          }
           return;
         } catch {
           // fallback local
@@ -103,13 +122,20 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
       setStorageMode('local');
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) setHistory(JSON.parse(raw));
+        if (raw) {
+          loaded = JSON.parse(raw) as CalculationRecord[];
+          setHistory(loaded);
+          if (initialCalculoId) {
+            const explicit = loaded.find((item) => item.id === initialCalculoId);
+            if (explicit?.params) setParams(explicit.params);
+          }
+        }
       } catch {
         setHistory([]);
       }
     };
-    loadHistory();
-  }, []);
+    void loadHistory();
+  }, [initialCalculoId]);
 
   const handleFetchBcb = async (indexName: CalculationParams['indexMode']) => {
     if (indexName === 'manual') {
@@ -139,15 +165,36 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
 
   // Motor de Cálculo Jurídico Mês a Mês
   const result = useMemo(() => {
-    const start = parseLocalDate(params.startDate);
-    const end = parseLocalDate(params.endDate);
-    const intStart = parseLocalDate(params.interestStartDate || params.startDate);
     const principal = Math.max(0, Number(params.principal) || 0);
-
     const rows: MonthMemoryRow[] = [];
     const msPerDay = 24 * 60 * 60 * 1000;
 
-    if (end < start || principal <= 0) {
+    if (!params.startDate || !params.endDate || principal <= 0) {
+      return {
+        rows,
+        factor: 1,
+        correctedPrincipal: principal,
+        correctionAmount: 0,
+        correctionPct: 0,
+        interestMonths: 0,
+        interestPct: 0,
+        interestAmount: 0,
+        subtotal: principal,
+        art523Fine: 0,
+        art523Fees: 0,
+        totalDue: principal,
+        clientCredit: principal,
+        contractFees: 0,
+        officeTotal: 0,
+        clientNet: principal,
+      };
+    }
+
+    const start = parseLocalDate(params.startDate);
+    const end = parseLocalDate(params.endDate);
+    const intStart = parseLocalDate(params.interestStartDate || params.startDate);
+
+    if (end < start) {
       return {
         rows,
         factor: 1,
@@ -277,8 +324,8 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
   }, [params, bcbRates]);
 
   const plainSummary = useMemo(() => {
-    const startFmt = parseLocalDate(params.startDate).toLocaleDateString('pt-BR');
-    const endFmt = parseLocalDate(params.endDate).toLocaleDateString('pt-BR');
+    const startFmt = safeDateBr(params.startDate);
+    const endFmt = safeDateBr(params.endDate);
     const idxDesc =
       params.indexMode === 'manual'
         ? `${params.monthlyRatePct}% a.m. (manual)`
@@ -310,7 +357,7 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
   }, [params, result]);
 
   const handleSaveCalculation = async () => {
-    const label = params.label.trim() || `Cálculo ${parseLocalDate(params.endDate).toLocaleDateString('pt-BR')}`;
+    const label = params.label.trim() || `Cálculo ${safeDateBr(params.endDate)}`;
     const recBase = {
       label,
       principal_amount: params.principal,
@@ -383,6 +430,15 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleResetCalculation}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2.5 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-[#b8975a]" />
+            <span>Novo Cálculo</span>
+          </button>
+
           <button
             onClick={() => setShowHistory(true)}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2.5 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 hover:border-[#b8975a] cursor-pointer"
@@ -458,7 +514,7 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
             {formatCurrency(result.totalDue)}
           </span>
           <span className="text-xs text-slate-400">
-            em {parseLocalDate(params.endDate).toLocaleDateString('pt-BR')}
+            em {safeDateBr(params.endDate)}
             {params.applyArt523Fine || params.applyArt523Fees ? ' • com art. 523' : ''}
           </span>
         </div>
@@ -694,8 +750,7 @@ export default function CalculadoraAtualizacao({ embedded = false }: { embedded?
                 Resumo do Cálculo
               </h2>
               <span className="text-xs text-slate-500">
-                {parseLocalDate(params.startDate).toLocaleDateString('pt-BR')} a{' '}
-                {parseLocalDate(params.endDate).toLocaleDateString('pt-BR')}
+                {safeDateBr(params.startDate)} a {safeDateBr(params.endDate)}
               </span>
             </div>
 
