@@ -608,12 +608,14 @@ export default function ExecucaoGeneratorPanel() {
       case 'action_title':
       case 'section_heading':
         return (
-          <h4
+          <div
             key={idx}
-            className="text-center font-bold uppercase text-slate-950 dark:text-white mt-5 mb-2.5 tracking-wide"
+            className="my-6 px-4 py-2.5 border-[3px] border-double border-[#B8860B] bg-[#fdfbf7] dark:bg-[#b8975a]/10 text-center"
           >
-            {renderInlineRunsReact(block.text.toUpperCase(), { bold: true })}
-          </h4>
+            <h4 className="font-bold uppercase text-slate-950 dark:text-white tracking-wide leading-snug">
+              {renderInlineRunsReact(block.text.toUpperCase(), { bold: true })}
+            </h4>
+          </div>
         );
       case 'paragraph':
         return (

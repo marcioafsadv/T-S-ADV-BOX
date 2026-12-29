@@ -225,14 +225,24 @@ function ptToTwips(pt: number): number {
 
 function buildRunXml(
   run: InlineRun,
-  extra?: { sizeHalfPt?: number; colorHex?: string; forceBold?: boolean; forceItalic?: boolean }
+  extra?: {
+    sizeHalfPt?: number;
+    colorHex?: string;
+    forceBold?: boolean;
+    forceItalic?: boolean;
+    cleanExport?: boolean;
+  }
 ): string {
+  const cleanExport = extra?.cleanExport !== false;
   const isBold = Boolean(extra?.forceBold || run.bold);
   const isItalic = Boolean(extra?.forceItalic || run.italic);
-  const isUnderline = Boolean(run.underline);
-  const sz = extra?.sizeHalfPt ? `<w:sz w:val="${extra.sizeHalfPt}"/><w:szCs w:val="${extra.sizeHalfPt}"/>` : '';
+  // No modo protocolo limpo, remove sublinhados de placeholder e qualquer marca-texto amarelo
+  const isUnderline = Boolean(run.underline && !(cleanExport && run.isPlaceholder));
+  const sz = extra?.sizeHalfPt
+    ? `<w:sz w:val="${extra.sizeHalfPt}"/><w:szCs w:val="${extra.sizeHalfPt}"/>`
+    : '';
   const color = extra?.colorHex ? `<w:color w:val="${extra.colorHex}"/>` : '';
-  const highlight = run.isPlaceholder ? '<w:highlight w:val="yellow"/>' : '';
+  const highlight = !cleanExport && run.isPlaceholder ? '<w:highlight w:val="yellow"/>' : '';
   const rPrInner = `${FONT_RPR}${isBold ? '<w:b/><w:bCs/>' : ''}${isItalic ? '<w:i/><w:iCs/>' : ''}${
     isUnderline ? '<w:u w:val="single"/>' : ''
   }${sz}${color}${highlight}`;
@@ -254,6 +264,7 @@ function buildInlineRunsXml(
     underline?: boolean;
     sizeHalfPt?: number;
     colorHex?: string;
+    cleanExport?: boolean;
   }
 ): string {
   const parsed = parseInlineMarkdown(markdown, {
@@ -266,9 +277,43 @@ function buildInlineRunsXml(
       buildRunXml(r, {
         sizeHalfPt: defaults?.sizeHalfPt,
         colorHex: defaults?.colorHex,
+        cleanExport: defaults?.cleanExport,
       })
     )
     .join('');
+}
+
+/**
+ * Caixa de tópico / título de seção com moldura dourada dupla (#B8860B),
+ * padding interno confortável (140 twips top/bottom), respiro externo
+ * (spacing.before = 360 antes e spacing.after = 240 depois) e keepNext
+ * para jamais deixar título órfão no final da página.
+ */
+function buildGoldFramedHeadingXml(titleText: string, cleanExport = true): string {
+  const totalWidth = 8504;
+  const runs = buildInlineRunsXml(titleText.toUpperCase(), {
+    bold: true,
+    sizeHalfPt: 24,
+    colorHex: '0F172A',
+    cleanExport,
+  });
+
+  // Parágrafo de respiro ANTES da caixa (spacing.before = 360) colado na caixa (keepNext)
+  const beforeSpacer = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:keepNext/><w:spacing w:before="360" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>`;
+
+  // Moldura dourada dupla (#B8860B) centralizada com padding interno top/bottom = 140 twips
+  const goldDoubleBorders =
+    '<w:tcBorders><w:top w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:left w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:bottom w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:right w:val="double" w:sz="6" w:space="0" w:color="B8860B"/></w:tcBorders>';
+  const cellMar =
+    '<w:tcMar><w:top w:w="140" w:type="dxa"/><w:bottom w:w="140" w:type="dxa"/><w:left w:w="220" w:type="dxa"/><w:right w:w="220" w:type="dxa"/></w:tcMar>';
+  const innerPara = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:keepNext/><w:spacing w:before="0" w:after="0" w:line="280" w:lineRule="auto"/><w:jc w:val="center"/><w:rPr>${FONT_RPR}<w:b/><w:bCs/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`;
+
+  const tbl = `<w:tbl><w:tblPr><w:tblW w:w="${totalWidth}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:left w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:bottom w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:right w:val="double" w:sz="6" w:space="0" w:color="B8860B"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="${totalWidth}"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="${totalWidth}" w:type="dxa"/>${goldDoubleBorders}<w:shd w:val="clear" w:color="auto" w:fill="FDFBF7"/>${cellMar}<w:vAlign w:val="center"/></w:tcPr>${innerPara}</w:tc></w:tr></w:tbl>`;
+
+  // Parágrafo de respiro DEPOIS da caixa (spacing.after = 240) colado no próximo parágrafo (keepNext)
+  const afterSpacer = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:keepNext/><w:spacing w:before="0" w:after="240" w:line="20" w:lineRule="exact"/></w:pPr></w:p>`;
+
+  return `${beforeSpacer}${tbl}${afterSpacer}`;
 }
 
 function buildCalcTableXml(
@@ -524,7 +569,11 @@ function buildSignaturesXml(
  * Torres & Silva (margens 2,5cm / 3,0cm, entrelinha 1,5 no corpo e 1,0 em citações,
  * negritos inline preservados, títulos centralizados e tabela de cálculo nativa).
  */
-export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
+export function buildStructuredBlocksXml(
+  blocks: PetitionDocBlock[],
+  options?: { cleanExport?: boolean }
+): string {
+  const cleanExport = options?.cleanExport !== false;
   const parts: string[] = [];
 
   for (const block of blocks) {
@@ -534,6 +583,7 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
         const runs = buildInlineRunsXml(block.text.toUpperCase(), {
           bold: true,
           sizeHalfPt: 24,
+          cleanExport,
         });
         parts.push(
           `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="360" w:lineRule="auto"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:b/><w:bCs/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
@@ -547,6 +597,7 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
         const runs = buildInlineRunsXml(txt, {
           bold: block.bold ?? true,
           sizeHalfPt: 24,
+          cleanExport,
         });
         parts.push(
           `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="360" w:lineRule="auto"/><w:jc w:val="left"/><w:rPr>${FONT_RPR}${
@@ -558,21 +609,14 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
 
       case 'action_title':
       case 'section_heading': {
-        const runs = buildInlineRunsXml(block.text.toUpperCase(), {
-          bold: true,
-          sizeHalfPt: 24,
-        });
-        // 14pt antes (280 twips), 8pt depois (160 twips), CENTRALIZADO, SEM recuo de 1ª linha
-        parts.push(
-          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:keepNext/><w:spacing w:before="280" w:after="160" w:line="360" w:lineRule="auto"/><w:jc w:val="center"/><w:rPr>${FONT_RPR}<w:b/><w:bCs/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
-        );
+        parts.push(buildGoldFramedHeadingXml(block.text, cleanExport));
         break;
       }
 
       case 'paragraph': {
         const after = ptToTwips(block.spaceAfterPt ?? 7);
         const indent = block.noFirstLineIndent ? '' : '<w:ind w:firstLine="1701"/>';
-        const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24 });
+        const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24, cleanExport });
         parts.push(
           `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="360" w:lineRule="auto"/>${indent}<w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
         );
@@ -589,6 +633,7 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
           const runs = buildInlineRunsXml(pMd, {
             italic: Boolean(block.italic),
             sizeHalfPt: 20,
+            cleanExport,
           });
           parts.push(
             `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="${before}" w:after="${after}" w:line="240" w:lineRule="auto"/><w:ind w:left="2268"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}${
@@ -606,7 +651,7 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
 
       case 'pedido_item': {
         // Recuo esquerdo fixo 1,0 cm (567 twips), SEM recuo de primeira linha, 6pt (120 twips) entre alíneas
-        const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24 });
+        const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24, cleanExport });
         parts.push(
           `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="120" w:line="360" w:lineRule="auto"/><w:ind w:left="567"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
         );
@@ -616,7 +661,7 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
       case 'closing_line': {
         const before = ptToTwips(block.spaceBeforePt ?? 0);
         const after = ptToTwips(block.spaceAfterPt ?? 6);
-        const runs = buildInlineRunsXml(block.text, { sizeHalfPt: 24 });
+        const runs = buildInlineRunsXml(block.text, { sizeHalfPt: 24, cleanExport });
         parts.push(
           `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="${before}" w:after="${after}" w:line="360" w:lineRule="auto"/><w:jc w:val="center"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
         );
@@ -636,11 +681,13 @@ export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
 /**
  * Gera .docx timbrado oficial 2027 diretamente a partir do AST (`PetitionDocBlock[]`),
  * preservando 100% do cabeçalho (logo), marca d'água e rodapé mármore/dourado,
- * aplicando margens exatas de 2,5 cm (sup/inf) e 3,0 cm (esq/dir).
+ * aplicando margens exatas de 2,5 cm (sup/inf) e 3,0 cm (esq/dir) e saída limpa para protocolo.
  */
 export function generateStructuredDocxFromOfficialTemplate(
-  blocks: PetitionDocBlock[]
+  blocks: PetitionDocBlock[],
+  options?: { cleanExport?: boolean }
 ): Buffer {
+  const cleanExport = options?.cleanExport !== false;
   const templatePath = resolveTemplatePath();
   const templateBytes = fs.readFileSync(templatePath);
   const entries = parseZipEntries(templateBytes);
@@ -670,7 +717,11 @@ export function generateStructuredDocxFromOfficialTemplate(
   // Margens oficiais: 2,5 cm sup/inf (1417 twips) e 3,0 cm esq/dir (1701 twips)
   const cleanSectPr = `<w:sectPr>${headerRef}${footerRef}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1701" w:bottom="1417" w:left="1701" w:header="0" w:footer="283" w:gutter="0"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>`;
 
-  const injectedXml = buildStructuredBlocksXml(blocks);
+  let injectedXml = buildStructuredBlocksXml(blocks, { cleanExport });
+  if (cleanExport) {
+    // Garantia absoluta de saída limpa para protocolo: sem marca-texto amarelo residual
+    injectedXml = injectedXml.replace(/<w:highlight[^>]*\/>/g, '');
+  }
   docXml = `${docXml.slice(0, bodyStartMatch + '<w:body>'.length)}${injectedXml}${cleanSectPr}${docXml.slice(bodyEndMatch)}`;
 
   entries[docIdx] = replaceEntryText(entries[docIdx], docXml);

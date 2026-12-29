@@ -9,6 +9,8 @@ export interface ExecucaoPetitionPdfOptions {
   doc: StructuredPetitionDocument;
   office: OfficeSettings;
   assetBaseUrl?: string;
+  /** Por padrão true na exportação final de protocolo: remove marca-texto amarelo e sublinhado de placeholder */
+  cleanExport?: boolean;
 }
 
 function escapeHtml(value: string): string {
@@ -32,51 +34,54 @@ function resolveAssetUrl(url: string | undefined | null, baseUrl?: string): stri
 
 export function renderInlineMarkdownToHtml(
   markdown: string,
-  defaults?: { bold?: boolean; italic?: boolean; underline?: boolean }
+  defaults?: { bold?: boolean; italic?: boolean; underline?: boolean; cleanExport?: boolean }
 ): string {
+  const cleanExport = defaults?.cleanExport !== false;
   const runs = parseInlineMarkdown(markdown, defaults);
   return runs
     .map((run) => {
       let html = escapeHtml(run.text).replace(/\n/g, '<br/>');
-      if (run.underline) html = `<u>${html}</u>`;
+      if (run.underline && !(cleanExport && run.isPlaceholder)) html = `<u>${html}</u>`;
       if (run.italic) html = `<em>${html}</em>`;
       if (run.bold) html = `<strong>${html}</strong>`;
-      if (run.isPlaceholder) html = `<mark class="ph-mark">${html}</mark>`;
+      if (!cleanExport && run.isPlaceholder) html = `<mark class="ph-mark">${html}</mark>`;
       return html;
     })
     .join('');
 }
 
-function renderBlockToHtml(block: PetitionDocBlock): string {
+function renderBlockToHtml(block: PetitionDocBlock, cleanExport = true): string {
   switch (block.type) {
     case 'addressing':
       return `<p class="blk-addressing" style="margin-bottom:${block.spaceAfterPt ?? 60}pt;">${renderInlineMarkdownToHtml(
         block.text.toUpperCase(),
-        { bold: true }
+        { bold: true, cleanExport }
       )}</p>`;
 
     case 'meta_line': {
       const txt = block.uppercase ? block.text.toUpperCase() : block.text;
       return `<p class="blk-meta" style="margin-bottom:${block.spaceAfterPt ?? 6}pt;">${renderInlineMarkdownToHtml(
         txt,
-        { bold: block.bold ?? true }
+        { bold: block.bold ?? true, cleanExport }
       )}</p>`;
     }
 
     case 'action_title':
-      return `<p class="blk-action-title">${renderInlineMarkdownToHtml(block.text.toUpperCase(), {
-        bold: true,
-      })}</p>`;
+      return `<div class="blk-topic-frame"><p class="blk-action-title">${renderInlineMarkdownToHtml(
+        block.text.toUpperCase(),
+        { bold: true, cleanExport }
+      )}</p></div>`;
 
     case 'section_heading':
-      return `<h2 class="blk-section-heading">${renderInlineMarkdownToHtml(block.text.toUpperCase(), {
-        bold: true,
-      })}</h2>`;
+      return `<div class="blk-topic-frame"><h2 class="blk-section-heading">${renderInlineMarkdownToHtml(
+        block.text.toUpperCase(),
+        { bold: true, cleanExport }
+      )}</h2></div>`;
 
     case 'paragraph':
       return `<p class="blk-paragraph${block.noFirstLineIndent ? ' no-indent' : ''}" style="margin-bottom:${
         block.spaceAfterPt ?? 7
-      }pt;">${renderInlineMarkdownToHtml(block.markdown)}</p>`;
+      }pt;">${renderInlineMarkdownToHtml(block.markdown, { cleanExport })}</p>`;
 
     case 'quote':
       return `<div class="blk-quote${block.italic ? ' is-italic' : ''}">${block.paragraphs
@@ -84,13 +89,14 @@ function renderBlockToHtml(block: PetitionDocBlock): string {
           (p) =>
             `<p class="blk-quote-p">${renderInlineMarkdownToHtml(p, {
               italic: Boolean(block.italic),
+              cleanExport,
             })}</p>`
         )
         .join('')}</div>`;
 
     case 'calc_table': {
       const subHtml = block.subtitleLines
-        .map((l) => `<div class="calc-sub-line">${renderInlineMarkdownToHtml(l)}</div>`)
+        .map((l) => `<div class="calc-sub-line">${renderInlineMarkdownToHtml(l, { cleanExport })}</div>`)
         .join('');
       const rowsHtml = block.rows
         .map(
@@ -145,12 +151,12 @@ function renderBlockToHtml(block: PetitionDocBlock): string {
     }
 
     case 'pedido_item':
-      return `<p class="blk-pedido">${renderInlineMarkdownToHtml(block.markdown)}</p>`;
+      return `<p class="blk-pedido">${renderInlineMarkdownToHtml(block.markdown, { cleanExport })}</p>`;
 
     case 'closing_line':
       return `<p class="blk-closing" style="margin-top:${block.spaceBeforePt ?? 0}pt;margin-bottom:${
         block.spaceAfterPt ?? 6
-      }pt;">${renderInlineMarkdownToHtml(block.text)}</p>`;
+      }pt;">${renderInlineMarkdownToHtml(block.text, { cleanExport })}</p>`;
 
     case 'signatures':
       return `
@@ -170,7 +176,7 @@ function renderBlockToHtml(block: PetitionDocBlock): string {
 }
 
 export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions): string {
-  const { doc, office, assetBaseUrl = '' } = options;
+  const { doc, office, assetBaseUrl = '', cleanExport = true } = options;
   const logoSrc = resolveAssetUrl(office.logo_url || '/logo-torres-silva.jpg', assetBaseUrl);
   const watermarkSrc = resolveAssetUrl(office.watermark_image_url || '', assetBaseUrl);
 
@@ -186,7 +192,7 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
     office.website ? office.website : '',
   ].filter(Boolean);
 
-  const bodyHtml = doc.blocks.map(renderBlockToHtml).join('\n');
+  const bodyHtml = doc.blocks.map((b) => renderBlockToHtml(b, cleanExport)).join('\n');
 
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -278,8 +284,8 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      width: 330px;
-      opacity: 0.045;
+      width: 320px;
+      opacity: 0.035;
       pointer-events: none;
       z-index: 0;
     }
@@ -359,17 +365,29 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
       line-height: 1.5;
     }
 
+    .blk-topic-frame {
+      margin: 26px 0 18px 0;
+      padding: 9px 18px;
+      border: 3px double #B8860B;
+      background: #fdfbf7;
+      text-align: center;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
     .blk-action-title,
     .blk-section-heading {
-      margin: 14pt 0 8pt 0;
+      margin: 0;
       text-align: center;
       text-indent: 0;
       font-size: 12pt;
       font-weight: 700;
       text-transform: uppercase;
-      line-height: 1.5;
-      page-break-after: avoid;
-      break-after: avoid;
+      letter-spacing: 0.4px;
+      color: #0f172a;
+      line-height: 1.35;
     }
 
     .blk-paragraph {

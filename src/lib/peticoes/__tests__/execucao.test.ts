@@ -120,8 +120,12 @@ test('Paridade AST -> DOCX OOXML -> HTML/PDF no caso real Costa & Fonseca x Gils
   const xml = buildStructuredBlocksXml(doc.blocks);
   // Endereçamento com respiro 60pt (1200 twips) e negrito
   assert.ok(xml.includes('w:after="1200"'));
-  // Títulos centralizados com 14pt antes (280) e 8pt depois (160)
-  assert.ok(xml.includes('w:before="280" w:after="160"'));
+  // Tópicos com moldura dourada dupla (#B8860B), padding 140 twips, respiro 360 antes e 240 depois, e keepNext
+  assert.ok(xml.includes('w:val="double" w:sz="6" w:space="0" w:color="B8860B"'));
+  assert.ok(xml.includes('<w:top w:w="140" w:type="dxa"/><w:bottom w:w="140" w:type="dxa"/>'));
+  assert.ok(xml.includes('w:before="360"'));
+  assert.ok(xml.includes('w:after="240"'));
+  assert.ok(xml.includes('<w:keepNext/>'));
   assert.ok(xml.includes('<w:jc w:val="center"/>'));
   // Parágrafos comuns com recuo 1ª linha 3,0 cm (1701 twips) e entrelinha 1,5 (360)
   assert.ok(xml.includes('<w:ind w:firstLine="1701"/>'));
@@ -152,6 +156,11 @@ test('Paridade AST -> DOCX OOXML -> HTML/PDF no caso real Costa & Fonseca x Gils
     assetBaseUrl: 'https://t-s-adv-box.vercel.app',
   });
   assert.ok(html.includes('margin: 25mm 30mm 25mm 30mm'));
+  assert.ok(html.includes('margin: 26px 0 18px 0'));
+  assert.ok(html.includes('border: 3px double #B8860B'));
+  assert.ok(html.includes('padding: 9px 18px'));
+  assert.ok(html.includes('break-after: avoid'));
+  assert.ok(html.includes('opacity: 0.035'));
   assert.ok(html.includes('text-indent: 30mm'));
   assert.ok(html.includes('margin: 6pt 0 10pt 40mm'));
   assert.ok(html.includes('margin: 0 0 6pt 10mm'));
@@ -163,7 +172,7 @@ test('Paridade AST -> DOCX OOXML -> HTML/PDF no caso real Costa & Fonseca x Gils
   assert.ok(html.includes('<table class="calc-table">'));
 });
 
-test('Piso contratual de 1 salário-mínimo e concordância feminina sem "(a)"', () => {
+test('Saída limpa de protocolo remove marca-texto amarelo e sublinhado de placeholder no DOCX e PDF', () => {
   const form = {
     ...buildDefaultExecucaoFormState('2026-12-29'),
     executadoNome: 'Maria Teste',
@@ -195,4 +204,11 @@ test('Piso contratual de 1 salário-mínimo e concordância feminina sem "(a)"',
   assert.equal(doc.plainText.includes('devedor(a)'), false);
   assert.equal(doc.plainText.includes('compelido(a)'), false);
   assert.ok(doc.pendingPlaceholders.length > 0);
+
+  // Modo protocolo limpo (default): SEM <w:highlight> no DOCX e SEM <mark class="ph-mark"> no PDF
+  const cleanXml = buildStructuredBlocksXml(doc.blocks);
+  assert.equal(cleanXml.includes('<w:highlight'), false, 'DOCX de protocolo não pode ter marca-texto amarelo');
+
+  const cleanHtml = buildExecucaoPetitionPdfHtml({ doc, office: MOCK_OFFICE });
+  assert.equal(cleanHtml.includes('<mark class="ph-mark">'), false, 'PDF de protocolo não pode ter marca-texto amarelo');
 });
