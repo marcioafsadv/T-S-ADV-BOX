@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:clt": "node node_modules/typescript/bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --skipLibCheck --outDir .next/clt-tests src/lib/trabalhista/schema.ts src/lib/trabalhista/autofillAdapter.ts src/lib/trabalhista/calculatorEngine.ts src/lib/trabalhista/pjeCalcReport.ts src/lib/trabalhista/__tests__/trabalhista.test.ts && node --test .next/clt-tests/__tests__/trabalhista.test.js",
-    "test:civel": "node node_modules/typescript/bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --skipLibCheck --outDir .next/civel-tests src/lib/businessDays.ts src/lib/civel/schema.ts src/lib/civel/calculatorEngine.ts src/lib/civel/__tests__/civel.test.ts && node --test .next/civel-tests/civel/__tests__/civel.test.js"
+    "test:civel": "node node_modules/typescript/bin/tsc --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --skipLibCheck --outDir .next/civel-tests src/lib/businessDays.ts src/lib/types.ts src/lib/civel/schema.ts src/lib/civel/calculatorEngine.ts src/lib/civel/civelPdfReport.ts src/lib/civel/__tests__/civel.test.ts && node --test .next/civel-tests/civel/__tests__/civel.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.110.8",

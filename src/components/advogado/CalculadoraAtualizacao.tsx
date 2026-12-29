@@ -24,6 +24,8 @@ import {
   Play,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
+import { readOfficeConfigLocal } from '@/lib/officeConfig';
+import { openCivelPdfReport } from '@/lib/civel/civelPdfReport';
 import AiDocumentExtractorCard from '@/components/advogado/AiDocumentExtractorCard';
 import CivelCopilotChat, {
   type CopilotChatMessage,
@@ -277,7 +279,7 @@ export default function CalculadoraAtualizacao({
     [chatMessages]
   );
 
-  const handleGenerateFinalCalculation = async () => {
+  const handleGenerateFinalCalculation = async (): Promise<{ hash: string; timestamp: string }> => {
     const payload = JSON.stringify({
       state,
       totalDueCents: result.totalDueCents,
@@ -286,8 +288,26 @@ export default function CalculadoraAtualizacao({
       chatInstructions: chatInstructionsLog,
     });
     const hash = await computeTextSha256(payload);
+    const timestamp = new Date().toLocaleString('pt-BR');
     setAuditHash(hash);
-    setGeneratedAt(new Date().toLocaleString('pt-BR'));
+    setGeneratedAt(timestamp);
+    return { hash, timestamp };
+  };
+
+  const handleOpenPdfReport = async () => {
+    const { hash, timestamp } = await handleGenerateFinalCalculation();
+    const office = readOfficeConfigLocal();
+    openCivelPdfReport({
+      state,
+      result,
+      office,
+      assumptions,
+      chatInstructions: chatInstructionsLog,
+      attachmentHashes: fileHashes.map((f) => ({ fileName: f.fileName, sha256: f.sha256 })),
+      auditHash: hash,
+      auditTimestamp: timestamp,
+      includeClientStatementDefault: false,
+    });
   };
 
   const handleApplyCopilotPlan = (
@@ -475,10 +495,7 @@ export default function CalculadoraAtualizacao({
 
           <button
             type="button"
-            onClick={async () => {
-              await handleGenerateFinalCalculation();
-              setTimeout(() => window.print(), 120);
-            }}
+            onClick={() => void handleOpenPdfReport()}
             className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2.5 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] shadow-md cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />

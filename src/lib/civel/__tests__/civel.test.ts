@@ -15,6 +15,7 @@ import {
   computeTextSha256,
   toCents,
 } from '../calculatorEngine';
+import { buildCivelReportHtml } from '../civelPdfReport';
 
 // ============================================================================
 // 1. MULTA CONTRATUAL SOBRE VALOR DA CAUSA COM MARCO NA DATA DA AUDIÊNCIA
@@ -323,4 +324,70 @@ test('Schema Zod rejeita confidence fora de [0,1] e formato de data inválido', 
 
   const parsed = CivelCopilotPlanSchema.safeParse(invalidPayload);
   assert.equal(parsed.success, false);
+});
+
+// ============================================================================
+// 6. RELATÓRIO PERICIAL EM PDF TIMBRADO (LOGO, TIMBRE, ART. 524/798 CPC, SHA-256)
+// ============================================================================
+
+test('Relatório PDF pericial inclui timbre, logo, dados do escritório, tabela de memória e selo SHA-256', () => {
+  const state: CivelFormState = {
+    ...buildEmptyCivelFormState('2026-12-29'),
+    label: 'Alonso Costa e Fonseca x Gilson dos Santos Rocha',
+    titleType: 'contrato_honorarios',
+    baseAmount: 59769.54,
+    contractualPenaltyPct: 15,
+    penaltyBaseMode: 'valor_base_causa',
+    penaltySubstitutesPrincipal: true,
+    correctionStartDate: '2026-12-02',
+    interestStartDate: '2026-12-02',
+    liquidationDate: '2026-12-29',
+    indexMode: 'manual',
+    monthlyFallbackRatePct: 0,
+    interestRatePct: 1,
+    capitalization: 'simples',
+    applyArt523Fine: false,
+    applyArt523Fees: false,
+    contractFeePct: 0,
+  };
+
+  const result = calculateCivelExecution(state);
+  const html = buildCivelReportHtml({
+    state,
+    result,
+    office: {
+      office_name: 'TORRES & SILVA ADVOGADOS ASSOCIADOS',
+      lawyer_name: 'ANTONIO WASHINGTON DE SOUZA TORRES e MARCIO AUGUSTO FERREIRA DA SILVA',
+      oab_number: 'OAB/SP 432.030 e OAB/SP 385.787',
+      oab_society_number: '54.315',
+      cnpj: '55.698.582/0001-13',
+      address: 'Rua Carlos Scalet, 58, Presidente Médici - Itu/SP - CEP: 13310-131',
+      phone: '(11) 99559-6194',
+      email: 'contato@torressilvaadvocacia.com.br',
+      website: 'www.torressilvaadvocacia.com.br',
+      city_uf: 'Itu/SP',
+      logo_url: '/logo-torres-silva.jpg',
+      watermark_image_url: '/timbrado-watermark.png',
+      partners: [
+        { id: '1', name: 'ANTONIO WASHINGTON DE SOUZA TORRES', oab: 'OAB/SP 432.030', role: 'Sócio' },
+        { id: '2', name: 'MARCIO AUGUSTO FERREIRA DA SILVA', oab: 'OAB/SP 385.787', role: 'Sócio' },
+      ],
+    },
+    assumptions: ['Cláusula penal de 15% sobre o valor da causa (art. 798, I, b, CPC).'],
+    attachmentHashes: [{ fileName: 'Contrato_Honorarios.pdf', sha256: 'abc123def456' }],
+    auditHash: '9289543cd15bcf7de296cb228a5f77',
+    auditTimestamp: '29/12/2026 15:20:00',
+    assetBaseUrl: 'https://t-s-adv-box.vercel.app',
+  });
+
+  assert.ok(html.includes('TORRES &amp; SILVA ADVOGADOS ASSOCIADOS'));
+  assert.ok(html.includes('https://t-s-adv-box.vercel.app/logo-torres-silva.jpg'));
+  assert.ok(html.includes('Rua Carlos Scalet, 58'));
+  assert.ok(html.includes('OAB/SP 432.030'));
+  assert.ok(html.includes('OAB/SP 385.787'));
+  assert.ok(html.includes('Demonstrativo Discriminado e Atualizado do Débito'));
+  assert.ok(html.includes('Art. 798, inciso I'));
+  assert.ok(html.includes('9289543cd15bcf7de296cb228a5f77'));
+  assert.ok(html.includes('Contrato_Honorarios.pdf'));
+  assert.ok(html.includes('hidden-statement')); // Prestação interna oculta por padrão na via judicial
 });
