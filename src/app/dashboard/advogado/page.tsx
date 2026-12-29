@@ -34,7 +34,9 @@ import {
   Sparkles,
   Loader2,
   Image as ImageIcon,
-  Banknote
+  Banknote,
+  FileSpreadsheet,
+  FileDown
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
@@ -59,6 +61,10 @@ import {
 } from '@/lib/deadlineDetails';
 import { cleanFieldValue, normalizeClientName } from '@/lib/unifiedClientDirectory';
 import { parseEsajClipboardText } from '@/lib/esajTextParser';
+import {
+  downloadLawsuitPortfolioExcel,
+  openLawsuitPortfolioPdfReport,
+} from '@/lib/lawsuitPortfolioExport';
 import { aggregateDjenProcessItems, formatCnjMask, type DjenRawItem } from '@/lib/djenUtils';
 import type { PrazoFatal, DocumentoRecebido, ProcessoAtivo, ClienteCadastrado } from '@/lib/types';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
@@ -2557,7 +2563,7 @@ export default function LawyerDashboard() {
             {/* List Table container */}
             <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
               <div className="space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <Scale className="h-5 w-5 text-[#b8975a]" />
@@ -2568,21 +2574,64 @@ export default function LawyerDashboard() {
                     </span>
                   </div>
 
-                  {/* Filter Status */}
-                  <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
-                    {(['all', 'Ativo', 'Suspenso', 'Arquivado'] as const).map((opt) => (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {/* Botões de Exportação Executiva (respeitam os filtros ativos!) */}
+                    <div className="flex items-center gap-2">
                       <button
-                        key={opt}
-                        onClick={() => setProcessFilter(opt)}
-                        className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
-                          processFilter === opt
-                            ? 'bg-[#b8975a] text-[#111111]'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
+                        type="button"
+                        disabled={filteredLawsuits.length === 0}
+                        onClick={() =>
+                          downloadLawsuitPortfolioExcel(filteredLawsuits, {
+                            clientFilter: processClientFilter,
+                            statusFilter: processFilter,
+                            tribunalFilter: processTribunalFilter,
+                            searchQuery: processSearch,
+                            lawyerName,
+                          })
+                        }
+                        title={`Exportar ${filteredLawsuits.length} processo(s) em planilha Excel (.xlsx) com 2 abas`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
-                        {opt === 'all' ? 'Todos' : opt}
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                        <span>Exportar Excel</span>
                       </button>
-                    ))}
+
+                      <button
+                        type="button"
+                        disabled={filteredLawsuits.length === 0}
+                        onClick={() =>
+                          openLawsuitPortfolioPdfReport(filteredLawsuits, {
+                            clientFilter: processClientFilter,
+                            statusFilter: processFilter,
+                            tribunalFilter: processTribunalFilter,
+                            searchQuery: processSearch,
+                            lawyerName,
+                          })
+                        }
+                        title={`Gerar relatório executivo em PDF dos ${filteredLawsuits.length} processo(s) para apresentação ao cliente`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 dark:bg-[#b8975a]/15 dark:hover:bg-[#b8975a]/25 text-[#e2c690] border border-[#b8975a]/40 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <FileDown className="h-3.5 w-3.5" />
+                        <span>Exportar PDF</span>
+                      </button>
+                    </div>
+
+                    {/* Filter Status */}
+                    <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                      {(['all', 'Ativo', 'Suspenso', 'Arquivado'] as const).map((opt) => (
+                        <button
+                          key={opt}
+                          onClick={() => setProcessFilter(opt)}
+                          className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
+                            processFilter === opt
+                              ? 'bg-[#b8975a] text-[#111111]'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {opt === 'all' ? 'Todos' : opt}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
