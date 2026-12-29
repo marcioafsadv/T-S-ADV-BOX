@@ -71,8 +71,18 @@ const SLOT_LABELS: Record<string, string> = {
   conversas_whatsapp: 'WhatsApp',
   notificacao_cobranca: 'Notificação',
   calculo_planilha: 'Cálculo',
+  peticao_gerada: 'Petição Gerada',
   outros: 'Outro',
 };
+
+function sanitizeDriveSegment(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const PRIORITY_SLOTS = new Set([
   'ata_sentenca',
@@ -125,7 +135,12 @@ export default function ExecucaoGeneratorPanel() {
   // Ações de exportação
   const [exportingDocx, setExportingDocx] = useState(false);
   const [savingToDrive, setSavingToDrive] = useState(false);
-  const [driveSavedLink, setDriveSavedLink] = useState<string | null>(null);
+  const [driveSavedInfo, setDriveSavedInfo] = useState<{
+    fileUrl?: string;
+    folderUrl?: string;
+    pathLabel: string;
+    fileName: string;
+  } | null>(null);
   const [copiedText, setCopiedText] = useState(false);
   const [auditHash, setAuditHash] = useState<string | null>(null);
 
@@ -212,7 +227,7 @@ export default function ExecucaoGeneratorPanel() {
     setAnalyzeError(null);
     setExtraction(null);
     setAnalyzedHashes([]);
-    setDriveSavedLink(null);
+    setDriveSavedInfo(null);
     setAuditHash(null);
 
     // Pré-seleciona automaticamente Ata/Sentença, Contrato de Honorários e Inicial Origem (ou todos com Drive ID se não houver match)
@@ -453,11 +468,11 @@ export default function ExecucaoGeneratorPanel() {
 
   const handleSaveDocxToDrive = async () => {
     if (!selectedEntry) {
-      alert('Selecione primeiro uma pasta em "Processos a Distribuir" para salvar no Drive.');
+      alert('Selecione primeiro uma pasta em "Processos a Distribuir" para salvar na pasta do cliente.');
       return;
     }
     setSavingToDrive(true);
-    setDriveSavedLink(null);
+    setDriveSavedInfo(null);
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData?.session?.access_token;
@@ -471,14 +486,21 @@ export default function ExecucaoGeneratorPanel() {
         type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       });
 
-      const cleanClient = selectedEntry.clientName || 'COSTA & FONSECA';
-      const cleanOpposing = selectedEntry.caseData.opposingPartyName || form.executadoNome || 'Caso';
+      // Usa exatamente a mesma hierarquia de PreLawsuitsPanel:
+      // T&S ADV BOX / Clientes / <NOME DO CLIENTE> / A Distribuir - <NOME DO EXECUTADO>
+      const clientFolderName = selectedEntry.clientName.trim() || 'COSTA & FONSECA';
+      const cleanOpp =
+        sanitizeDriveSegment(
+          selectedEntry.caseData.opposingPartyName || form.executadoNome || 'Caso'
+        ).slice(0, 48) || 'Novo Caso';
+      const subFolderName = `A Distribuir - ${cleanOpp}`;
+
       const fd = new FormData();
       fd.append('file', file);
-      fd.append('scope', 'client');
-      fd.append('clientName', cleanClient);
-      fd.append('subPath', `Processos a Distribuir/${cleanOpposing}`);
-      fd.append('standardName', fileName);
+      fd.append('scope', 'client_folder');
+      fd.append('folderName', clientFolderName);
+      fd.append('subFolderName', subFolderName);
+      fd.append('standardFileName', fileName);
 
       const uploadRes = await fetch('/api/connectors/google/drive/upload', {
         method: 'POST',
@@ -487,13 +509,115 @@ export default function ExecucaoGeneratorPanel() {
       });
       const uploadJson = (await uploadRes.json()) as {
         success?: boolean;
-        file?: { webViewLink?: string };
+        fileId?: string;
+        name?: string;
+        webViewLink?: string;
+        folderUrl?: string;
+        sizeBytes?: number;
         error?: string;
       };
       if (!uploadRes.ok || !uploadJson.success) {
         throw new Error(uploadJson.error || 'Falha ao salvar no Google Drive.');
       }
-      setDriveSavedLink(uploadJson.file?.webViewLink || 'saved');
+
+      // Vincula automaticamente o .docx gerado dentro da pasta do caso em client_folders (Clientes & Pastas -> Processos a Distribuir)
+      const newAttachment: PreLawsuitAttachment = {
+        id: `patt-pet-${Date.now()}`,
+        slot: 'peticao_gerada',
+        originalName: fileName,
+        standardName: uploadJson.name || fileName,
+        sizeKb: Math.max(1, Math.round((uploadJson.sizeBytes || blob.size) / 1024)),
+        uploadedAt: new Date().toISOString(),
+        driveFileId: uploadJson.fileId,
+        driveWebViewLink: uploadJson.webViewLink,
+        driveFolderUrl: uploadJson.folderUrl,
+        storageProvider: 'google_drive',
+      };
+
+      const appendAttachmentToFolderFiles = (files: FolderFileItem[]): FolderFileItem[] =>
+        files.map((item) => {
+          if (item.id !== selectedEntry.itemId || !item.preLawsuitData) return item;
+          const existingAtts = item.preLawsuitData.attachments || [];
+          // Substitui versão anterior com mesmo nome padrão para evitar duplicatas, ou anexa nova
+          const filtered = existingAtts.filter((a) => a.standardName !== newAttachment.standardName);
+          return {
+            ...item,
+            preLawsuitData: {
+              ...item.preLawsuitData,
+              driveFolderUrl: uploadJson.folderUrl || item.preLawsuitData.driveFolderUrl,
+              attachments: [...filtered, newAttachment],
+            },
+          };
+        });
+
+      if (isSupabaseConfigured) {
+        const { data: currentFolderRow } = await supabase
+          .from('client_folders')
+          .select('id, files')
+          .eq('id', selectedEntry.folderId)
+          .maybeSingle();
+
+        if (currentFolderRow && Array.isArray(currentFolderRow.files)) {
+          const updatedFiles = appendAttachmentToFolderFiles(
+            currentFolderRow.files as FolderFileItem[]
+          );
+          await supabase
+            .from('client_folders')
+            .update({
+              files: updatedFiles,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', selectedEntry.folderId);
+        }
+      }
+
+      // Mantém também o cache localStorage sincronizado caso usado como fallback
+      try {
+        const rawLocal = localStorage.getItem(CLIENT_FOLDERS_STORAGE_KEY);
+        if (rawLocal) {
+          const parsedLocal = JSON.parse(rawLocal) as ClientFolder[];
+          if (Array.isArray(parsedLocal)) {
+            const nextLocal = parsedLocal.map((cf) =>
+              cf.id === selectedEntry.folderId
+                ? {
+                    ...cf,
+                    files: appendAttachmentToFolderFiles(cf.files || []),
+                    updated_at: new Date().toISOString(),
+                  }
+                : cf
+            );
+            localStorage.setItem(CLIENT_FOLDERS_STORAGE_KEY, JSON.stringify(nextLocal));
+          }
+        }
+      } catch {
+        // ignora erro de quota do localStorage
+      }
+
+      // Atualiza imediatamente a lista em memória para refletir o novo arquivo na pasta
+      setPreLawsuits((prev) =>
+        prev.map((entry) => {
+          if (entry.folderId !== selectedEntry.folderId || entry.itemId !== selectedEntry.itemId) {
+            return entry;
+          }
+          const existingAtts = entry.caseData.attachments || [];
+          const filtered = existingAtts.filter((a) => a.standardName !== newAttachment.standardName);
+          return {
+            ...entry,
+            caseData: {
+              ...entry.caseData,
+              driveFolderUrl: uploadJson.folderUrl || entry.caseData.driveFolderUrl,
+              attachments: [...filtered, newAttachment],
+            },
+          };
+        })
+      );
+
+      setDriveSavedInfo({
+        fileUrl: uploadJson.webViewLink,
+        folderUrl: uploadJson.folderUrl,
+        pathLabel: `Clientes / ${clientFolderName} / ${subFolderName}`,
+        fileName: uploadJson.name || fileName,
+      });
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Erro ao enviar petição para o Google Drive.');
     } finally {
@@ -1623,22 +1747,39 @@ export default function ExecucaoGeneratorPanel() {
             </div>
           </div>
 
-          {driveSavedLink && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                Petição .docx salva diretamente na pasta do caso no Google Drive!
-              </span>
-              {driveSavedLink.startsWith('http') && (
-                <a
-                  href={driveSavedLink}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 underline font-bold"
-                >
-                  Abrir no Drive <ChevronRight className="h-3.5 w-3.5" />
-                </a>
-              )}
+          {driveSavedInfo && (
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="inline-flex items-center gap-1.5 font-bold">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  Petição salva no Google Drive e vinculada à pasta em Processos a Distribuir!
+                </span>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
+                  {driveSavedInfo.pathLabel} / {driveSavedInfo.fileName}
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {driveSavedInfo.fileUrl && (
+                  <a
+                    href={driveSavedInfo.fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline font-bold"
+                  >
+                    Abrir arquivo <ChevronRight className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                {driveSavedInfo.folderUrl && (
+                  <a
+                    href={driveSavedInfo.folderUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline font-bold"
+                  >
+                    Abrir pasta <ChevronRight className="h-3.5 w-3.5" />
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

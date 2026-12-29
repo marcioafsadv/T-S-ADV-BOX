@@ -19,9 +19,15 @@ export async function POST(request: Request) {
     const formData = await request.formData();
     const file = formData.get('file') as File | null;
     const scope = String(formData.get('scope') || 'client_folder'); // 'client_folder' | 'ged'
-    const folderName = String(formData.get('folderName') || 'Geral').trim();
-    const subFolderName = String(formData.get('subFolderName') || '').trim();
-    const standardFileName = String(formData.get('standardFileName') || '').trim();
+    const folderName = String(
+      formData.get('folderName') || formData.get('clientName') || 'Geral'
+    ).trim();
+    const subFolderName = String(
+      formData.get('subFolderName') || formData.get('subPath') || ''
+    ).trim();
+    const standardFileName = String(
+      formData.get('standardFileName') || formData.get('standardName') || ''
+    ).trim();
 
     if (!file) {
       return NextResponse.json({ error: 'Nenhum arquivo enviado para o Google Drive.' }, { status: 400 });

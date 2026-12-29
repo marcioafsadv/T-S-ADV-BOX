@@ -218,6 +218,7 @@ export type PreLawsuitDocSlot =
   | 'conversas_whatsapp'
   | 'notificacao_cobranca'
   | 'calculo_planilha'
+  | 'peticao_gerada'
   | 'outros';
 
 export interface PreLawsuitAttachment {

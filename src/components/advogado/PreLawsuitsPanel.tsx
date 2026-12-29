@@ -81,6 +81,12 @@ export const PRE_LAWSUIT_SLOTS: Array<{
     essential: false,
   },
   {
+    id: 'peticao_gerada',
+    label: 'Petição Inicial de Execução (Gerada)',
+    shortLabel: 'Petição Gerada',
+    essential: false,
+  },
+  {
     id: 'outros',
     label: 'Outros Documentos / Provas',
     shortLabel: 'Outros',
