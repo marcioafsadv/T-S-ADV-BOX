@@ -217,7 +217,7 @@ export interface FolderFileItem {
   sizeKb: number;
   checklistItemId: string | null;
   uploadedAt: string;
-  kind?: 'document' | 'clt_calculation';
+  kind?: 'document' | 'clt_calculation' | 'contract_advisory' | 'contract_deadline';
   calculationSnapshot?: Record<string, unknown>;
   driveFileId?: string;
   driveWebViewLink?: string;
@@ -226,6 +226,9 @@ export interface FolderFileItem {
   lawsuitId?: string | null;
   lawsuitNumber?: string | null;
   docTag?: string | null;
+  contractDueDate?: string | null;
+  contractStatus?: 'PENDENTE' | 'CONCLUIDO' | 'VIGENTE' | 'ENCERRADO' | null;
+  contractNotes?: string | null;
 }
 
 export interface ClientFolder {

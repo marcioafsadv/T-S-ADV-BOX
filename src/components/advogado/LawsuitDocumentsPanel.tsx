@@ -401,7 +401,7 @@ export default function LawsuitDocumentsPanel({
   };
 
   const allDocs = useMemo(
-    () => (folder?.files || []).filter((f) => f.kind !== 'clt_calculation'),
+    () => (folder?.files || []).filter((f) => !f.kind || f.kind === 'document'),
     [folder]
   );
 
