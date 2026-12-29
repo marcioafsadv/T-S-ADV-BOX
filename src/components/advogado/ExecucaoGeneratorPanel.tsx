@@ -39,6 +39,7 @@ import {
 import { openExecucaoPetitionPdfReport } from '@/lib/peticoes/execucaoPdfReport';
 import {
   buildDefaultExecucaoFormState,
+  buildExecucaoCalcDocxBlocks,
   buildExecucaoPetitionDocument,
   computeExecucaoCalculation,
   mergeExtractionIntoExecucaoForm,
@@ -136,10 +137,12 @@ export default function ExecucaoGeneratorPanel() {
   const [exportingDocx, setExportingDocx] = useState(false);
   const [savingToDrive, setSavingToDrive] = useState(false);
   const [driveSavedInfo, setDriveSavedInfo] = useState<{
-    fileUrl?: string;
+    petitionUrl?: string;
+    calcUrl?: string;
     folderUrl?: string;
     pathLabel: string;
-    fileName: string;
+    petitionFileName: string;
+    calcFileName: string;
   } | null>(null);
   const [copiedText, setCopiedText] = useState(false);
   const [auditHash, setAuditHash] = useState<string | null>(null);
@@ -466,6 +469,44 @@ export default function ExecucaoGeneratorPanel() {
     }
   };
 
+  const generateCalcDocxBlob = async (
+    resolvedHash: string
+  ): Promise<{ blob: Blob; fileName: string }> => {
+    const cleanExec = (form.executadoNome || 'EXECUTADO')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .toUpperCase()
+      .slice(0, 48);
+    const title = `DEMONSTRATIVO_CALCULO_${cleanExec}`;
+    const calcBlocks = buildExecucaoCalcDocxBlocks({
+      form,
+      calcResult,
+      usedMinimumWageFloor,
+      office,
+      attachmentHashes: analyzedHashes.map((h) => ({ fileName: h.fileName, sha256: h.sha256 })),
+      auditHash: resolvedHash,
+    });
+
+    const res = await fetch('/api/ged/export-docx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title,
+        blocks: calcBlocks,
+        content: '',
+        includePetitionClosing: false,
+      }),
+    });
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errJson.error || 'Erro ao gerar Demonstrativo de Cálculo em Word timbrado.');
+    }
+    const blob = await res.blob();
+    return { blob, fileName: `${title}.docx` };
+  };
+
   const handleSaveDocxToDrive = async () => {
     if (!selectedEntry) {
       alert('Selecione primeiro uma pasta em "Processos a Distribuir" para salvar na pasta do cliente.');
@@ -481,10 +522,18 @@ export default function ExecucaoGeneratorPanel() {
         return;
       }
 
-      const { blob, fileName } = await generateDocxBlob();
-      const file = new File([blob], fileName, {
-        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      });
+      const resolvedHash =
+        auditHash ||
+        (await computeTextSha256(
+          JSON.stringify({ form, totalDueCents: calcResult.totalDueCents })
+        ));
+      if (!auditHash) setAuditHash(resolvedHash);
+
+      // Gera em paralelo a Petição (.docx timbrado) + o Demonstrativo de Cálculo (.docx timbrado)
+      const [petitionDocx, calcDocx] = await Promise.all([
+        generateDocxBlob(),
+        generateCalcDocxBlob(resolvedHash),
+      ]);
 
       // Usa exatamente a mesma hierarquia de PreLawsuitsPanel:
       // T&S ADV BOX / Clientes / <NOME DO CLIENTE> / A Distribuir - <NOME DO EXECUTADO>
@@ -495,57 +544,83 @@ export default function ExecucaoGeneratorPanel() {
         ).slice(0, 48) || 'Novo Caso';
       const subFolderName = `A Distribuir - ${cleanOpp}`;
 
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('scope', 'client_folder');
-      fd.append('folderName', clientFolderName);
-      fd.append('subFolderName', subFolderName);
-      fd.append('standardFileName', fileName);
+      const uploadOne = async (blob: Blob, fileName: string) => {
+        const file = new File([blob], fileName, {
+          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        });
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('scope', 'client_folder');
+        fd.append('folderName', clientFolderName);
+        fd.append('subFolderName', subFolderName);
+        fd.append('standardFileName', fileName);
 
-      const uploadRes = await fetch('/api/connectors/google/drive/upload', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-      const uploadJson = (await uploadRes.json()) as {
-        success?: boolean;
-        fileId?: string;
-        name?: string;
-        webViewLink?: string;
-        folderUrl?: string;
-        sizeBytes?: number;
-        error?: string;
+        const uploadRes = await fetch('/api/connectors/google/drive/upload', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: fd,
+        });
+        const uploadJson = (await uploadRes.json()) as {
+          success?: boolean;
+          fileId?: string;
+          name?: string;
+          webViewLink?: string;
+          folderUrl?: string;
+          sizeBytes?: number;
+          error?: string;
+        };
+        if (!uploadRes.ok || !uploadJson.success) {
+          throw new Error(uploadJson.error || `Falha ao salvar ${fileName} no Google Drive.`);
+        }
+        return uploadJson;
       };
-      if (!uploadRes.ok || !uploadJson.success) {
-        throw new Error(uploadJson.error || 'Falha ao salvar no Google Drive.');
-      }
 
-      // Vincula automaticamente o .docx gerado dentro da pasta do caso em client_folders (Clientes & Pastas -> Processos a Distribuir)
-      const newAttachment: PreLawsuitAttachment = {
+      // Envia a Petição e o Cálculo para a mesma pasta do executado no Google Drive
+      const petUpload = await uploadOne(petitionDocx.blob, petitionDocx.fileName);
+      const calcUpload = await uploadOne(calcDocx.blob, calcDocx.fileName);
+
+      const nowIso = new Date().toISOString();
+      const folderUrlFinal = calcUpload.folderUrl || petUpload.folderUrl;
+
+      const petAttachment: PreLawsuitAttachment = {
         id: `patt-pet-${Date.now()}`,
         slot: 'peticao_gerada',
-        originalName: fileName,
-        standardName: uploadJson.name || fileName,
-        sizeKb: Math.max(1, Math.round((uploadJson.sizeBytes || blob.size) / 1024)),
-        uploadedAt: new Date().toISOString(),
-        driveFileId: uploadJson.fileId,
-        driveWebViewLink: uploadJson.webViewLink,
-        driveFolderUrl: uploadJson.folderUrl,
+        originalName: petitionDocx.fileName,
+        standardName: petUpload.name || petitionDocx.fileName,
+        sizeKb: Math.max(1, Math.round((petUpload.sizeBytes || petitionDocx.blob.size) / 1024)),
+        uploadedAt: nowIso,
+        driveFileId: petUpload.fileId,
+        driveWebViewLink: petUpload.webViewLink,
+        driveFolderUrl: folderUrlFinal,
         storageProvider: 'google_drive',
       };
 
-      const appendAttachmentToFolderFiles = (files: FolderFileItem[]): FolderFileItem[] =>
+      const calcAttachment: PreLawsuitAttachment = {
+        id: `patt-calc-${Date.now() + 1}`,
+        slot: 'calculo_planilha',
+        originalName: calcDocx.fileName,
+        standardName: calcUpload.name || calcDocx.fileName,
+        sizeKb: Math.max(1, Math.round((calcUpload.sizeBytes || calcDocx.blob.size) / 1024)),
+        uploadedAt: nowIso,
+        driveFileId: calcUpload.fileId,
+        driveWebViewLink: calcUpload.webViewLink,
+        driveFolderUrl: folderUrlFinal,
+        storageProvider: 'google_drive',
+      };
+
+      const newNames = new Set([petAttachment.standardName, calcAttachment.standardName]);
+
+      const appendAttachmentsToFolderFiles = (files: FolderFileItem[]): FolderFileItem[] =>
         files.map((item) => {
           if (item.id !== selectedEntry.itemId || !item.preLawsuitData) return item;
           const existingAtts = item.preLawsuitData.attachments || [];
-          // Substitui versão anterior com mesmo nome padrão para evitar duplicatas, ou anexa nova
-          const filtered = existingAtts.filter((a) => a.standardName !== newAttachment.standardName);
+          const filtered = existingAtts.filter((a) => !newNames.has(a.standardName));
           return {
             ...item,
             preLawsuitData: {
               ...item.preLawsuitData,
-              driveFolderUrl: uploadJson.folderUrl || item.preLawsuitData.driveFolderUrl,
-              attachments: [...filtered, newAttachment],
+              driveFolderUrl: folderUrlFinal || item.preLawsuitData.driveFolderUrl,
+              attachments: [...filtered, petAttachment, calcAttachment],
             },
           };
         });
@@ -558,20 +633,19 @@ export default function ExecucaoGeneratorPanel() {
           .maybeSingle();
 
         if (currentFolderRow && Array.isArray(currentFolderRow.files)) {
-          const updatedFiles = appendAttachmentToFolderFiles(
+          const updatedFiles = appendAttachmentsToFolderFiles(
             currentFolderRow.files as FolderFileItem[]
           );
           await supabase
             .from('client_folders')
             .update({
               files: updatedFiles,
-              updated_at: new Date().toISOString(),
+              updated_at: nowIso,
             })
             .eq('id', selectedEntry.folderId);
         }
       }
 
-      // Mantém também o cache localStorage sincronizado caso usado como fallback
       try {
         const rawLocal = localStorage.getItem(CLIENT_FOLDERS_STORAGE_KEY);
         if (rawLocal) {
@@ -581,8 +655,8 @@ export default function ExecucaoGeneratorPanel() {
               cf.id === selectedEntry.folderId
                 ? {
                     ...cf,
-                    files: appendAttachmentToFolderFiles(cf.files || []),
-                    updated_at: new Date().toISOString(),
+                    files: appendAttachmentsToFolderFiles(cf.files || []),
+                    updated_at: nowIso,
                   }
                 : cf
             );
@@ -593,33 +667,36 @@ export default function ExecucaoGeneratorPanel() {
         // ignora erro de quota do localStorage
       }
 
-      // Atualiza imediatamente a lista em memória para refletir o novo arquivo na pasta
       setPreLawsuits((prev) =>
         prev.map((entry) => {
           if (entry.folderId !== selectedEntry.folderId || entry.itemId !== selectedEntry.itemId) {
             return entry;
           }
           const existingAtts = entry.caseData.attachments || [];
-          const filtered = existingAtts.filter((a) => a.standardName !== newAttachment.standardName);
+          const filtered = existingAtts.filter((a) => !newNames.has(a.standardName));
           return {
             ...entry,
             caseData: {
               ...entry.caseData,
-              driveFolderUrl: uploadJson.folderUrl || entry.caseData.driveFolderUrl,
-              attachments: [...filtered, newAttachment],
+              driveFolderUrl: folderUrlFinal || entry.caseData.driveFolderUrl,
+              attachments: [...filtered, petAttachment, calcAttachment],
             },
           };
         })
       );
 
       setDriveSavedInfo({
-        fileUrl: uploadJson.webViewLink,
-        folderUrl: uploadJson.folderUrl,
+        petitionUrl: petUpload.webViewLink,
+        calcUrl: calcUpload.webViewLink,
+        folderUrl: folderUrlFinal,
         pathLabel: `Clientes / ${clientFolderName} / ${subFolderName}`,
-        fileName: uploadJson.name || fileName,
+        petitionFileName: petUpload.name || petitionDocx.fileName,
+        calcFileName: calcUpload.name || calcDocx.fileName,
       });
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Erro ao enviar petição para o Google Drive.');
+      alert(
+        err instanceof Error ? err.message : 'Erro ao enviar petição e cálculo para o Google Drive.'
+      );
     } finally {
       setSavingToDrive(false);
     }
@@ -1727,7 +1804,7 @@ export default function ExecucaoGeneratorPanel() {
                   ) : (
                     <CloudUpload className="h-3.5 w-3.5" />
                   )}
-                  <span>Salvar no Drive</span>
+                  <span>{savingToDrive ? 'Salvando Petição + Cálculo...' : 'Salvar Petição + Cálculo'}</span>
                 </button>
               )}
 
@@ -1752,21 +1829,31 @@ export default function ExecucaoGeneratorPanel() {
               <div className="space-y-0.5">
                 <span className="inline-flex items-center gap-1.5 font-bold">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                  Petição salva no Google Drive e vinculada à pasta em Processos a Distribuir!
+                  Petição + Cálculo salvos no Google Drive e vinculados à pasta em Processos a Distribuir!
                 </span>
                 <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
-                  {driveSavedInfo.pathLabel} / {driveSavedInfo.fileName}
+                  {driveSavedInfo.pathLabel} → {driveSavedInfo.petitionFileName} + {driveSavedInfo.calcFileName}
                 </p>
               </div>
-              <div className="flex items-center gap-3 shrink-0">
-                {driveSavedInfo.fileUrl && (
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                {driveSavedInfo.petitionUrl && (
                   <a
-                    href={driveSavedInfo.fileUrl}
+                    href={driveSavedInfo.petitionUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 underline font-bold"
                   >
-                    Abrir arquivo <ChevronRight className="h-3.5 w-3.5" />
+                    Petição <ChevronRight className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                {driveSavedInfo.calcUrl && (
+                  <a
+                    href={driveSavedInfo.calcUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline font-bold"
+                  >
+                    Cálculo <ChevronRight className="h-3.5 w-3.5" />
                   </a>
                 )}
                 {driveSavedInfo.folderUrl && (

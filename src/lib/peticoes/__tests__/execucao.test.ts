@@ -8,6 +8,7 @@ import {
 import {
   ExecucaoExtractionSchema,
   buildDefaultExecucaoFormState,
+  buildExecucaoCalcDocxBlocks,
   buildExecucaoPetitionDocument,
   computeExecucaoCalculation,
   mergeExtractionIntoExecucaoForm,
@@ -148,6 +149,18 @@ test('Paridade AST -> DOCX OOXML -> HTML/PDF no caso real Costa & Fonseca x Gils
   const docxBuf = generateStructuredDocxFromOfficialTemplate(doc.blocks);
   assert.equal(docxBuf.readUInt32LE(0), 0x04034b50, 'Deve gerar ZIP/DOCX válido');
   assert.ok(docxBuf.length > 10000);
+
+  // 4b. Gera também o Demonstrativo de Cálculo em .docx Timbrado 2027 para salvamento conjunto no Drive
+  const calcBlocks = buildExecucaoCalcDocxBlocks({
+    form: nextState,
+    calcResult,
+    usedMinimumWageFloor,
+    office: MOCK_OFFICE,
+    auditHash: '9289543cd15bcf7de296cb228a5f77',
+  });
+  const calcDocxBuf = generateStructuredDocxFromOfficialTemplate(calcBlocks);
+  assert.equal(calcDocxBuf.readUInt32LE(0), 0x04034b50, 'Deve gerar DOCX válido do Demonstrativo de Cálculo');
+  assert.ok(calcDocxBuf.length > 10000);
 
   // 5. Verifica paridade no HTML/PDF gerado do MESMO AST
   const html = buildExecucaoPetitionPdfHtml({

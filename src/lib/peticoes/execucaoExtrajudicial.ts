@@ -849,3 +849,174 @@ export function buildExecucaoPetitionText(params: {
     pendingPlaceholders: doc.pendingPlaceholders,
   };
 }
+
+/**
+ * Monta o AST estruturado do Demonstrativo Discriminado e Atualizado do Débito
+ * (Art. 798, I, "b" do CPC) para exportação em .docx Timbrado Oficial 2027
+ * e salvamento automático junto com a petição na pasta do cliente no Google Drive.
+ */
+export function buildExecucaoCalcDocxBlocks(params: {
+  form: ExecucaoPetitionFormState;
+  calcResult: CivelCalculationResult;
+  usedMinimumWageFloor: boolean;
+  office: OfficeSettings;
+  attachmentHashes?: Array<{ fileName: string; sha256: string }>;
+  auditHash?: string | null;
+}): PetitionDocBlock[] {
+  const {
+    form,
+    calcResult,
+    usedMinimumWageFloor,
+    office,
+    attachmentHashes = [],
+    auditHash,
+  } = params;
+
+  const executadoNome = fieldOrPlaceholder(
+    form.executadoNome,
+    'EXECUTADO'
+  ).toUpperCase();
+  const dataEventoBr = form.dataEventoIso ? formatIsoDateBr(form.dataEventoIso) : '—';
+  const dataLiqBr = formatIsoDateBr(form.dataLiquidacaoIso);
+  const valorCausaOrigStr =
+    form.valorCausaOriginal > 0
+      ? formatCentsBRL(Math.round(form.valorCausaOriginal * 100))
+      : 'R$ 0,00';
+  const valorTotalAtualizadoStr = formatCentsBRL(calcResult.totalDueCents);
+  const localAssinatura = (form.localPeticao || office.petition_city_uf || 'Osasco/SP').trim();
+  const dataExtenso = formatLongDatePtBr(form.dataLiquidacaoIso);
+
+  const partners =
+    Array.isArray(office.partners) && office.partners.length > 0
+      ? office.partners.filter((p) => p.name?.trim())
+      : [];
+  const signers =
+    partners.length > 0
+      ? partners.map((p) => ({ name: p.name.trim().toUpperCase(), oab: p.oab.trim() }))
+      : [
+          { name: 'WASHINGTON TORRES', oab: 'OAB/SP nº 432.030' },
+          { name: 'MÁRCIO SILVA', oab: 'OAB/SP nº 385.787' },
+        ];
+
+  const calcRows: CalcTableRow[] = calcResult.lines.map((l) => ({
+    rubrica: l.label,
+    formula: l.formula,
+    marco: l.referenceDate,
+    base: l.baseCents > 0 ? formatCentsBRL(l.baseCents) : '—',
+    abatimento: l.deductionCents > 0 ? `- ${formatCentsBRL(l.deductionCents)}` : '—',
+    subtotal:
+      l.subtotalCents < 0
+        ? `- ${formatCentsBRL(Math.abs(l.subtotalCents))}`
+        : formatCentsBRL(l.subtotalCents),
+    isDeduction: l.category === 'abatimento',
+  }));
+
+  const blocks: PetitionDocBlock[] = [
+    {
+      type: 'action_title',
+      text: 'DEMONSTRATIVO DISCRIMINADO E ATUALIZADO DO DÉBITO',
+    },
+    {
+      type: 'meta_line',
+      text: 'ART. 798, INCISO I, ALÍNEA "B", DO CÓDIGO DE PROCESSO CIVIL C/C ART. 24 DA LEI Nº 8.906/94',
+      bold: true,
+      uppercase: true,
+      spaceAfterPt: 12,
+    },
+    {
+      type: 'paragraph',
+      noFirstLineIndent: true,
+      markdown: `**EXEQUENTE:** ${form.exequenteRazaoSocial.toUpperCase()} (CNPJ ${form.exequenteCnpj})\n**EXECUTADO:** ${executadoNome}${form.executadoCpf ? ` (CPF ${form.executadoCpf})` : ''}\n**PROCESSO DE ORIGEM:** ${form.numeroProcessoOrigem || 'Conforme contrato de honorários anexo'}\n**DATA-BASE DA LIQUIDAÇÃO:** ${dataLiqBr}`,
+    },
+    {
+      type: 'section_heading',
+      text: '1. MEMÓRIA DE CÁLCULO DISCRIMINADA',
+    },
+    {
+      type: 'calc_table',
+      title: 'RESUMO ANALÍTICO DO CRÉDITO EXEQUENDO',
+      subtitleLines: [
+        `**Valor da Causa Originária:** ${valorCausaOrigStr} | **Cláusula Penal:** ${
+          usedMinimumWageFloor
+            ? `Piso contratual mínimo de 01 salário-mínimo (${formatCentsBRL(Math.round(form.salarioMinimoReferencia * 100))})`
+            : `${form.percentualMultaContratual}% sobre o valor da causa`
+        }`,
+        `**Marco Inicial (Evento/Audiência):** ${dataEventoBr} | **Índice:** ${formatIndexLabel(form)} | **Juros:** ${form.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${form.capitalization})`,
+      ],
+      rows: calcRows,
+      totalLabel: `TOTAL GERAL ATUALIZADO EM ${dataLiqBr}`,
+      totalValue: valorTotalAtualizadoStr,
+      auditFooter: auditHash
+        ? `Reconciliação aritmética: Δ ${formatCentsBRL(calcResult.reconciliationDeltaCents)} | Selo SHA-256: ${auditHash}`
+        : `Reconciliação aritmética: Δ ${formatCentsBRL(calcResult.reconciliationDeltaCents)}`,
+    },
+  ];
+
+  // Tabela de evolução mensal quando houver competências
+  if (calcResult.monthlyRows.length > 0) {
+    blocks.push(
+      {
+        type: 'section_heading',
+        text: '2. EVOLUÇÃO MENSAL DA CORREÇÃO MONETÁRIA E JUROS',
+      },
+      {
+        type: 'calc_table',
+        title: `EVOLUÇÃO POR COMPETÊNCIA (${calcResult.monthlyRows.length} COMPETÊNCIA${calcResult.monthlyRows.length === 1 ? '' : 'S'})`,
+        subtitleLines: [
+          `**Índice aplicado:** ${formatIndexLabel(form)} | **Fator acumulado:** ${calcResult.correctionFactor.toFixed(6).replace('.', ',')} (${calcResult.correctionPct >= 0 ? '+' : ''}${calcResult.correctionPct.toFixed(2).replace('.', ',')}%)`,
+        ],
+        rows: calcResult.monthlyRows.map((row) => ({
+          rubrica: `${row.competence} (${row.source === 'bcb' ? 'BCB Oficial' : row.source === 'base' ? 'Marco Inicial' : 'Manual'})`,
+          formula: `Índice: ${row.ratePct === null ? '—' : `${row.ratePct.toFixed(4).replace('.', ',')}%`} | Fator: ${row.factor.toFixed(6).replace('.', ',')}`,
+          marco: row.competence,
+          base: formatCentsBRL(row.correctedPrincipalCents),
+          abatimento: '—',
+          subtotal: formatCentsBRL(row.subtotalCents),
+        })),
+        totalLabel: 'SALDO FINAL ATUALIZADO',
+        totalValue: valorTotalAtualizadoStr,
+      }
+    );
+  }
+
+  // Critérios técnicos e rastreabilidade SHA-256
+  const criteriaNum = calcResult.monthlyRows.length > 0 ? '3' : '2';
+  blocks.push(
+    {
+      type: 'section_heading',
+      text: `${criteriaNum}. CRITÉRIOS METODOLÓGICOS E AUDITORIA`,
+    },
+    {
+      type: 'paragraph',
+      markdown: `O presente demonstrativo foi apurado de forma estritamente determinística em centavos inteiros (reconciliação exata **Δ = ${formatCentsBRL(calcResult.reconciliationDeltaCents)}**), incidindo a cláusula penal de **${form.percentualMultaContratual}%** sobre o valor da causa originária (**${valorCausaOrigStr}**), com termo inicial na data do evento/audiência (**${dataEventoBr}**) até **${dataLiqBr}**, correção monetária pelo índice **${formatIndexLabel(form)}** e juros moratórios de **${form.interestRatePct.toFixed(2).replace('.', ',')}% ao mês (${form.capitalization})**.`,
+    }
+  );
+
+  if (attachmentHashes.length > 0 || auditHash) {
+    const auditLines: string[] = [];
+    if (auditHash) auditLines.push(`**Hash SHA-256 do Cálculo:** ${auditHash}`);
+    for (const att of attachmentHashes) {
+      auditLines.push(`**Documento-base:** ${att.fileName} — SHA-256: ${att.sha256}`);
+    }
+    blocks.push({
+      type: 'quote',
+      italic: false,
+      paragraphs: auditLines,
+    });
+  }
+
+  blocks.push(
+    {
+      type: 'closing_line',
+      text: `${localAssinatura}, ${dataExtenso}.`,
+      spaceBeforePt: 18,
+      spaceAfterPt: 26,
+    },
+    {
+      type: 'signatures',
+      signers,
+    }
+  );
+
+  return blocks;
+}
