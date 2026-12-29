@@ -1188,8 +1188,9 @@ export default function PastaClienteOrganizer() {
     setNewItemLabel('');
   };
 
-  const handleFilesAdded = async (fileList: FileList | null) => {
-    if (!selectedItem || !activeProfile || !fileList || fileList.length === 0) return;
+  const handleFilesAdded = async (fileList: FileList | File[] | null) => {
+    const incoming = fileList ? Array.from(fileList) : [];
+    if (!selectedItem || !activeProfile || incoming.length === 0) return;
 
     let targetFolder = selectedFolder;
     if (!targetFolder) {
@@ -1214,7 +1215,6 @@ export default function PastaClienteOrganizer() {
     }
 
     try {
-      const incoming = Array.from(fileList);
       for (let idx = 0; idx < incoming.length; idx++) {
         const file = incoming[idx];
         const guessed = guessChecklistItem(file.name, updatedChecklist);
@@ -1862,8 +1862,11 @@ export default function PastaClienteOrganizer() {
                       multiple
                       className="hidden"
                       onChange={(e) => {
-                        handleFilesAdded(e.target.files);
+                        const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
                         e.target.value = '';
+                        if (selectedFiles.length > 0) {
+                          void handleFilesAdded(selectedFiles);
+                        }
                       }}
                     />
 
@@ -2629,7 +2632,7 @@ export default function PastaClienteOrganizer() {
                                 ) : driveStatus?.connected && driveStatus.autoSyncClientFolders ? (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
                                     <HardDrive className="h-3 w-3" />
-                                    Google Drive (2 TB) ativo
+                                    Google Drive ativo
                                   </span>
                                 ) : (
                                   <Link
@@ -2637,7 +2640,7 @@ export default function PastaClienteOrganizer() {
                                     className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35 transition-colors"
                                   >
                                     <HardDrive className="h-3 w-3" />
-                                    Conectar Google Drive (2 TB)
+                                    Conectar Google Drive
                                   </Link>
                                 )}
                               </div>
