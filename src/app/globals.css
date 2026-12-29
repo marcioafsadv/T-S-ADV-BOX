@@ -2,7 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: var(--ts-surface-light, #f8fafc);
+  --background: var(--ts-surface-light, #dce2ea);
   --foreground: #1e293b;
 
   /* Tokens dinâmicos de Aparência (Padrão Torres & Silva: Obsidian & Ouro) */
@@ -12,8 +12,8 @@
   --ts-accent-fg: #111111;
   --ts-sidebar-bg: #111111;
   --ts-sidebar-active-bg: rgba(30, 41, 59, 0.72);
-  --ts-surface-light: #f8fafc;
-  --ts-surface-dark: #070c14;
+  --ts-surface-light: #dce2ea;
+  --ts-surface-dark: #050911;
   /* Tokens dedicados da Barra Lateral */
   --ts-sb-bg: #111111;
   --ts-sb-solid: #111111;
@@ -55,13 +55,40 @@ body {
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
 }
 
-/* Superfícies semânticas sincronizadas com a Aparência escolhida */
+/* Superfícies semânticas sincronizadas com a Aparência escolhida — contraste elevado para destacar quadros */
 .ts-app-canvas {
-  background-color: var(--ts-surface-light);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ts-surface-light) 94%, #0f172a) 0%,
+    var(--ts-surface-light) 42%,
+    color-mix(in srgb, var(--ts-surface-light) 95%, #0f172a) 100%
+  );
 }
 
 html.dark .ts-app-canvas {
-  background-color: var(--ts-surface-dark);
+  background: linear-gradient(
+    180deg,
+    var(--ts-surface-dark) 0%,
+    color-mix(in srgb, var(--ts-surface-dark) 92%, #000000) 100%
+  );
+}
+
+/* Destaque visual consistente dos quadros (cards) sobre o fundo mais escuro em todas as abas */
+@media screen {
+  html:not(.dark) .ts-app-canvas .bg-white.rounded-xl,
+  html:not(.dark) .ts-app-canvas .bg-white.rounded-2xl {
+    box-shadow:
+      0 2px 6px rgba(15, 23, 42, 0.06),
+      0 1px 2px rgba(15, 23, 42, 0.05);
+    border-color: rgba(148, 163, 184, 0.45);
+  }
+
+  html.dark .ts-app-canvas .dark\:bg-\[\#1a1a1a\].rounded-xl,
+  html.dark .ts-app-canvas .dark\:bg-\[\#1a1a1a\].rounded-2xl {
+    box-shadow:
+      0 4px 14px rgba(0, 0, 0, 0.38),
+      0 0 0 1px rgba(148, 163, 184, 0.08);
+  }
 }
 
 .ts-sidebar {
