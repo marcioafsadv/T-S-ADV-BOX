@@ -203,11 +203,13 @@ export default function ConfiguracoesPanel() {
               <span>
                 {activeSubTab === 'perfil'
                   ? 'Perfil do Escritório'
-                  : activeSubTab === 'aparencia'
-                    ? 'Aparência & Cores'
-                    : activeSubTab === 'usuarios'
-                      ? 'Usuários & Segurança'
-                      : 'Planos & Pagamentos'}
+                  : activeSubTab === 'conectores'
+                    ? 'Conectores & Integrações'
+                    : activeSubTab === 'aparencia'
+                      ? 'Aparência & Cores'
+                      : activeSubTab === 'usuarios'
+                        ? 'Usuários & Segurança'
+                        : 'Planos & Pagamentos'}
               </span>
             </h1>
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
