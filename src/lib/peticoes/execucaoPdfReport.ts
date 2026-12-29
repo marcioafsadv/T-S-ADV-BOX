@@ -80,7 +80,7 @@ function renderBlockToHtml(block: PetitionDocBlock, cleanExport = true): string 
 
     case 'paragraph':
       return `<p class="blk-paragraph${block.noFirstLineIndent ? ' no-indent' : ''}" style="margin-bottom:${
-        block.spaceAfterPt ?? 7
+        block.spaceAfterPt ?? 14
       }pt;">${renderInlineMarkdownToHtml(block.markdown, { cleanExport })}</p>`;
 
     case 'quote':
@@ -391,7 +391,7 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
     }
 
     .blk-paragraph {
-      margin: 0 0 7pt 0;
+      margin: 0 0 14pt 0;
       text-align: justify;
       text-indent: 30mm;
       line-height: 1.5;
@@ -401,7 +401,7 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
     }
 
     .blk-quote {
-      margin: 6pt 0 10pt 40mm;
+      margin: 8pt 0 14pt 40mm;
       line-height: 1.08;
       font-size: 10pt;
       text-align: justify;
@@ -410,7 +410,7 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
       font-style: italic;
     }
     .blk-quote-p {
-      margin: 0 0 5pt 0;
+      margin: 0 0 8pt 0;
       text-indent: 0;
     }
     .blk-quote-p:last-child {
@@ -512,7 +512,7 @@ export function buildExecucaoPetitionPdfHtml(options: ExecucaoPetitionPdfOptions
     }
 
     .blk-pedido {
-      margin: 0 0 6pt 10mm;
+      margin: 0 0 12pt 10mm;
       text-indent: 0;
       text-align: justify;
       line-height: 1.5;

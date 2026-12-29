@@ -614,7 +614,8 @@ export function buildStructuredBlocksXml(
       }
 
       case 'paragraph': {
-        const after = ptToTwips(block.spaceAfterPt ?? 7);
+        // 1 linha de respiro entre parágrafos (14pt = 280 twips)
+        const after = ptToTwips(block.spaceAfterPt ?? 14);
         const indent = block.noFirstLineIndent ? '' : '<w:ind w:firstLine="1701"/>';
         const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24, cleanExport });
         parts.push(
@@ -629,7 +630,7 @@ export function buildStructuredBlocksXml(
           const isFirst = idx === 0;
           const isLast = idx === block.paragraphs.length - 1;
           const before = isFirst ? 80 : 40;
-          const after = isLast ? 160 : 80;
+          const after = isLast ? 260 : 160;
           const runs = buildInlineRunsXml(pMd, {
             italic: Boolean(block.italic),
             sizeHalfPt: 20,
@@ -650,10 +651,10 @@ export function buildStructuredBlocksXml(
       }
 
       case 'pedido_item': {
-        // Recuo esquerdo fixo 1,0 cm (567 twips), SEM recuo de primeira linha, 6pt (120 twips) entre alíneas
+        // Recuo esquerdo fixo 1,0 cm (567 twips), SEM recuo de primeira linha, 1 linha (12pt = 240 twips) entre alíneas
         const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24, cleanExport });
         parts.push(
-          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="120" w:line="360" w:lineRule="auto"/><w:ind w:left="567"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="240" w:line="360" w:lineRule="auto"/><w:ind w:left="567"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
         );
         break;
       }

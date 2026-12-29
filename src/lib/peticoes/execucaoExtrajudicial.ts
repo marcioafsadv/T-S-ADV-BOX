@@ -787,7 +787,6 @@ export function buildExecucaoPetitionDocument(params: {
     {
       type: 'paragraph',
       markdown: `**EX POSITIS**, requer a Vossa Excelência:`,
-      spaceAfterPt: 8,
     },
     ...pedidoMarkdowns.map(
       (md): PetitionDocBlock => ({

@@ -621,7 +621,7 @@ export default function ExecucaoGeneratorPanel() {
         return (
           <p
             key={idx}
-            className={`text-justify leading-relaxed text-slate-900 dark:text-slate-100 mb-2.5 ${
+            className={`text-justify leading-relaxed text-slate-900 dark:text-slate-100 mb-4 ${
               block.noFirstLineIndent ? '' : 'indent-12'
             }`}
           >
@@ -632,7 +632,7 @@ export default function ExecucaoGeneratorPanel() {
         return (
           <div
             key={idx}
-            className={`ml-14 sm:ml-20 my-3 pl-3 border-l-2 border-[#b8975a]/50 space-y-1.5 text-[11.5px] leading-snug text-justify text-slate-800 dark:text-slate-200 ${
+            className={`ml-14 sm:ml-20 my-4 pl-3 border-l-2 border-[#b8975a]/50 space-y-2.5 text-[11.5px] leading-snug text-justify text-slate-800 dark:text-slate-200 ${
               block.italic ? 'italic' : ''
             }`}
           >
@@ -720,7 +720,7 @@ export default function ExecucaoGeneratorPanel() {
         return (
           <p
             key={idx}
-            className="ml-6 text-justify leading-relaxed text-slate-900 dark:text-slate-100 mb-2"
+            className="ml-6 text-justify leading-relaxed text-slate-900 dark:text-slate-100 mb-3.5"
           >
             {renderInlineRunsReact(block.markdown)}
           </p>

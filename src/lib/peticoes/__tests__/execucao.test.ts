@@ -162,8 +162,8 @@ test('Paridade AST -> DOCX OOXML -> HTML/PDF no caso real Costa & Fonseca x Gils
   assert.ok(html.includes('break-after: avoid'));
   assert.ok(html.includes('opacity: 0.035'));
   assert.ok(html.includes('text-indent: 30mm'));
-  assert.ok(html.includes('margin: 6pt 0 10pt 40mm'));
-  assert.ok(html.includes('margin: 0 0 6pt 10mm'));
+  assert.ok(html.includes('margin: 8pt 0 14pt 40mm'));
+  assert.ok(html.includes('margin: 0 0 12pt 10mm'));
   assert.ok(html.includes('<strong>COSTA E FONSECA SOCIEDADE DE ADVOGADOS</strong>'));
   assert.ok(html.includes('<strong>TORRES &amp; SILVA ADVOGADOS ASSOCIADOS</strong>'));
   assert.ok(html.includes('<strong>GILSON DOS SANTOS ROCHA</strong>'));
