@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { formatCnjMask } from '@/lib/djenUtils';
+import { resolveActiveGeminiConfig } from '@/lib/connectorsServer';
 
 export const runtime = 'nodejs';
 
@@ -126,14 +127,15 @@ function inferComarcaFallback(court: string | null, cnj: string | null): string 
 
 export async function POST(request: Request) {
   try {
-    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const activeGemini = await resolveActiveGeminiConfig();
+    const geminiKey = activeGemini.apiKey;
     if (!geminiKey) {
       return NextResponse.json(
         {
           success: false,
           needsApiKey: true,
           error:
-            'A chave GEMINI_API_KEY não está configurada no servidor. Configure-a nas variáveis de ambiente da Vercel para ativar a leitura de prints por IA.',
+            'A chave GEMINI_API_KEY não está configurada no servidor nem em Configurações → Conectores. Adicione-a para ativar a leitura de prints por IA.',
         },
         { status: 503 }
       );
@@ -202,14 +204,17 @@ export async function POST(request: Request) {
       { inlineData: { mimeType, data: base64Data } },
     ];
 
-    const preferredModels = [
-      process.env.GEMINI_MODEL?.trim(),
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-3.5-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.0-flash',
-    ].filter((m): m is string => Boolean(m));
+    const preferredModels = Array.from(
+      new Set([
+        activeGemini.preferredModel,
+        process.env.GEMINI_MODEL?.trim(),
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3.0-flash',
+      ])
+    ).filter((m): m is string => Boolean(m));
 
     const callGeminiModel = async (modelId: string) => {
       const cleanId = modelId.replace(/^models\//, '');

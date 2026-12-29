@@ -33,6 +33,8 @@ import {
   Users,
   CheckCircle2,
   Clock,
+  HardDrive,
+  Loader2,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate } from '@/lib/businessDays';
@@ -281,8 +283,43 @@ export default function PastaClienteOrganizer() {
 
   const [loading, setLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
+  const [driveStatus, setDriveStatus] = useState<{
+    connected: boolean;
+    autoSyncClientFolders: boolean;
+    rootFolderUrl: string | null;
+  } | null>(null);
+  const [uploadingToDrive, setUploadingToDrive] = useState(false);
   const [pjePreviewHtml, setPjePreviewHtml] = useState<string | null>(null);
   const [calcRefreshTick, setCalcRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkDrive = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token || cancelled) return;
+        const res = await fetch('/api/connectors/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (!cancelled && json?.googleDrive) {
+          setDriveStatus({
+            connected: Boolean(json.googleDrive.connected),
+            autoSyncClientFolders: Boolean(json.googleDrive.autoSyncClientFolders),
+            rootFolderUrl: json.googleDrive.rootFolderUrl || null,
+          });
+        }
+      } catch {
+        // ignora se conectores indisponíveis
+      }
+    };
+    void checkDrive();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const fileBlobsRef = useRef<Map<string, File>>(new Map());
   const clientUserIdsRef = useRef<Map<string, string>>(new Map());
@@ -1167,32 +1204,76 @@ export default function PastaClienteOrganizer() {
 
     const updatedChecklist = [...targetFolder.checklist];
     const newFiles: FolderFileItem[] = [];
+    const shouldUploadDrive = Boolean(driveStatus?.connected && driveStatus.autoSyncClientFolders);
 
-    Array.from(fileList).forEach((file, idx) => {
-      const guessed = guessChecklistItem(file.name, updatedChecklist);
-      const fileId = `f-${Date.now()}-${idx}`;
-      fileBlobsRef.current.set(fileId, file);
+    let authToken: string | null = null;
+    if (shouldUploadDrive) {
+      setUploadingToDrive(true);
+      const { data } = await supabase.auth.getSession();
+      authToken = data.session?.access_token || null;
+    }
 
-      let checklistItemId: string | null = null;
-      let docLabel = 'Documento';
+    try {
+      const incoming = Array.from(fileList);
+      for (let idx = 0; idx < incoming.length; idx++) {
+        const file = incoming[idx];
+        const guessed = guessChecklistItem(file.name, updatedChecklist);
+        const fileId = `f-${Date.now()}-${idx}`;
+        fileBlobsRef.current.set(fileId, file);
 
-      if (guessed) {
-        checklistItemId = guessed.id;
-        docLabel = guessed.label;
-        const cIdx = updatedChecklist.findIndex((c) => c.id === guessed.id);
-        if (cIdx >= 0) updatedChecklist[cIdx] = { ...updatedChecklist[cIdx], checked: true };
+        let checklistItemId: string | null = null;
+        let docLabel = 'Documento';
+
+        if (guessed) {
+          checklistItemId = guessed.id;
+          docLabel = guessed.label;
+          const cIdx = updatedChecklist.findIndex((c) => c.id === guessed.id);
+          if (cIdx >= 0) updatedChecklist[cIdx] = { ...updatedChecklist[cIdx], checked: true };
+        }
+
+        const seq = targetFolder.files.length + idx + 1;
+        const standardName = computeStandardName(seq, docLabel, targetFolder.client_name, file.name);
+
+        let driveMeta: Partial<FolderFileItem> = { storageProvider: 'local' };
+        if (shouldUploadDrive && authToken) {
+          try {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('scope', 'client_folder');
+            fd.append('folderName', targetFolder.client_name);
+            fd.append('standardFileName', standardName);
+            const upRes = await fetch('/api/connectors/google/drive/upload', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${authToken}` },
+              body: fd,
+            });
+            const upJson = await upRes.json();
+            if (upRes.ok && upJson?.success && upJson.webViewLink) {
+              driveMeta = {
+                driveFileId: upJson.fileId,
+                driveWebViewLink: upJson.webViewLink,
+                driveFolderUrl: upJson.folderUrl,
+                storageProvider: 'google_drive',
+              };
+            }
+          } catch {
+            // mantém fallback local sem perder o registro
+          }
+        }
+
+        newFiles.push({
+          id: fileId,
+          originalName: file.name,
+          standardName,
+          sizeKb: Math.max(1, Math.round(file.size / 1024)),
+          checklistItemId,
+          uploadedAt: new Date().toISOString(),
+          ...driveMeta,
+        });
       }
-
-      const seq = targetFolder.files.length + idx + 1;
-      newFiles.push({
-        id: fileId,
-        originalName: file.name,
-        standardName: computeStandardName(seq, docLabel, targetFolder.client_name, file.name),
-        sizeKb: Math.max(1, Math.round(file.size / 1024)),
-        checklistItemId,
-        uploadedAt: new Date().toISOString(),
-      });
-    });
+    } finally {
+      setUploadingToDrive(false);
+    }
 
     await persistFolderUpdate({
       ...targetFolder,
@@ -1239,10 +1320,14 @@ export default function PastaClienteOrganizer() {
   };
 
   const handleDownloadRenamed = (fileItem: FolderFileItem) => {
+    if (fileItem.driveWebViewLink) {
+      window.open(fileItem.driveWebViewLink, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const blob = fileBlobsRef.current.get(fileItem.id);
     if (!blob) {
       alert(
-        'Este arquivo foi registrado em uma sessão anterior. Anexe novamente para baixar o arquivo renomeado.'
+        'Este arquivo foi registrado em uma sessão anterior sem Google Drive conectado. Conecte o Google Drive em Configurações → Conectores para manter todos os anexos na nuvem permanente (2 TB), ou anexe novamente para baixar agora.'
       );
       return;
     }
@@ -2532,9 +2617,30 @@ export default function PastaClienteOrganizer() {
                             }`}
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
-                                Arquivos recebidos e nome padrão
-                              </h3>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                                  Arquivos recebidos e nome padrão
+                                </h3>
+                                {uploadingToDrive ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30">
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    Enviando ao Google Drive...
+                                  </span>
+                                ) : driveStatus?.connected && driveStatus.autoSyncClientFolders ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+                                    <HardDrive className="h-3 w-3" />
+                                    Google Drive (2 TB) ativo
+                                  </span>
+                                ) : (
+                                  <Link
+                                    href="/dashboard/advogado/configuracoes?tab=conectores"
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35 transition-colors"
+                                  >
+                                    <HardDrive className="h-3 w-3" />
+                                    Conectar Google Drive (2 TB)
+                                  </Link>
+                                )}
+                              </div>
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
@@ -2595,9 +2701,17 @@ export default function PastaClienteOrganizer() {
                                     <div className="flex items-start gap-2.5 min-w-0">
                                       <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
                                       <div className="min-w-0">
-                                        <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
-                                          {fileItem.standardName}
-                                        </span>
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                          <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
+                                            {fileItem.standardName}
+                                          </span>
+                                          {fileItem.driveWebViewLink && (
+                                            <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
+                                              <HardDrive className="h-2.5 w-2.5" />
+                                              Drive
+                                            </span>
+                                          )}
+                                        </div>
                                         <span className="block text-[10px] text-slate-400 truncate">
                                           Original: {fileItem.originalName} • {fileItem.sizeKb} KB
                                         </span>

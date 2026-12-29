@@ -19,6 +19,7 @@ import {
   KeyRound,
   CreditCard,
   Palette,
+  Plug,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import type { OfficePartner, OfficeSettings } from '@/lib/types';
@@ -34,8 +35,9 @@ import UsuariosSegurancaTab, {
 } from '@/components/advogado/UsuariosSegurancaTab';
 import PlanosPagamentosTab from '@/components/advogado/PlanosPagamentosTab';
 import AparenciaTab from '@/components/advogado/AparenciaTab';
+import ConectoresTab from '@/components/advogado/ConectoresTab';
 
-type SettingsSubTab = 'perfil' | 'aparencia' | 'usuarios' | 'planos';
+type SettingsSubTab = 'perfil' | 'conectores' | 'aparencia' | 'usuarios' | 'planos';
 
 export default function ConfiguracoesPanel() {
   const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('perfil');
@@ -59,7 +61,13 @@ export default function ConfiguracoesPanel() {
       try {
         const params = new URLSearchParams(window.location.search);
         const tabParam = params.get('tab');
-        if (tabParam === 'aparencia' || tabParam === 'usuarios' || tabParam === 'planos' || tabParam === 'perfil') {
+        if (
+          tabParam === 'conectores' ||
+          tabParam === 'aparencia' ||
+          tabParam === 'usuarios' ||
+          tabParam === 'planos' ||
+          tabParam === 'perfil'
+        ) {
           setActiveSubTab(tabParam);
         }
       } catch {
@@ -207,19 +215,23 @@ export default function ConfiguracoesPanel() {
                 ? 'Identidade & Auto-Preenchimento'
                 : activeSubTab === 'aparencia'
                   ? 'Temas & White-Label'
-                  : activeSubTab === 'usuarios'
-                    ? 'Acessos & Equipe'
-                    : 'Assinatura & SaaS'}
+                  : activeSubTab === 'conectores'
+                    ? 'Integrações & Nuvem'
+                    : activeSubTab === 'usuarios'
+                      ? 'Acessos & Equipe'
+                      : 'Assinatura & SaaS'}
             </span>
           </div>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {activeSubTab === 'perfil'
               ? 'Centralize a logomarca, papel timbrado, dados societários, sócios e PIX. Qualquer alteração aqui atualiza automaticamente o menu lateral, contratos, procurações, hipossuficiência e o GED.'
-              : activeSubTab === 'aparencia'
-                ? 'Escolha entre 12 paletas executivas (ou crie sua própria cor personalizada) e alterne entre os modos Claro, Escuro ou Automático.'
-                : activeSubTab === 'usuarios'
-                  ? 'Gerencie seu login e senha, cadastre advogados e colaboradores da equipe ou desative acessos com segurança.'
-                  : 'Acompanhe o uso da plataforma e a estrutura comercial de planos pronta para escalar como SaaS.'}
+              : activeSubTab === 'conectores'
+                ? 'Conecte seu Google Drive de 2 TB para armazenar Pastas dos Clientes e o GED, gerencie a IA Google Gemini, Google Agenda e integrações financeiras.'
+                : activeSubTab === 'aparencia'
+                  ? 'Escolha entre 12 paletas executivas (ou crie sua própria cor personalizada) e alterne entre os modos Claro, Escuro ou Automático.'
+                  : activeSubTab === 'usuarios'
+                    ? 'Gerencie seu login e senha, cadastre advogados e colaboradores da equipe ou desative acessos com segurança.'
+                    : 'Acompanhe o uso da plataforma e a estrutura comercial de planos pronta para escalar como SaaS.'}
           </p>
         </div>
 
@@ -273,6 +285,22 @@ export default function ConfiguracoesPanel() {
 
         <button
           type="button"
+          onClick={() => setActiveSubTab('conectores')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeSubTab === 'conectores'
+              ? 'bg-[#111111] text-[#e2c690] border border-[#b8975a]/50 shadow-sm'
+              : 'bg-white dark:bg-[#1a1a1a] text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/50 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Plug className="h-4 w-4" />
+          <span>Conectores</span>
+          <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+            Drive · IA
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveSubTab('aparencia')}
           className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             activeSubTab === 'aparencia'
@@ -315,7 +343,9 @@ export default function ConfiguracoesPanel() {
       </div>
 
       {/* CONTEÚDO DA SUB-ABA SELECIONADA */}
-      {activeSubTab === 'aparencia' ? (
+      {activeSubTab === 'conectores' ? (
+        <ConectoresTab />
+      ) : activeSubTab === 'aparencia' ? (
         <AparenciaTab />
       ) : activeSubTab === 'usuarios' ? (
         <UsuariosSegurancaTab onUsageLoaded={handleUsageLoaded} />

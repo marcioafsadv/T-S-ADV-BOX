@@ -78,7 +78,35 @@ export default function GedJuridicoPanel() {
   const [docs, setDocs] = useState<GedDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
+  const [driveGedEnabled, setDriveGedEnabled] = useState(false);
   const [currentAuthor, setCurrentAuthor] = useState('Torres & Silva Advogados');
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkDriveGed = async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token || cancelled) return;
+        const res = await fetch('/api/connectors/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const json = await res.json();
+        if (!cancelled && json?.googleDrive) {
+          setDriveGedEnabled(
+            Boolean(json.googleDrive.connected && json.googleDrive.autoSyncGed)
+          );
+        }
+      } catch {
+        // ignora
+      }
+    };
+    void checkDriveGed();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [officeCfg, setOfficeCfg] = useState<OfficeSettings>(TORRES_SILVA_FULL_CONFIG);
 
   // Carteira (para auto-preenchimento de modelos)
@@ -297,7 +325,9 @@ export default function GedJuridicoPanel() {
     setCustomRenderedText(renderGedTemplate(doc.conteudo_texto || '', {}));
     setSignedFileUrl(null);
 
-    if (doc.arquivo_path && storageMode === 'supabase' && isSupabaseConfigured) {
+    if (doc.arquivo_path?.startsWith('drive:') && doc.arquivo_url) {
+      setSignedFileUrl(doc.arquivo_url);
+    } else if (doc.arquivo_path && storageMode === 'supabase' && isSupabaseConfigured) {
       setLoadingFileUrl(true);
       try {
         const { data } = await supabase.storage
@@ -492,38 +522,68 @@ export default function GedJuridicoPanel() {
         ? null
         : editingDoc?.arquivo_tamanho_kb || null;
 
-      // Upload do arquivo se houver
+      // Upload do arquivo se houver (prioriza Google Drive 2 TB se conectado, com fallback para Supabase Storage)
       if (selectedFile) {
         arquivo_nome = selectedFile.name;
         arquivo_mime = selectedFile.type || 'application/octet-stream';
         arquivo_tamanho_kb = Math.max(1, Math.round(selectedFile.size / 1024));
 
-        if (storageMode === 'supabase' && isSupabaseConfigured) {
-          const uniquePath = `${fCategoria}/${Date.now()}_${sanitizeFileName(selectedFile.name)}`;
-          const { error: uploadErr } = await supabase.storage
-            .from(GED_BUCKET)
-            .upload(uniquePath, selectedFile, { upsert: true });
+        let uploadedToDrive = false;
+        if (driveGedEnabled) {
+          try {
+            const { data: sessData } = await supabase.auth.getSession();
+            const token = sessData.session?.access_token;
+            if (token) {
+              const fd = new FormData();
+              fd.append('file', selectedFile);
+              fd.append('scope', 'ged');
+              fd.append('folderName', getCategoryMeta(fCategoria).label || fCategoria);
+              fd.append('standardFileName', selectedFile.name);
+              const upRes = await fetch('/api/connectors/google/drive/upload', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: fd,
+              });
+              const upJson = await upRes.json();
+              if (upRes.ok && upJson?.success && upJson.webViewLink) {
+                arquivo_path = `drive:${upJson.fileId}`;
+                arquivo_url = upJson.webViewLink;
+                uploadedToDrive = true;
+              }
+            }
+          } catch {
+            // fallback automático para Supabase Storage abaixo
+          }
+        }
 
-          if (uploadErr) {
-            throw new Error(
-              `Erro ao subir arquivo no Storage (${uploadErr.message}). Verifique se executou o script src/lib/ged_schema.sql no Supabase.`
-            );
-          }
-          arquivo_path = uniquePath;
-          arquivo_url = null;
-        } else {
-          // Modo local: guarda dataURL apenas para arquivos pequenos (< 1.5 MB)
-          if (selectedFile.size <= 1_500_000) {
-            arquivo_url = await new Promise<string>((resolve) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result || ''));
-              reader.onerror = () => resolve('');
-              reader.readAsDataURL(selectedFile);
-            });
-          } else {
+        if (!uploadedToDrive) {
+          if (storageMode === 'supabase' && isSupabaseConfigured) {
+            const uniquePath = `${fCategoria}/${Date.now()}_${sanitizeFileName(selectedFile.name)}`;
+            const { error: uploadErr } = await supabase.storage
+              .from(GED_BUCKET)
+              .upload(uniquePath, selectedFile, { upsert: true });
+
+            if (uploadErr) {
+              throw new Error(
+                `Erro ao subir arquivo no Storage (${uploadErr.message}). Verifique se executou o script src/lib/ged_schema.sql no Supabase.`
+              );
+            }
+            arquivo_path = uniquePath;
             arquivo_url = null;
+          } else {
+            // Modo local: guarda dataURL apenas para arquivos pequenos (< 1.5 MB)
+            if (selectedFile.size <= 1_500_000) {
+              arquivo_url = await new Promise<string>((resolve) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.onerror = () => resolve('');
+                reader.readAsDataURL(selectedFile);
+              });
+            } else {
+              arquivo_url = null;
+            }
+            arquivo_path = null;
           }
-          arquivo_path = null;
         }
       }
 
@@ -637,7 +697,7 @@ export default function GedJuridicoPanel() {
     if (!confirm(`Deseja realmente excluir "${doc.titulo}" do GED?`)) return;
     try {
       if (storageMode === 'supabase' && isSupabaseConfigured && !doc.id.startsWith('starter-ged-')) {
-        if (doc.arquivo_path) {
+        if (doc.arquivo_path && !doc.arquivo_path.startsWith('drive:')) {
           await supabase.storage.from(GED_BUCKET).remove([doc.arquivo_path]).catch(() => {});
         }
         const { error } = await supabase.from('ged_documentos').delete().eq('id', doc.id);

@@ -219,6 +219,10 @@ export interface FolderFileItem {
   uploadedAt: string;
   kind?: 'document' | 'clt_calculation';
   calculationSnapshot?: Record<string, unknown>;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  driveFolderUrl?: string;
+  storageProvider?: 'google_drive' | 'local';
 }
 
 export interface ClientFolder {
