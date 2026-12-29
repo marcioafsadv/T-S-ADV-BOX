@@ -887,10 +887,10 @@ export default function PreLawsuitsPanel({
             return (
               <div
                 key={item.id}
-                className={`rounded-2xl border overflow-hidden transition-all ${
+                className={`rounded-xl border overflow-hidden transition-all ${
                   isDistributed
-                    ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200 dark:border-emerald-900/50'
-                    : 'bg-white dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 shadow-sm'
+                    ? 'bg-emerald-50/50 dark:bg-emerald-950/15 border-emerald-200 dark:border-emerald-900/50'
+                    : 'bg-slate-50/70 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800'
                 }`}
               >
                 {/* Topo da Pasta */}
@@ -960,7 +960,7 @@ export default function PreLawsuitsPanel({
                         href={d.driveFolderUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/25 text-[11px] font-bold"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 text-[11px] font-bold"
                       >
                         <HardDrive className="h-3.5 w-3.5" />
                         <span>Drive</span>
@@ -987,7 +987,7 @@ export default function PreLawsuitsPanel({
                       onClick={() =>
                         setExpandedCaseId((prev) => (prev === item.id ? null : item.id))
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer"
                     >
                       <span>{isExpanded ? 'Recolher' : `Pasta (${d.attachments.length})`}</span>
                       {isExpanded ? (
@@ -1010,7 +1010,7 @@ export default function PreLawsuitsPanel({
 
                 {/* Conteúdo Expandido da Pasta */}
                 {isExpanded && (
-                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#141414] space-y-4">
+                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141414] space-y-4">
                     {/* Painel inline: Converter em Processo Ativo (Importar Print eproc) */}
                     {isDistributing && !isDistributed && (
                       <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/25 border-2 border-[#b8975a]/50 p-4 space-y-3">

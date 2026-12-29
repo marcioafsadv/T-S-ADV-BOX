@@ -494,7 +494,7 @@ export default function ClientContractsPanel({
                 return (
                   <div
                     key={item.id}
-                    className="p-3 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                   >
                     <div className="flex items-start gap-2.5 min-w-0">
                       <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
