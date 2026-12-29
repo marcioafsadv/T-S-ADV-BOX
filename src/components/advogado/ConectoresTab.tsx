@@ -759,9 +759,10 @@ export default function ConectoresTab() {
                   className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
                 >
                   <option value="auto">Automático (melhor Flash disponível)</option>
-                  <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recomendado)</option>
-                  <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Mais rápido)</option>
-                  <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+                  <option value="gemini-3.5-flash">Gemini 3.5 Flash (Recomendado)</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (Mais rápido / menos congestionado)</option>
+                  <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                  <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite</option>
                 </select>
               </div>
               <div>

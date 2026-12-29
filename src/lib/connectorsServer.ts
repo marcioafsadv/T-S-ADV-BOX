@@ -381,12 +381,11 @@ export async function callGeminiGenerateContent(params: {
       [
         cleanPreferred,
         process.env.GEMINI_MODEL?.trim()?.replace(/^models\//, '') || '',
+        'gemini-3.5-flash',
+        'gemini-3.5-flash-lite',
         'gemini-2.5-flash',
         'gemini-2.5-flash-lite',
         'gemini-2.0-flash',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
-        'gemini-1.5-flash',
       ].filter(Boolean)
     )
   );
@@ -420,6 +419,10 @@ export async function callGeminiGenerateContent(params: {
   let lastModel = fixedCandidates[0] || 'gemini-2.5-flash';
   const tried = new Set<string>();
 
+  // Códigos transitórios por modelo: 404 (inexistente/descontinuado), 429 (cota/rate limit do modelo), 500/502/503/504 (pico de demanda)
+  const isRetryableOnNextModel = (status: number) =>
+    status === 404 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+
   for (const candidate of fixedCandidates) {
     tried.add(candidate);
     lastModel = candidate;
@@ -429,8 +432,8 @@ export async function callGeminiGenerateContent(params: {
     }
     lastStatus = res.status;
     lastError = res.error;
-    // Só tenta próximo modelo quando for 404 (modelo inexistente/descontinuado)
-    if (res.status !== 404) {
+    // Só interrompe imediatamente em erro definitivo (ex.: 400 payload inválido, 401/403 chave inválida)
+    if (!isRetryableOnNextModel(res.status)) {
       return { ok: false, model: candidate, status: res.status, error: res.error };
     }
   }
@@ -475,7 +478,7 @@ export async function callGeminiGenerateContent(params: {
         return score(b) - score(a);
       });
 
-      for (const dynModel of ranked.slice(0, 3)) {
+      for (const dynModel of ranked.slice(0, 4)) {
         lastModel = dynModel;
         const res = await attemptModel(dynModel);
         if (res.ok) {
@@ -483,7 +486,7 @@ export async function callGeminiGenerateContent(params: {
         }
         lastStatus = res.status;
         lastError = res.error;
-        if (res.status !== 404) {
+        if (!isRetryableOnNextModel(res.status)) {
           return { ok: false, model: dynModel, status: res.status, error: res.error };
         }
       }
