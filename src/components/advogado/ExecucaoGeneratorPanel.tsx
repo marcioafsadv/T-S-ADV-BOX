@@ -33,8 +33,13 @@ import type { CivelIndexMode } from '@/lib/civel/schema';
 import { computeTextSha256, formatCentsBRL, formatIsoDateBr } from '@/lib/civel/calculatorEngine';
 import { openCivelPdfReport } from '@/lib/civel/civelPdfReport';
 import {
+  parseInlineMarkdown,
+  type PetitionDocBlock,
+} from '@/lib/peticoes/documentAst';
+import { openExecucaoPetitionPdfReport } from '@/lib/peticoes/execucaoPdfReport';
+import {
   buildDefaultExecucaoFormState,
-  buildExecucaoPetitionText,
+  buildExecucaoPetitionDocument,
   computeExecucaoCalculation,
   mergeExtractionIntoExecucaoForm,
   type ExecucaoExtractionPayload,
@@ -274,10 +279,10 @@ export default function ExecucaoGeneratorPanel() {
     [form, bcbRates]
   );
 
-  // Petição montada em tempo real
-  const { fullText, pendingPlaceholders } = useMemo(
+  // Petição estruturada (AST único que alimenta Prévia, DOCX OOXML e Impressão/PDF)
+  const petitionDoc = useMemo(
     () =>
-      buildExecucaoPetitionText({
+      buildExecucaoPetitionDocument({
         form,
         calcResult,
         usedMinimumWageFloor,
@@ -286,6 +291,8 @@ export default function ExecucaoGeneratorPanel() {
       }),
     [form, calcResult, usedMinimumWageFloor, office, auditHash]
   );
+  const fullText = petitionDoc.plainText;
+  const pendingPlaceholders = petitionDoc.pendingPlaceholders;
 
   // Analisa os anexos selecionados (direto do Google Drive + eventuais locais) via Gemini
   const handleAnalyzeWithAi = async () => {
@@ -412,6 +419,7 @@ export default function ExecucaoGeneratorPanel() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         title,
+        blocks: petitionDoc.blocks,
         content: fullText,
         includePetitionClosing: true,
       }),
@@ -546,22 +554,203 @@ export default function ExecucaoGeneratorPanel() {
     return null;
   };
 
-  // Renderiza prévia destacando campos [PREENCHER: ...] em marca-texto amarelo
-  const renderHighlightedPreview = (text: string) => {
-    const parts = text.split(/(\[PREENCHER:[^\]]+\])/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith('[PREENCHER:')) {
+  // Renderiza inline runs (negrito **...**, sublinhado __...__ e marca-texto em [PREENCHER: ...])
+  const renderInlineRunsReact = (
+    markdown: string,
+    defaults?: { bold?: boolean; italic?: boolean; underline?: boolean }
+  ) => {
+    const runs = parseInlineMarkdown(markdown, defaults);
+    return runs.map((run, idx) => {
+      let node: React.ReactNode = run.text;
+      if (run.underline) node = <u key={`u-${idx}`}>{node}</u>;
+      if (run.italic) node = <em key={`i-${idx}`}>{node}</em>;
+      if (run.bold) node = <strong key={`b-${idx}`} className="font-bold text-slate-950 dark:text-white">{node}</strong>;
+      if (run.isPlaceholder) {
         return (
           <mark
             key={idx}
             className="bg-amber-200 dark:bg-amber-500/40 text-amber-950 dark:text-amber-100 px-1 py-0.5 rounded font-bold"
           >
-            {part}
+            {node}
           </mark>
         );
       }
-      return <span key={idx}>{part}</span>;
+      return <span key={idx}>{node}</span>;
     });
+  };
+
+  // Renderiza cada bloco do AST em paridade fiel com o DOCX e o PDF
+  const renderAstBlockPreview = (block: PetitionDocBlock, idx: number) => {
+    switch (block.type) {
+      case 'addressing':
+        return (
+          <p
+            key={idx}
+            className="font-bold uppercase text-justify leading-relaxed text-slate-950 dark:text-white mb-12"
+          >
+            {renderInlineRunsReact(block.text.toUpperCase(), { bold: true })}
+          </p>
+        );
+      case 'meta_line':
+        return (
+          <p
+            key={idx}
+            className={`text-left leading-relaxed text-slate-950 dark:text-white ${
+              block.bold ?? true ? 'font-bold' : ''
+            } ${block.uppercase ? 'uppercase' : ''}`}
+            style={{ marginBottom: `${Math.max(4, block.spaceAfterPt ?? 6)}px` }}
+          >
+            {renderInlineRunsReact(block.uppercase ? block.text.toUpperCase() : block.text, {
+              bold: block.bold ?? true,
+            })}
+          </p>
+        );
+      case 'action_title':
+      case 'section_heading':
+        return (
+          <h4
+            key={idx}
+            className="text-center font-bold uppercase text-slate-950 dark:text-white mt-5 mb-2.5 tracking-wide"
+          >
+            {renderInlineRunsReact(block.text.toUpperCase(), { bold: true })}
+          </h4>
+        );
+      case 'paragraph':
+        return (
+          <p
+            key={idx}
+            className={`text-justify leading-relaxed text-slate-900 dark:text-slate-100 mb-2.5 ${
+              block.noFirstLineIndent ? '' : 'indent-12'
+            }`}
+          >
+            {renderInlineRunsReact(block.markdown)}
+          </p>
+        );
+      case 'quote':
+        return (
+          <div
+            key={idx}
+            className={`ml-14 sm:ml-20 my-3 pl-3 border-l-2 border-[#b8975a]/50 space-y-1.5 text-[11.5px] leading-snug text-justify text-slate-800 dark:text-slate-200 ${
+              block.italic ? 'italic' : ''
+            }`}
+          >
+            {block.paragraphs.map((p, pIdx) => (
+              <p key={pIdx}>{renderInlineRunsReact(p, { italic: Boolean(block.italic) })}</p>
+            ))}
+          </div>
+        );
+      case 'calc_table':
+        return (
+          <div
+            key={idx}
+            className="my-4 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 border-l-4 border-l-[#b8975a] text-[11px] font-sans"
+          >
+            <div className="bg-[#0f172a] text-[#e2c690] font-bold text-center py-1.5 px-3 uppercase tracking-wide">
+              {block.title}
+            </div>
+            <div className="bg-slate-50 dark:bg-slate-900/80 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 space-y-0.5 text-[10.5px] text-slate-700 dark:text-slate-300">
+              {block.subtitleLines.map((l, lIdx) => (
+                <div key={lIdx}>{renderInlineRunsReact(l)}</div>
+              ))}
+            </div>
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] uppercase">
+                  <th className="text-left px-2.5 py-1.5">Rubrica / Fórmula</th>
+                  <th className="text-center px-2 py-1.5">Marco</th>
+                  <th className="text-right px-2 py-1.5">Base</th>
+                  <th className="text-right px-2.5 py-1.5">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((r, rIdx) => (
+                  <tr
+                    key={rIdx}
+                    className={`border-t border-slate-200 dark:border-slate-800 ${
+                      r.isDeduction
+                        ? 'bg-rose-50/70 dark:bg-rose-950/30'
+                        : rIdx % 2 === 1
+                          ? 'bg-slate-50/70 dark:bg-slate-900/40'
+                          : 'bg-white dark:bg-slate-950/30'
+                    }`}
+                  >
+                    <td className="px-2.5 py-1.5">
+                      <div className="font-bold text-slate-900 dark:text-white">{r.rubrica}</div>
+                      {r.formula && (
+                        <div className="text-[10px] font-mono text-slate-500">{r.formula}</div>
+                      )}
+                    </td>
+                    <td className="text-center font-mono text-[10px] px-2 py-1.5 whitespace-nowrap">
+                      {r.marco}
+                    </td>
+                    <td className="text-right font-mono text-[10px] px-2 py-1.5 whitespace-nowrap">
+                      {r.base}
+                    </td>
+                    <td
+                      className={`text-right font-mono font-bold px-2.5 py-1.5 whitespace-nowrap ${
+                        r.isDeduction ? 'text-rose-600' : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {r.subtotal}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-[#0f172a] text-white font-bold">
+                  <td colSpan={3} className="px-2.5 py-2 uppercase">
+                    {block.totalLabel}
+                  </td>
+                  <td className="text-right font-mono text-[#e2c690] px-2.5 py-2 whitespace-nowrap">
+                    {block.totalValue}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+            {block.auditFooter && (
+              <div className="bg-slate-50 dark:bg-slate-900 px-3 py-1 text-[9.5px] font-mono text-slate-500 border-t border-slate-200 dark:border-slate-800">
+                {block.auditFooter}
+              </div>
+            )}
+          </div>
+        );
+      case 'pedido_item':
+        return (
+          <p
+            key={idx}
+            className="ml-6 text-justify leading-relaxed text-slate-900 dark:text-slate-100 mb-2"
+          >
+            {renderInlineRunsReact(block.markdown)}
+          </p>
+        );
+      case 'closing_line':
+        return (
+          <p
+            key={idx}
+            className="text-center text-slate-900 dark:text-slate-100 leading-relaxed"
+            style={{
+              marginTop: `${block.spaceBeforePt ?? 0}px`,
+              marginBottom: `${block.spaceAfterPt ?? 6}px`,
+            }}
+          >
+            {block.text}
+          </p>
+        );
+      case 'signatures':
+        return (
+          <div key={idx} className="flex flex-wrap justify-center gap-10 mt-8 pt-2">
+            {block.signers.map((s, sIdx) => (
+              <div key={sIdx} className="text-center min-w-[180px]">
+                <div className="border-t border-slate-800 dark:border-slate-400 mb-1.5" />
+                <div className="font-bold uppercase text-xs text-slate-950 dark:text-white">
+                  {s.name}
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">{s.oab}</div>
+              </div>
+            ))}
+          </div>
+        );
+    }
   };
 
   return (
@@ -1379,10 +1568,24 @@ export default function ExecucaoGeneratorPanel() {
 
               <button
                 type="button"
-                onClick={() => void handleOpenCalcPdf()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-xs font-bold cursor-pointer"
+                onClick={() =>
+                  openExecucaoPetitionPdfReport({
+                    doc: petitionDoc,
+                    office,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#b8975a]/50 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
               >
-                <Printer className="h-3.5 w-3.5" />
+                <Printer className="h-3.5 w-3.5 text-[#e2c690]" />
+                <span>PDF Petição</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenCalcPdf()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[#e2c690] text-xs font-bold cursor-pointer"
+              >
+                <Scale className="h-3.5 w-3.5" />
                 <span>Cálculo PDF</span>
               </button>
 
@@ -1437,10 +1640,10 @@ export default function ExecucaoGeneratorPanel() {
             </div>
           )}
 
-          {/* Prévia em folha A4 simulada */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-5 sm:p-7 max-h-[760px] overflow-y-auto shadow-inner">
-            <div className="font-serif text-[13px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
-              {renderHighlightedPreview(fullText)}
+          {/* Prévia em folha A4 simulada (paridade 1:1 com DOCX e PDF) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 p-6 sm:p-9 max-h-[780px] overflow-y-auto shadow-inner">
+            <div className="font-serif text-[13px] text-slate-900 dark:text-slate-100">
+              {petitionDoc.blocks.map((blk, i) => renderAstBlockPreview(blk, i))}
             </div>
           </div>
         </div>

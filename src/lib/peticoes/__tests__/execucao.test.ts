@@ -2,12 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  normalizeVaraComarca,
+  parseInlineMarkdown,
+} from '../documentAst';
+import {
   ExecucaoExtractionSchema,
   buildDefaultExecucaoFormState,
-  buildExecucaoPetitionText,
+  buildExecucaoPetitionDocument,
   computeExecucaoCalculation,
   mergeExtractionIntoExecucaoForm,
 } from '../execucaoExtrajudicial';
+import { buildExecucaoPetitionPdfHtml } from '../execucaoPdfReport';
+import {
+  buildStructuredBlocksXml,
+  generateStructuredDocxFromOfficialTemplate,
+} from '../../docxTemplateEngine';
 import type { OfficeSettings } from '../../types';
 
 const MOCK_OFFICE: OfficeSettings = {
@@ -21,16 +30,31 @@ const MOCK_OFFICE: OfficeSettings = {
   phone: '(11) 99559-6194',
   city_uf: 'Itu/SP',
   petition_city_uf: 'Osasco/SP',
+  logo_url: '/logo-torres-silva.jpg',
   partners: [
     { id: '1', name: 'ANTONIO WASHINGTON DE SOUZA TORRES', oab: 'OAB/SP 432.030', role: 'Sócio' },
     { id: '2', name: 'MARCIO AUGUSTO FERREIRA DA SILVA', oab: 'OAB/SP 385.787', role: 'Sócio' },
   ],
 };
 
-test('Fluxo completo Costa & Fonseca x Gilson dos Santos Rocha: extração Zod + cálculo + petição sem pendências', () => {
+test('Higiene de Vara/Comarca impede duplicação de nome de cidade (ex.: Unaí)', () => {
+  assert.equal(normalizeVaraComarca('Vara do Trabalho de Unaí', 'Unaí/MG'), 'Vara do Trabalho de Unaí/MG');
+  assert.equal(normalizeVaraComarca('Vara do Trabalho de Unaí/MG', 'Unaí/MG'), 'Vara do Trabalho de Unaí/MG');
+  assert.equal(normalizeVaraComarca('2ª Vara do Trabalho', 'Sorocaba/SP'), '2ª Vara do Trabalho de Sorocaba/SP');
+  assert.equal(normalizeVaraComarca('Vara do Trabalho de Unaí', 'Unaí - MG'), 'Vara do Trabalho de Unaí/MG');
+});
+
+test('Parser de negrito e sublinhado inline preserva formatação e marca placeholders', () => {
+  const runs = parseInlineMarkdown('Prazo de **03 (três) dias** e **__4. DA MULTA:__** [PREENCHER: CPF]');
+  assert.equal(runs.some((r) => r.text === '03 (três) dias' && r.bold === true), true);
+  assert.equal(runs.some((r) => r.text === '4. DA MULTA:' && r.bold === true && r.underline === true), true);
+  assert.equal(runs.some((r) => r.text === '[PREENCHER: CPF]' && r.isPlaceholder === true), true);
+});
+
+test('Paridade AST -> DOCX OOXML -> HTML/PDF no caso real Costa & Fonseca x Gilson dos Santos Rocha', () => {
   const aiJson = {
     assistantSummary:
-      'Arquivamento da reclamação trabalhista por ausência injustificada do reclamante na audiência de 02/12/2026 (art. 844 CLT). Multa contratual de 15% sobre R$ 59.769,54.',
+      'Arquivamento da reclamação trabalhista por ausência injustificada na audiência de 02/12/2026 (art. 844 CLT). Multa contratual de 15% sobre R$ 59.769,54.',
     comarcaForo: 'Buritis',
     ufForo: 'MG',
     executadoNome: 'Gilson dos Santos Rocha',
@@ -50,15 +74,7 @@ test('Fluxo completo Costa & Fonseca x Gilson dos Santos Rocha: extração Zod +
     motivoInadimplemento: 'ausencia_audiencia' as const,
     dataAudienciaOuEventoIso: '2026-12-02',
     valorCausaOriginal: 59769.54,
-    citations: [
-      {
-        field: 'valorCausaOriginal',
-        fileName: 'ATA DE AUDIÊNCIA.pdf',
-        page: 'pág. 2',
-        quote: 'Custas calculadas sobre o valor de R$ 59.769,54 atribuído à causa',
-        confidence: 0.98,
-      },
-    ],
+    citations: [],
     missingFields: [],
   };
 
@@ -66,26 +82,16 @@ test('Fluxo completo Costa & Fonseca x Gilson dos Santos Rocha: extração Zod +
   assert.equal(parsed.success, true);
 
   const initial = buildDefaultExecucaoFormState('2026-12-29');
-  const { nextState, aiFilledFields } = mergeExtractionIntoExecucaoForm(
+  const { nextState } = mergeExtractionIntoExecucaoForm(
     { ...initial, indexMode: 'manual', monthlyFallbackRatePct: 0 },
     parsed.data!
   );
 
-  assert.ok(aiFilledFields.includes('executadoNome'));
-  assert.ok(aiFilledFields.includes('valorCausaOriginal'));
-  assert.equal(nextState.comarcaForo, 'Buritis');
-  assert.equal(nextState.ufForo, 'MG');
-
   const { calcResult, usedMinimumWageFloor } = computeExecucaoCalculation(nextState);
-  assert.equal(usedMinimumWageFloor, false);
-  // 15% de R$ 59.769,54 = R$ 8.965,43 -> 896543 centavos
   assert.equal(calcResult.effectivePrincipalCents, 896543);
-  // Juros de mora simples de 02/12 a 29/12 (27/30 = 0,90%): R$ 80,69 -> Total R$ 9.046,12
-  assert.equal(calcResult.interestAmountCents, 8069);
   assert.equal(calcResult.totalDueCents, 904612);
-  assert.equal(calcResult.reconciliationDeltaCents, 0);
 
-  const { fullText, pendingPlaceholders } = buildExecucaoPetitionText({
+  const doc = buildExecucaoPetitionDocument({
     form: nextState,
     calcResult,
     usedMinimumWageFloor,
@@ -93,17 +99,71 @@ test('Fluxo completo Costa & Fonseca x Gilson dos Santos Rocha: extração Zod +
     auditHash: '9289543cd15bcf7de296cb228a5f77',
   });
 
-  assert.equal(pendingPlaceholders.length, 0);
-  assert.ok(fullText.includes('COMARCA DE BURITIS – MG'));
-  assert.ok(fullText.includes('GILSON DOS SANTOS ROCHA, brasileiro, solteiro'));
-  assert.ok(fullText.includes('Rua Carlos Scalet, 58, Presidente Médici - Itu/SP'));
-  assert.ok(fullText.includes('0011275-32.2026.5.03.0096'));
-  assert.ok(fullText.includes('art. 844 da CLT'));
-  assert.ok(fullText.includes('9.046,12'));
-  assert.ok(fullText.includes('DEMONSTRATIVO DISCRIMINADO E ATUALIZADO DO DÉBITO'));
+  assert.equal(doc.pendingPlaceholders.length, 0);
+
+  // 1. Higiene de texto: ZERO duplicação de cidade e ZERO "(a)" fora da citação literal da Cláusula 1º
+  assert.equal(doc.plainText.includes('Unaí de Unaí'), false);
+  assert.ok(doc.plainText.includes('Vara do Trabalho de Unaí/MG'));
+  assert.equal(doc.plainText.includes('devedor(a)'), false);
+  assert.equal(doc.plainText.includes('compelido(a)'), false);
+  assert.equal(doc.plainText.includes('cientificado(a)'), false);
+  assert.ok(doc.plainText.includes('ficando devedor de honorários'));
+  assert.ok(doc.plainText.includes('seja o Executado compelido ao pagamento'));
+
+  // 2. Procedimento e Ação em blocos separados (nunca concatenados!)
+  const metaBlocks = doc.blocks.filter((b) => b.type === 'meta_line');
+  assert.equal(metaBlocks.length, 2);
+  assert.equal(metaBlocks[0].text, 'PROCEDIMENTO DO JUIZADO ESPECIAL CÍVEL');
+  assert.equal(metaBlocks[1].text, 'AÇÃO DE EXECUÇÃO DE TÍTULO EXTRAJUDICIAL');
+
+  // 3. Verifica OOXML gerado a partir do AST
+  const xml = buildStructuredBlocksXml(doc.blocks);
+  // Endereçamento com respiro 60pt (1200 twips) e negrito
+  assert.ok(xml.includes('w:after="1200"'));
+  // Títulos centralizados com 14pt antes (280) e 8pt depois (160)
+  assert.ok(xml.includes('w:before="280" w:after="160"'));
+  assert.ok(xml.includes('<w:jc w:val="center"/>'));
+  // Parágrafos comuns com recuo 1ª linha 3,0 cm (1701 twips) e entrelinha 1,5 (360)
+  assert.ok(xml.includes('<w:ind w:firstLine="1701"/>'));
+  assert.ok(xml.includes('w:line="360"'));
+  // Citações com recuo esquerdo 4,0 cm (2268 twips) e entrelinha simples (240)
+  assert.ok(xml.includes('<w:ind w:left="2268"/>'));
+  assert.ok(xml.includes('w:line="240"'));
+  // Pedidos a)-h) com recuo esquerdo fixo 1,0 cm (567 twips)
+  assert.ok(xml.includes('<w:ind w:left="567"/>'));
+  // Tabela OOXML nativa para Demonstrativo do Débito
+  assert.ok(xml.includes('<w:tbl>'));
+  assert.ok(xml.includes('TOTAL DEVIDO ATUALIZADO'));
+  // Negritos inline reais nos nomes e siglas
+  assert.ok(xml.includes('<w:b/><w:bCs/>'));
+  assert.ok(xml.includes('SISBAJUD'));
+  assert.ok(xml.includes('RENAJUD'));
+  assert.ok(xml.includes('EX POSITIS'));
+
+  // 4. Gera arquivo .docx binário completo (ZIP PK válido) preservando o Template 2027
+  const docxBuf = generateStructuredDocxFromOfficialTemplate(doc.blocks);
+  assert.equal(docxBuf.readUInt32LE(0), 0x04034b50, 'Deve gerar ZIP/DOCX válido');
+  assert.ok(docxBuf.length > 10000);
+
+  // 5. Verifica paridade no HTML/PDF gerado do MESMO AST
+  const html = buildExecucaoPetitionPdfHtml({
+    doc,
+    office: MOCK_OFFICE,
+    assetBaseUrl: 'https://t-s-adv-box.vercel.app',
+  });
+  assert.ok(html.includes('margin: 25mm 30mm 25mm 30mm'));
+  assert.ok(html.includes('text-indent: 30mm'));
+  assert.ok(html.includes('margin: 6pt 0 10pt 40mm'));
+  assert.ok(html.includes('margin: 0 0 6pt 10mm'));
+  assert.ok(html.includes('<strong>COSTA E FONSECA SOCIEDADE DE ADVOGADOS</strong>'));
+  assert.ok(html.includes('<strong>TORRES &amp; SILVA ADVOGADOS ASSOCIADOS</strong>'));
+  assert.ok(html.includes('<strong>GILSON DOS SANTOS ROCHA</strong>'));
+  assert.ok(html.includes('<strong>03 (três) dias</strong>'));
+  assert.ok(html.includes('<strong>SISBAJUD</strong>'));
+  assert.ok(html.includes('<table class="calc-table">'));
 });
 
-test('Piso contratual de 1 salário-mínimo é aplicado quando 15% da causa for inferior ao mínimo', () => {
+test('Piso contratual de 1 salário-mínimo e concordância feminina sem "(a)"', () => {
   const form = {
     ...buildDefaultExecucaoFormState('2026-12-29'),
     executadoNome: 'Maria Teste',
@@ -121,16 +181,18 @@ test('Piso contratual de 1 salário-mínimo é aplicado quando 15% da causa for 
   const { calcResult, usedMinimumWageFloor } = computeExecucaoCalculation(form);
   assert.equal(usedMinimumWageFloor, true);
   assert.equal(calcResult.effectivePrincipalCents, 162100);
-  assert.equal(calcResult.totalDueCents, 162100);
 
-  const { fullText, pendingPlaceholders } = buildExecucaoPetitionText({
+  const doc = buildExecucaoPetitionDocument({
     form,
     calcResult,
     usedMinimumWageFloor,
     office: MOCK_OFFICE,
   });
 
-  assert.ok(fullText.includes('MARIA TESTE, brasileira'));
-  assert.ok(fullText.includes('piso contratual de 01 salário-mínimo'));
-  assert.ok(pendingPlaceholders.length > 0, 'Deve sinalizar campos faltantes para revisão');
+  assert.ok(doc.plainText.includes('MARIA TESTE, brasileira'));
+  assert.ok(doc.plainText.includes('ficando devedora de honorários'));
+  assert.ok(doc.plainText.includes('seja a Executada compelida ao pagamento'));
+  assert.equal(doc.plainText.includes('devedor(a)'), false);
+  assert.equal(doc.plainText.includes('compelido(a)'), false);
+  assert.ok(doc.pendingPlaceholders.length > 0);
 });

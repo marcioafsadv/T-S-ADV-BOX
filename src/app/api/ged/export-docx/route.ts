@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
-import { generateDocxFromOfficialTemplate } from '@/lib/docxTemplateEngine';
+import {
+  generateDocxFromOfficialTemplate,
+  generateStructuredDocxFromOfficialTemplate,
+} from '@/lib/docxTemplateEngine';
+import type { PetitionDocBlock } from '@/lib/peticoes/documentAst';
 
 function safeDownloadName(title: string): string {
   const clean = String(title || 'Peticao_Torres_Silva')
@@ -15,12 +19,16 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const title = String(body?.title || 'Peticao_Torres_Silva');
+    const blocks = Array.isArray(body?.blocks) ? (body.blocks as PetitionDocBlock[]) : null;
     const content = String(body?.content || '');
     const includePetitionClosing = body?.includePetitionClosing !== false;
 
-    const docxBuffer = generateDocxFromOfficialTemplate(content, {
-      includePetitionClosing,
-    });
+    const docxBuffer =
+      blocks && blocks.length > 0
+        ? generateStructuredDocxFromOfficialTemplate(blocks)
+        : generateDocxFromOfficialTemplate(content, {
+            includePetitionClosing,
+          });
     const filename = safeDownloadName(title);
 
     return new NextResponse(new Uint8Array(docxBuffer), {

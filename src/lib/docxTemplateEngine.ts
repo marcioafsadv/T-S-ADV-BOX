@@ -1,7 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
-import { formatPortugueseLongDate } from '@/lib/gedTemplates';
+import { formatPortugueseLongDate } from './gedTemplates';
+import {
+  parseInlineMarkdown,
+  type InlineRun,
+  type PetitionDocBlock,
+} from './peticoes/documentAst';
 
 interface ZipEntryRecord {
   name: string;
@@ -211,7 +216,466 @@ function stripTrailingOfficialClosing(rawText: string): string {
   return cleaned;
 }
 
-const FONT_RPR = '<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi" w:cstheme="majorHAnsi"/>';
+const FONT_RPR =
+  '<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi" w:cstheme="majorHAnsi"/>';
+
+function ptToTwips(pt: number): number {
+  return Math.max(0, Math.round(pt * 20));
+}
+
+function buildRunXml(
+  run: InlineRun,
+  extra?: { sizeHalfPt?: number; colorHex?: string; forceBold?: boolean; forceItalic?: boolean }
+): string {
+  const isBold = Boolean(extra?.forceBold || run.bold);
+  const isItalic = Boolean(extra?.forceItalic || run.italic);
+  const isUnderline = Boolean(run.underline);
+  const sz = extra?.sizeHalfPt ? `<w:sz w:val="${extra.sizeHalfPt}"/><w:szCs w:val="${extra.sizeHalfPt}"/>` : '';
+  const color = extra?.colorHex ? `<w:color w:val="${extra.colorHex}"/>` : '';
+  const highlight = run.isPlaceholder ? '<w:highlight w:val="yellow"/>' : '';
+  const rPrInner = `${FONT_RPR}${isBold ? '<w:b/><w:bCs/>' : ''}${isItalic ? '<w:i/><w:iCs/>' : ''}${
+    isUnderline ? '<w:u w:val="single"/>' : ''
+  }${sz}${color}${highlight}`;
+
+  const lines = run.text.split('\n');
+  return lines
+    .map((line, idx) => {
+      const breakXml = idx > 0 ? '<w:br/>' : '';
+      return `<w:r><w:rPr>${rPrInner}</w:rPr>${breakXml}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`;
+    })
+    .join('');
+}
+
+function buildInlineRunsXml(
+  markdown: string,
+  defaults?: {
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    sizeHalfPt?: number;
+    colorHex?: string;
+  }
+): string {
+  const parsed = parseInlineMarkdown(markdown, {
+    bold: defaults?.bold,
+    italic: defaults?.italic,
+    underline: defaults?.underline,
+  });
+  return parsed
+    .map((r) =>
+      buildRunXml(r, {
+        sizeHalfPt: defaults?.sizeHalfPt,
+        colorHex: defaults?.colorHex,
+      })
+    )
+    .join('');
+}
+
+function buildCalcTableXml(
+  block: Extract<PetitionDocBlock, { type: 'calc_table' }>
+): string {
+  // Largura útil A4 com margens 3,0 cm esq/dir: 11906 - 3402 = 8504 twips
+  const colWidths = [4104, 1500, 1400, 1500];
+  const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+
+  const cellBorders =
+    '<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tcBorders>';
+  const cellMar =
+    '<w:tcMar><w:top w:w="90" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>';
+
+  const makeCell = (opts: {
+    width: number;
+    gridSpan?: number;
+    fill?: string;
+    jc?: 'left' | 'center' | 'right';
+    paragraphsXml: string;
+  }) => {
+    const span = opts.gridSpan && opts.gridSpan > 1 ? `<w:gridSpan w:val="${opts.gridSpan}"/>` : '';
+    const shd = opts.fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${opts.fill}"/>` : '';
+    return `<w:tc><w:tcPr><w:tcW w:w="${opts.width}" w:type="dxa"/>${span}${cellBorders}${shd}${cellMar}<w:vAlign w:val="center"/></w:tcPr>${opts.paragraphsXml}</w:tc>`;
+  };
+
+  const makeTblPara = (
+    md: string,
+    opts?: {
+      jc?: 'left' | 'center' | 'right';
+      bold?: boolean;
+      sizeHalfPt?: number;
+      colorHex?: string;
+      after?: number;
+    }
+  ) => {
+    const jc = opts?.jc || 'left';
+    const after = opts?.after ?? 20;
+    const runs = buildInlineRunsXml(md, {
+      bold: opts?.bold,
+      sizeHalfPt: opts?.sizeHalfPt ?? 19,
+      colorHex: opts?.colorHex,
+    });
+    return `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="240" w:lineRule="auto"/><w:jc w:val="${jc}"/></w:pPr>${runs}</w:p>`;
+  };
+
+  const rowsXml: string[] = [];
+
+  // Linha 1: Título do quadro em azul-marinho com destaque dourado
+  rowsXml.push(
+    `<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>${makeCell({
+      width: totalWidth,
+      gridSpan: 4,
+      fill: '0F172A',
+      paragraphsXml: makeTblPara(`**${block.title.toUpperCase()}**`, {
+        jc: 'center',
+        bold: true,
+        sizeHalfPt: 20,
+        colorHex: 'E2C690',
+        after: 0,
+      }),
+    })}</w:tr>`
+  );
+
+  // Linha 2: Subtítulos (Base, Cláusula Penal, Marco Inicial, Índice, Juros)
+  if (block.subtitleLines.length > 0) {
+    const subParas = block.subtitleLines
+      .map((line, i) =>
+        makeTblPara(line, {
+          jc: 'left',
+          sizeHalfPt: 18,
+          colorHex: '1E293B',
+          after: i === block.subtitleLines.length - 1 ? 0 : 40,
+        })
+      )
+      .join('');
+    rowsXml.push(
+      `<w:tr><w:trPr><w:cantSplit/></w:trPr>${makeCell({
+        width: totalWidth,
+        gridSpan: 4,
+        fill: 'F8FAFC',
+        paragraphsXml: subParas,
+      })}</w:tr>`
+    );
+  }
+
+  // Linha 3: Cabeçalho das colunas
+  rowsXml.push(
+    `<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>${[
+      makeCell({
+        width: colWidths[0],
+        fill: 'E2E8F0',
+        paragraphsXml: makeTblPara('**RUBRICA / FÓRMULA**', { jc: 'left', bold: true, sizeHalfPt: 17, colorHex: '0F172A', after: 0 }),
+      }),
+      makeCell({
+        width: colWidths[1],
+        fill: 'E2E8F0',
+        paragraphsXml: makeTblPara('**MARCO / PERÍODO**', { jc: 'center', bold: true, sizeHalfPt: 17, colorHex: '0F172A', after: 0 }),
+      }),
+      makeCell({
+        width: colWidths[2],
+        fill: 'E2E8F0',
+        paragraphsXml: makeTblPara('**BASE**', { jc: 'right', bold: true, sizeHalfPt: 17, colorHex: '0F172A', after: 0 }),
+      }),
+      makeCell({
+        width: colWidths[3],
+        fill: 'E2E8F0',
+        paragraphsXml: makeTblPara('**SUBTOTAL**', { jc: 'right', bold: true, sizeHalfPt: 17, colorHex: '0F172A', after: 0 }),
+      }),
+    ].join('')}</w:tr>`
+  );
+
+  // Linhas de rubricas
+  block.rows.forEach((row, idx) => {
+    const fill = row.isDeduction ? 'FFF1F2' : idx % 2 === 1 ? 'F8FAFC' : 'FFFFFF';
+    const rubricaParas =
+      makeTblPara(`**${row.rubrica}**`, {
+        jc: 'left',
+        bold: true,
+        sizeHalfPt: 18,
+        colorHex: '0F172A',
+        after: row.formula ? 20 : 0,
+      }) +
+      (row.formula
+        ? makeTblPara(row.formula, {
+            jc: 'left',
+            sizeHalfPt: 16,
+            colorHex: '475569',
+            after: 0,
+          })
+        : '');
+
+    rowsXml.push(
+      `<w:tr><w:trPr><w:cantSplit/></w:trPr>${[
+        makeCell({ width: colWidths[0], fill, paragraphsXml: rubricaParas }),
+        makeCell({
+          width: colWidths[1],
+          fill,
+          paragraphsXml: makeTblPara(row.marco || '—', {
+            jc: 'center',
+            sizeHalfPt: 17,
+            colorHex: '334155',
+            after: 0,
+          }),
+        }),
+        makeCell({
+          width: colWidths[2],
+          fill,
+          paragraphsXml: makeTblPara(row.base || '—', {
+            jc: 'right',
+            sizeHalfPt: 17,
+            colorHex: '334155',
+            after: 0,
+          }),
+        }),
+        makeCell({
+          width: colWidths[3],
+          fill,
+          paragraphsXml: makeTblPara(`**${row.subtotal}**`, {
+            jc: 'right',
+            bold: true,
+            sizeHalfPt: 18,
+            colorHex: row.isDeduction ? 'BE123C' : '0F172A',
+            after: 0,
+          }),
+        }),
+      ].join('')}</w:tr>`
+    );
+  });
+
+  // Linha Final: TOTAL DEVIDO ATUALIZADO em negrito e destaque
+  rowsXml.push(
+    `<w:tr><w:trPr><w:cantSplit/></w:trPr>${[
+      makeCell({
+        width: colWidths[0] + colWidths[1] + colWidths[2],
+        gridSpan: 3,
+        fill: '0F172A',
+        paragraphsXml: makeTblPara(`**${block.totalLabel.toUpperCase()}**`, {
+          jc: 'left',
+          bold: true,
+          sizeHalfPt: 20,
+          colorHex: 'FFFFFF',
+          after: 0,
+        }),
+      }),
+      makeCell({
+        width: colWidths[3],
+        fill: '0F172A',
+        paragraphsXml: makeTblPara(`**${block.totalValue}**`, {
+          jc: 'right',
+          bold: true,
+          sizeHalfPt: 21,
+          colorHex: 'E2C690',
+          after: 0,
+        }),
+      }),
+    ].join('')}</w:tr>`
+  );
+
+  // Linha de auditoria SHA-256 opcional
+  if (block.auditFooter) {
+    rowsXml.push(
+      `<w:tr><w:trPr><w:cantSplit/></w:trPr>${makeCell({
+        width: totalWidth,
+        gridSpan: 4,
+        fill: 'F8FAFC',
+        paragraphsXml: makeTblPara(block.auditFooter, {
+          jc: 'left',
+          sizeHalfPt: 15,
+          colorHex: '64748B',
+          after: 0,
+        }),
+      })}</w:tr>`
+    );
+  }
+
+  const gridColsXml = colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join('');
+  const spacerAfter = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="120" w:line="240" w:lineRule="auto"/></w:pPr></w:p>`;
+
+  return `<w:tbl><w:tblPr><w:tblW w:w="${totalWidth}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:left w:val="single" w:sz="12" w:space="0" w:color="B8975A"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/></w:tblBorders></w:tblPr><w:tblGrid>${gridColsXml}</w:tblGrid>${rowsXml.join('')}</w:tbl>${spacerAfter}`;
+}
+
+function buildSignaturesXml(
+  block: Extract<PetitionDocBlock, { type: 'signatures' }>
+): string {
+  const signers = block.signers.filter((s) => s.name?.trim());
+  if (signers.length === 0) return '';
+
+  const totalWidth = 8504;
+  const colW = Math.floor(totalWidth / signers.length);
+  const noBorders =
+    '<w:tcBorders><w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/></w:tcBorders>';
+
+  const cellsXml = signers
+    .map((signer) => {
+      const linePara = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="60" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr>${FONT_RPR}<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>______________________________</w:t></w:r></w:p>`;
+      const namePara = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="40" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr>${FONT_RPR}<w:b/><w:bCs/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">${escapeXml(
+        signer.name.toUpperCase()
+      )}</w:t></w:r></w:p>`;
+      const oabPara = `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr>${FONT_RPR}<w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">${escapeXml(
+        signer.oab
+      )}</w:t></w:r></w:p>`;
+      return `<w:tc><w:tcPr><w:tcW w:w="${colW}" w:type="dxa"/>${noBorders}<w:tcMar><w:left w:w="120" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar></w:tcPr>${linePara}${namePara}${oabPara}</w:tc>`;
+    })
+    .join('');
+
+  const gridCols = signers.map(() => `<w:gridCol w:w="${colW}"/>`).join('');
+  return `<w:tbl><w:tblPr><w:tblW w:w="${totalWidth}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr>${cellsXml}</w:tr></w:tbl>`;
+}
+
+/**
+ * Converte o AST estruturado (`PetitionDocBlock[]`) em OOXML fiel ao padrão
+ * Torres & Silva (margens 2,5cm / 3,0cm, entrelinha 1,5 no corpo e 1,0 em citações,
+ * negritos inline preservados, títulos centralizados e tabela de cálculo nativa).
+ */
+export function buildStructuredBlocksXml(blocks: PetitionDocBlock[]): string {
+  const parts: string[] = [];
+
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'addressing': {
+        const after = ptToTwips(block.spaceAfterPt ?? 60);
+        const runs = buildInlineRunsXml(block.text.toUpperCase(), {
+          bold: true,
+          sizeHalfPt: 24,
+        });
+        parts.push(
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="360" w:lineRule="auto"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:b/><w:bCs/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+        );
+        break;
+      }
+
+      case 'meta_line': {
+        const after = ptToTwips(block.spaceAfterPt ?? 6);
+        const txt = block.uppercase ? block.text.toUpperCase() : block.text;
+        const runs = buildInlineRunsXml(txt, {
+          bold: block.bold ?? true,
+          sizeHalfPt: 24,
+        });
+        parts.push(
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="360" w:lineRule="auto"/><w:jc w:val="left"/><w:rPr>${FONT_RPR}${
+            block.bold ?? true ? '<w:b/><w:bCs/>' : ''
+          }<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+        );
+        break;
+      }
+
+      case 'action_title':
+      case 'section_heading': {
+        const runs = buildInlineRunsXml(block.text.toUpperCase(), {
+          bold: true,
+          sizeHalfPt: 24,
+        });
+        // 14pt antes (280 twips), 8pt depois (160 twips), CENTRALIZADO, SEM recuo de 1ª linha
+        parts.push(
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:keepNext/><w:spacing w:before="280" w:after="160" w:line="360" w:lineRule="auto"/><w:jc w:val="center"/><w:rPr>${FONT_RPR}<w:b/><w:bCs/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+        );
+        break;
+      }
+
+      case 'paragraph': {
+        const after = ptToTwips(block.spaceAfterPt ?? 7);
+        const indent = block.noFirstLineIndent ? '' : '<w:ind w:firstLine="1701"/>';
+        const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24 });
+        parts.push(
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="${after}" w:line="360" w:lineRule="auto"/>${indent}<w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+        );
+        break;
+      }
+
+      case 'quote': {
+        // Recuo esquerdo 4,0 cm (2268 twips), espaçamento simples (1,0 = 240), parágrafo próprio por item!
+        block.paragraphs.forEach((pMd, idx) => {
+          const isFirst = idx === 0;
+          const isLast = idx === block.paragraphs.length - 1;
+          const before = isFirst ? 80 : 40;
+          const after = isLast ? 160 : 80;
+          const runs = buildInlineRunsXml(pMd, {
+            italic: Boolean(block.italic),
+            sizeHalfPt: 20,
+          });
+          parts.push(
+            `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="${before}" w:after="${after}" w:line="240" w:lineRule="auto"/><w:ind w:left="2268"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}${
+              block.italic ? '<w:i/><w:iCs/>' : ''
+            }<w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:pPr>${runs}</w:p>`
+          );
+        });
+        break;
+      }
+
+      case 'calc_table': {
+        parts.push(buildCalcTableXml(block));
+        break;
+      }
+
+      case 'pedido_item': {
+        // Recuo esquerdo fixo 1,0 cm (567 twips), SEM recuo de primeira linha, 6pt (120 twips) entre alíneas
+        const runs = buildInlineRunsXml(block.markdown, { sizeHalfPt: 24 });
+        parts.push(
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="0" w:after="120" w:line="360" w:lineRule="auto"/><w:ind w:left="567"/><w:jc w:val="both"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+        );
+        break;
+      }
+
+      case 'closing_line': {
+        const before = ptToTwips(block.spaceBeforePt ?? 0);
+        const after = ptToTwips(block.spaceAfterPt ?? 6);
+        const runs = buildInlineRunsXml(block.text, { sizeHalfPt: 24 });
+        parts.push(
+          `<w:p><w:pPr><w:pStyle w:val="SemEspaamento"/><w:spacing w:before="${before}" w:after="${after}" w:line="360" w:lineRule="auto"/><w:jc w:val="center"/><w:rPr>${FONT_RPR}<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:pPr>${runs}</w:p>`
+        );
+        break;
+      }
+
+      case 'signatures': {
+        parts.push(buildSignaturesXml(block));
+        break;
+      }
+    }
+  }
+
+  return parts.join('');
+}
+
+/**
+ * Gera .docx timbrado oficial 2027 diretamente a partir do AST (`PetitionDocBlock[]`),
+ * preservando 100% do cabeçalho (logo), marca d'água e rodapé mármore/dourado,
+ * aplicando margens exatas de 2,5 cm (sup/inf) e 3,0 cm (esq/dir).
+ */
+export function generateStructuredDocxFromOfficialTemplate(
+  blocks: PetitionDocBlock[]
+): Buffer {
+  const templatePath = resolveTemplatePath();
+  const templateBytes = fs.readFileSync(templatePath);
+  const entries = parseZipEntries(templateBytes);
+
+  const docIdx = entries.findIndex((e) => e.name === 'word/document.xml');
+  if (docIdx < 0) {
+    throw new Error('word/document.xml não encontrado dentro do template .docx.');
+  }
+
+  let docXml = readEntryText(entries[docIdx]);
+  const bodyStartMatch = docXml.indexOf('<w:body>');
+  const bodyEndMatch = docXml.lastIndexOf('</w:body>');
+
+  if (bodyStartMatch < 0 || bodyEndMatch <= bodyStartMatch) {
+    throw new Error('Estrutura <w:body> inválida dentro do template .docx.');
+  }
+
+  const headerRefMatch = docXml.match(/<w:headerReference[^>]*\/>/);
+  const footerRefMatch = docXml.match(/<w:footerReference[^>]*\/>/);
+  const headerRef = headerRefMatch
+    ? headerRefMatch[0]
+    : '<w:headerReference w:type="default" r:id="rId8"/>';
+  const footerRef = footerRefMatch
+    ? footerRefMatch[0]
+    : '<w:footerReference w:type="default" r:id="rId9"/>';
+
+  // Margens oficiais: 2,5 cm sup/inf (1417 twips) e 3,0 cm esq/dir (1701 twips)
+  const cleanSectPr = `<w:sectPr>${headerRef}${footerRef}<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1701" w:bottom="1417" w:left="1701" w:header="0" w:footer="283" w:gutter="0"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>`;
+
+  const injectedXml = buildStructuredBlocksXml(blocks);
+  docXml = `${docXml.slice(0, bodyStartMatch + '<w:body>'.length)}${injectedXml}${cleanSectPr}${docXml.slice(bodyEndMatch)}`;
+
+  entries[docIdx] = replaceEntryText(entries[docIdx], docXml);
+  return buildZipBuffer(entries);
+}
 
 function makeParagraphXml(text: string): string {
   const trimmed = text.trim();
