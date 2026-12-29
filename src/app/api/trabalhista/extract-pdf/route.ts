@@ -5,6 +5,11 @@ import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import {
+  callGeminiGenerateContent,
+  formatFriendlyGeminiError,
+  resolveActiveGeminiConfig,
+} from '@/lib/connectorsServer';
+import {
   TRABALHISTA_PROMPT_VERSION,
   TrabalhistaPdfAutofillPayloadSchema,
   type ExtractionAuditLog,
@@ -609,7 +614,8 @@ export async function POST(request: Request) {
       }
     }
 
-    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const activeGemini = await resolveActiveGeminiConfig();
+    const geminiKey = activeGemini.apiKey;
     let validatedPayload: TrabalhistaPdfAutofillPayload;
     let engine: 'gemini' | 'local' = 'local';
     let modelUsed = 'local-heuristic-v2';
@@ -624,85 +630,32 @@ export async function POST(request: Request) {
         parts.push({ text: `TEXTO DO DOCUMENTO:\n${extractedText.slice(0, 70000)}` });
       }
 
-      const preferredModels = [
-        process.env.GEMINI_MODEL?.trim(),
-        'gemini-3.5-flash-lite',
-        'gemini-3.5-flash',
-        'gemini-3.0-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
-      ].filter((m): m is string => Boolean(m));
+      const geminiAttempt = await callGeminiGenerateContent({
+        apiKey: geminiKey,
+        preferredModel: activeGemini.preferredModel,
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.0,
+          responseMimeType: 'application/json',
+        },
+        timeoutMs: 45000,
+      });
 
-      const callModel = (modelId: string) =>
-        fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId.replace(/^models\//, ''))}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': geminiKey,
-            },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts }],
-              generationConfig: {
-                temperature: 0.0,
-                responseMimeType: 'application/json',
-              },
-            }),
-            signal: AbortSignal.timeout(45000),
-          }
-        );
-
-      let geminiRes: Response | null = null;
-      let lastErr = '';
-      for (const candidate of preferredModels) {
-        modelUsed = candidate;
-        const attempt = await callModel(candidate);
-        if (attempt.ok) {
-          geminiRes = attempt;
-          break;
-        }
-        lastErr = await attempt.text().catch(() => '');
-        if (attempt.status !== 404) {
-          return NextResponse.json(
-            { success: false, error: `Erro Gemini (${attempt.status}): ${lastErr.slice(0, 220)}` },
-            { status: 502 }
-          );
-        }
-      }
-
-      if (!geminiRes) {
-        const listRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
-          headers: { 'x-goog-api-key': geminiKey },
-          signal: AbortSignal.timeout(10000),
-        }).catch(() => null);
-        if (listRes?.ok) {
-          const listJson = (await listRes.json()) as {
-            models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
-          };
-          const picked = (listJson.models || []).find(
-            (m) =>
-              m.name &&
-              Array.isArray(m.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent') &&
-              /gemini.*flash/i.test(m.name)
-          );
-          if (picked?.name) {
-            modelUsed = picked.name.replace(/^models\//, '');
-            const retry = await callModel(modelUsed);
-            if (retry.ok) geminiRes = retry;
-          }
-        }
-      }
-
-      if (!geminiRes) {
+      if (!geminiAttempt.ok || !geminiAttempt.json) {
         return NextResponse.json(
-          { success: false, error: `Nenhum modelo Gemini disponível na conta. ${lastErr.slice(0, 220)}` },
-          { status: 502 }
+          {
+            success: false,
+            quotaExceeded: geminiAttempt.status === 429,
+            error: formatFriendlyGeminiError(geminiAttempt.status, geminiAttempt.error),
+          },
+          { status: geminiAttempt.status === 429 ? 429 : 502 }
         );
       }
 
-      const geminiJson = await geminiRes.json();
+      modelUsed = geminiAttempt.model;
+      const geminiJson = geminiAttempt.json as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
       const rawTextOut = String(geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '')
         .replace(/^```json\s*/i, '')
         .replace(/^```\s*/i, '')

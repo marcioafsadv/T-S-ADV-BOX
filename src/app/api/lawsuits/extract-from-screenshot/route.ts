@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { formatCnjMask } from '@/lib/djenUtils';
-import { resolveActiveGeminiConfig } from '@/lib/connectorsServer';
+import {
+  callGeminiGenerateContent,
+  formatFriendlyGeminiError,
+  resolveActiveGeminiConfig,
+} from '@/lib/connectorsServer';
 
 export const runtime = 'nodejs';
 
@@ -204,106 +208,32 @@ export async function POST(request: Request) {
       { inlineData: { mimeType, data: base64Data } },
     ];
 
-    const preferredModels = Array.from(
-      new Set([
-        activeGemini.preferredModel,
-        process.env.GEMINI_MODEL?.trim(),
-        'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
-        'gemini-3.0-flash',
-      ])
-    ).filter((m): m is string => Boolean(m));
+    const geminiAttempt = await callGeminiGenerateContent({
+      apiKey: geminiKey,
+      preferredModel: activeGemini.preferredModel,
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        temperature: 0.05,
+        responseMimeType: 'application/json',
+      },
+      timeoutMs: 45000,
+    });
 
-    const callGeminiModel = async (modelId: string) => {
-      const cleanId = modelId.replace(/^models\//, '');
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent`;
-      return fetch(geminiUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': geminiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: 0.05,
-            responseMimeType: 'application/json',
-          },
-        }),
-        signal: AbortSignal.timeout(45000),
-      });
-    };
-
-    let geminiRes: Response | null = null;
-    let usedModel = preferredModels[0];
-    let lastErrBody = '';
-
-    for (const candidate of preferredModels) {
-      usedModel = candidate;
-      const attempt = await callGeminiModel(candidate);
-      if (attempt.ok) {
-        geminiRes = attempt;
-        break;
-      }
-      lastErrBody = await attempt.text().catch(() => '');
-      if (attempt.status !== 404) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `A IA Gemini retornou erro (${attempt.status}). ${lastErrBody.slice(0, 220)}`,
-          },
-          { status: 502 }
-        );
-      }
-    }
-
-    // Fallback dinâmico via ListModels caso a conta tenha outra nomenclatura de modelo
-    if (!geminiRes) {
-      try {
-        const listRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
-          headers: { 'x-goog-api-key': geminiKey },
-          signal: AbortSignal.timeout(10000),
-        });
-        if (listRes.ok) {
-          const listJson = (await listRes.json()) as {
-            models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
-          };
-          const available = (listJson.models || []).filter(
-            (m) =>
-              m.name &&
-              Array.isArray(m.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent') &&
-              /gemini/i.test(m.name)
-          );
-          const flashModel = available.find((m) => /flash/i.test(m.name || '')) || available[0];
-          if (flashModel?.name) {
-            usedModel = flashModel.name.replace(/^models\//, '');
-            const dynAttempt = await callGeminiModel(usedModel);
-            if (dynAttempt.ok) {
-              geminiRes = dynAttempt;
-            } else {
-              lastErrBody = await dynAttempt.text().catch(() => '');
-            }
-          }
-        }
-      } catch {
-        // segue para erro padronizado abaixo
-      }
-    }
-
-    if (!geminiRes) {
+    if (!geminiAttempt.ok || !geminiAttempt.json) {
       return NextResponse.json(
         {
           success: false,
-          error: `Nenhum modelo Gemini compatível respondeu na sua conta. Detalhe: ${lastErrBody.slice(0, 220)}`,
+          quotaExceeded: geminiAttempt.status === 429,
+          error: formatFriendlyGeminiError(geminiAttempt.status, geminiAttempt.error),
         },
-        { status: 502 }
+        { status: geminiAttempt.status === 429 ? 429 : 502 }
       );
     }
 
-    const geminiJson = await geminiRes.json();
+    const usedModel = geminiAttempt.model;
+    const geminiJson = geminiAttempt.json as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
     const rawOutput = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const cleanJsonText = String(rawOutput)
       .replace(/^```json\s*/i, '')

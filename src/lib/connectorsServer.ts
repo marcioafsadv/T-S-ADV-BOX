@@ -360,9 +360,23 @@ export interface GeminiCallResult {
   error?: string;
 }
 
+export function formatFriendlyGeminiError(status: number, rawError?: string): string {
+  const detail = String(rawError || '').trim();
+  if (status === 429 || /RESOURCE_EXHAUSTED|exceeded your current quota|rate-limits/i.test(detail)) {
+    return 'A cota gratuita da API do Google Gemini atingiu o limite (erro 429) nos modelos disponíveis. Aguarde cerca de 1 minuto (limite por minuto) ou verifique sua cota diária/faturamento no Google AI Studio (aistudio.google.com). Se preferir, você pode preencher os campos manualmente.';
+  }
+  if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(detail)) {
+    return 'A chave da API do Google Gemini foi recusada (erro 401/403). Verifique ou atualize sua chave em Configurações → Conectores.';
+  }
+  if (status === 503 || status === 502 || status === 504) {
+    return `O servidor da IA Gemini está temporariamente sobrecarregado (erro ${status}). Tente novamente em alguns segundos.`;
+  }
+  return `A IA Gemini retornou erro (${status}). ${detail.slice(0, 220)}`;
+}
+
 /**
  * Executa generateContent no Google Gemini com fallback automático entre modelos
- * e descoberta dinâmica via ListModels caso os nomes fixos retornem 404.
+ * e descoberta dinâmica via ListModels caso os nomes fixos retornem 404 ou 429.
  */
 export async function callGeminiGenerateContent(params: {
   apiKey: string;
@@ -381,11 +395,12 @@ export async function callGeminiGenerateContent(params: {
       [
         cleanPreferred,
         process.env.GEMINI_MODEL?.trim()?.replace(/^models\//, '') || '',
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
         'gemini-2.5-flash',
         'gemini-2.5-flash-lite',
         'gemini-2.0-flash',
+        'gemini-2.0-flash-lite',
+        'gemini-3.5-flash',
+        'gemini-3.5-flash-lite',
       ].filter(Boolean)
     )
   );
@@ -478,7 +493,7 @@ export async function callGeminiGenerateContent(params: {
         return score(b) - score(a);
       });
 
-      for (const dynModel of ranked.slice(0, 4)) {
+      for (const dynModel of ranked.slice(0, 6)) {
         lastModel = dynModel;
         const res = await attemptModel(dynModel);
         if (res.ok) {
