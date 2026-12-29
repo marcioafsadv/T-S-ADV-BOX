@@ -776,7 +776,7 @@ export default function GedJuridicoPanel() {
               </span>
             </div>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              Gere petições de execução direto das pastas de Processos a Distribuir (com cálculo atualizado e Word timbrado 2027) ou gerencie seu acervo de modelos.
+              Selecione um template inteligente para gerar petições com IA direto das pastas dos clientes ou gerencie seu acervo de modelos.
             </p>
           </div>
 
@@ -816,7 +816,7 @@ export default function GedJuridicoPanel() {
             }`}
           >
             <Sparkles className="h-4 w-4 text-[#b8975a]" />
-            <span>Gerador de Petições — Execução Extrajudicial (IA)</span>
+            <span>Gerador de Petições</span>
           </button>
 
           <button

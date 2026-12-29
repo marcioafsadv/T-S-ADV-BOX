@@ -20,6 +20,8 @@ import {
   ShieldCheck,
   CloudUpload,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { readOfficeConfigLocal } from '@/lib/officeConfig';
@@ -112,6 +114,7 @@ function parsePctBr(raw?: string | null): number {
 }
 
 export default function ExecucaoGeneratorPanel() {
+  const [isExpanded, setIsExpanded] = useState(false);
   const [loadingCases, setLoadingCases] = useState(true);
   const [preLawsuits, setPreLawsuits] = useState<PreLawsuitEntry[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -966,7 +969,7 @@ export default function ExecucaoGeneratorPanel() {
 
   return (
     <div className="space-y-5">
-      {/* Banner do Template Oficial Ativo */}
+      {/* Banner do Template Oficial Ativo (Recolhível) */}
       <div className="rounded-2xl bg-gradient-to-r from-[#0f172a] via-[#131f33] to-[#1e293b] text-white p-5 border border-[#b8975a]/40 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -977,6 +980,11 @@ export default function ExecucaoGeneratorPanel() {
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
               Google Drive + IA + Cálculo Cível + DOCX 2027
             </span>
+            {!loadingCases && (
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">
+                {preLawsuits.length} dossiê{preLawsuits.length === 1 ? '' : 's'}
+              </span>
+            )}
           </div>
           <h2 className="text-lg font-serif font-bold text-white">
             TORRES &amp; SILVA — Execução de Título Extrajudicial (Costa &amp; Fonseca · 2027)
@@ -986,17 +994,46 @@ export default function ExecucaoGeneratorPanel() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadPreLawsuits()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer shrink-0"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loadingCases ? 'animate-spin' : ''}`} />
-          <span>Atualizar Pastas</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isExpanded && (
+            <button
+              type="button"
+              onClick={() => void loadPreLawsuits()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingCases ? 'animate-spin' : ''}`} />
+              <span>Atualizar Pastas</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            onClick={() => setIsExpanded((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+              isExpanded
+                ? 'bg-white/10 hover:bg-white/20 border border-white/20 text-white'
+                : 'bg-[#b8975a] hover:bg-[#d4b475] text-[#0f172a] shadow-sm'
+            }`}
+          >
+            {isExpanded ? (
+              <>
+                <ChevronUp className="h-4 w-4" />
+                <span>Recolher</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-4 w-4" />
+                <span>Abrir Template</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* PASSO 1: SELECIONAR PASTA EM "PROCESSOS A DISTRIBUIR" E ARQUIVOS */}
+      {isExpanded && (
+        <>
+          {/* PASSO 1: SELECIONAR PASTA EM "PROCESSOS A DISTRIBUIR" E ARQUIVOS */}
       <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1886,6 +1923,8 @@ export default function ExecucaoGeneratorPanel() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
