@@ -33,7 +33,8 @@ import {
   Camera,
   Sparkles,
   Loader2,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Banknote
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
@@ -2338,7 +2339,7 @@ export default function LawyerDashboard() {
     if (q) {
       const qDigits = q.replace(/\D/g, '');
       const procDigits = (l.process_number || '').replace(/\D/g, '');
-      const hay = `${l.process_number} ${l.client_name || ''} ${l.lawsuit_class || ''} ${l.court || ''} ${l.comarca || ''} ${l.active_parties || ''} ${l.passive_parties || ''}`.toLowerCase();
+      const hay = `${l.process_number} ${l.client_name || ''} ${l.lawsuit_class || ''} ${l.court || ''} ${l.comarca || ''} ${l.active_parties || ''} ${l.passive_parties || ''} ${l.value_of_cause || ''}`.toLowerCase();
       const matchText = hay.includes(q);
       const matchDigits = qDigits.length >= 3 && procDigits.includes(qDigits);
       if (!matchText && !matchDigits) return false;
@@ -2368,9 +2369,51 @@ export default function LawyerDashboard() {
   const currentMonthCompletedCount = deadlines.filter(d => d.status === 'CONCLUIDO').length;
 
   // KPIs Processos
+  const parseLawsuitValue = (raw?: string | null): number => {
+    if (!raw) return 0;
+    const cleaned = raw.replace(/[^\d.,]/g, '').trim();
+    if (!cleaned) return 0;
+    let normalized = cleaned;
+    if (cleaned.includes(',') && cleaned.includes('.')) {
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else if (cleaned.includes(',')) {
+      normalized = cleaned.replace(',', '.');
+    } else if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+      normalized = cleaned.replace(/\./g, '');
+    }
+    const n = Number.parseFloat(normalized);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  const formatLawsuitCurrency = (raw?: string | null): string | null => {
+    if (!raw || !raw.trim()) return null;
+    const numeric = parseLawsuitValue(raw);
+    if (numeric > 0) {
+      return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(numeric);
+    }
+    return raw.trim();
+  };
+
+  const formatLawsuitDateBr = (raw?: string | null): string | null => {
+    if (!raw || !raw.trim()) return null;
+    const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    const br = raw.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    if (br) return `${br[1]}/${br[2]}/${br[3]}`;
+    return raw.trim();
+  };
+
   const totalLawsuitsCount = lawsuitsList.length;
   const activeLawsuitsCount = lawsuitsList.filter(l => l.status === 'Ativo').length;
   const suspendedLawsuitsCount = lawsuitsList.filter(l => l.status === 'Suspenso').length;
+  const portfolioTotalCents = filteredLawsuits.reduce(
+    (acc, l) => acc + Math.round(parseLawsuitValue(l.value_of_cause) * 100),
+    0
+  );
+  const portfolioTotalFormatted = new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(portfolioTotalCents / 100);
 
   // KPIs Clientes
   const totalClientsCount = clientsList.length;
@@ -2454,7 +2497,7 @@ export default function LawyerDashboard() {
             </div>
 
             {/* KPIs Card */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
               <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
                 <div>
                   <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Total de Processos</span>
@@ -2488,6 +2531,25 @@ export default function LawyerDashboard() {
                 </div>
                 <div className="p-3 bg-amber-500/10 rounded-xl text-amber-500">
                   <AlertCircle className="h-6 w-6" />
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+                <div className="min-w-0">
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">
+                    Valor em Carteira
+                  </span>
+                  <span className="block text-2xl font-bold text-[#8c6b39] dark:text-[#e2c690] mt-1 tabular-nums truncate" title={portfolioTotalFormatted}>
+                    {loading ? '...' : portfolioTotalFormatted}
+                  </span>
+                  <span className="block text-[10px] text-slate-400 mt-0.5">
+                    {hasActiveProcessFilters
+                      ? `nos ${filteredLawsuits.length} processo(s) filtrados`
+                      : `soma dos valores da causa`}
+                  </span>
+                </div>
+                <div className="p-3 bg-[#b8975a]/15 rounded-xl text-[#8c6b39] dark:text-[#e2c690] shrink-0">
+                  <Banknote className="h-6 w-6" />
                 </div>
               </div>
             </div>
@@ -2597,31 +2659,36 @@ export default function LawyerDashboard() {
               {/* Lawsuits Grid */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm text-slate-500 dark:text-slate-400">
-                  <thead className="text-xs uppercase bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
+                  <thead className="text-[11px] uppercase tracking-wider bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
                     <tr>
-                      <th className="px-6 py-4">NÚMERO DO PROCESSO</th>
-                      <th className="px-6 py-4">CLIENTE</th>
-                      <th className="px-6 py-4">CLASSE</th>
-                      <th className="px-6 py-4">FORUM / TRIBUNAL</th>
-                      <th className="px-6 py-4">STATUS</th>
-                      <th className="px-6 py-4">AÇÕES</th>
+                      <th className="px-4 py-3.5">NÚMERO DO PROCESSO</th>
+                      <th className="px-4 py-3.5">CLIENTE</th>
+                      <th className="px-4 py-3.5">PARTES (AUTOR × RÉU)</th>
+                      <th className="px-4 py-3.5">CLASSE</th>
+                      <th className="px-4 py-3.5 text-right">VALOR DA CAUSA</th>
+                      <th className="px-4 py-3.5">FÓRUM / TRIBUNAL</th>
+                      <th className="px-4 py-3.5">STATUS</th>
+                      <th className="px-4 py-3.5 text-center">AÇÕES</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-850">
                     {loading ? (
                       <tr>
-                        <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                        <td colSpan={8} className="px-6 py-8 text-center text-slate-500">
                           Carregando processos ativos...
                         </td>
                       </tr>
                     ) : filteredLawsuits.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                        <td colSpan={8} className="px-6 py-8 text-center text-slate-500">
                           Nenhum processo cadastrado.
                         </td>
                       </tr>
                     ) : (
-                      filteredLawsuits.map((lawsuit) => (
+                      filteredLawsuits.map((lawsuit) => {
+                        const formattedValue = formatLawsuitCurrency(lawsuit.value_of_cause);
+                        const formattedDistDate = formatLawsuitDateBr(lawsuit.distribution_date);
+                        return (
                         <tr 
                           key={lawsuit.id}
                           onClick={() => {
@@ -2632,9 +2699,9 @@ export default function LawyerDashboard() {
                           }}
                           className="hover:bg-slate-100/60 dark:hover:bg-slate-900/40 transition-all cursor-pointer select-none"
                         >
-                          <td className="px-6 py-4 font-mono font-semibold text-slate-800 dark:text-slate-150">
+                          <td className="px-4 py-3.5 font-mono font-semibold text-slate-800 dark:text-slate-150 whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
-                              <span>{lawsuit.process_number}</span>
+                              <span className="text-[13px]">{lawsuit.process_number}</span>
                               <button
                                 type="button"
                                 onClick={(e) => handleCopyProcessNumber(e, lawsuit.id, lawsuit.process_number)}
@@ -2655,16 +2722,68 @@ export default function LawyerDashboard() {
                                 )}
                               </button>
                             </div>
+                            {formattedDistDate && (
+                              <span className="block font-sans text-[10px] font-medium text-slate-400 mt-0.5">
+                                Dist.: {formattedDistDate}
+                              </span>
+                            )}
                           </td>
-                          <td className="px-6 py-4 text-slate-700 dark:text-slate-300 font-medium">
-                            {lawsuit.client_name}
+                          <td className="px-4 py-3.5 text-slate-800 dark:text-slate-200 font-semibold text-xs max-w-[170px]">
+                            <span className="block truncate" title={lawsuit.client_name}>
+                              {lawsuit.client_name}
+                            </span>
                           </td>
-                          <td className="px-6 py-4">{lawsuit.lawsuit_class}</td>
-                          <td className="px-6 py-4">
-                            <span className="block font-semibold text-slate-750 dark:text-slate-200">{lawsuit.court}</span>
-                            <span className="block text-[10px] text-slate-400">{lawsuit.comarca}</span>
+                          <td className="px-4 py-3.5 min-w-[230px] max-w-[290px]">
+                            {lawsuit.active_parties || lawsuit.passive_parties ? (
+                              <div className="space-y-1">
+                                {lawsuit.active_parties && (
+                                  <div className="flex items-center gap-1.5 min-w-0" title={`Polo Ativo (Autor): ${lawsuit.active_parties}`}>
+                                    <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                                      Autor
+                                    </span>
+                                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                                      {lawsuit.active_parties}
+                                    </span>
+                                  </div>
+                                )}
+                                {lawsuit.passive_parties && (
+                                  <div className="flex items-center gap-1.5 min-w-0" title={`Polo Passivo (Réu): ${lawsuit.passive_parties}`}>
+                                    <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
+                                      Réu
+                                    </span>
+                                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate">
+                                      {lawsuit.passive_parties}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] italic text-slate-400">Não informadas</span>
+                            )}
                           </td>
-                          <td className="px-6 py-4">
+                          <td className="px-4 py-3.5 text-xs text-slate-600 dark:text-slate-300 max-w-[190px]">
+                            <span className="block line-clamp-2" title={lawsuit.lawsuit_class}>
+                              {lawsuit.lawsuit_class}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                            {formattedValue ? (
+                              <span className="inline-block text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg bg-[#b8975a]/10 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/25">
+                                {formattedValue}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 max-w-[230px]">
+                            <span className="block text-xs font-semibold text-slate-750 dark:text-slate-200 line-clamp-2" title={lawsuit.court}>
+                              {lawsuit.court}
+                            </span>
+                            <span className="block text-[10px] text-slate-400 mt-0.5 truncate" title={lawsuit.comarca}>
+                              {lawsuit.comarca}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap">
                             <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
                               lawsuit.status === 'Ativo'
                                 ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
@@ -2675,8 +2794,8 @@ export default function LawyerDashboard() {
                               {lawsuit.status}
                             </span>
                           </td>
-                          <td className="px-6 py-4">
-                            <div className="flex items-center gap-2 bg-transparent">
+                          <td className="px-4 py-3.5">
+                            <div className="flex items-center justify-center gap-2 bg-transparent">
                               <button
                                 title="Editar Processo"
                                 onClick={(e) => {
@@ -2694,21 +2813,22 @@ export default function LawyerDashboard() {
                                   setEditPassiveParties(lawsuit.passive_parties || '');
                                   setShowEditProcessModal(true);
                                 }}
-                                className="p-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-655 dark:text-slate-350 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-655 dark:text-slate-350 cursor-pointer"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 title="Excluir Processo"
                                 onClick={(e) => handleDeleteLawsuit(e, lawsuit.id)}
-                                className="p-1 rounded bg-red-500/10 hover:bg-red-500/25 text-red-500 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/25 text-red-500 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
