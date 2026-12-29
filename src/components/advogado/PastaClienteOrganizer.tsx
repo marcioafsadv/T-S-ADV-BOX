@@ -55,6 +55,7 @@ import {
 } from '@/lib/trabalhista/calculationHistory';
 import { calculateTrabalhistaLiquidation, formatCentsBRL } from '@/lib/trabalhista/calculatorEngine';
 import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
+import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import type {
   ClientFolder,
   ClienteCadastrado,
@@ -331,6 +332,8 @@ export default function PastaClienteOrganizer() {
   const [copiedWa, setCopiedWa] = useState(false);
   const [copiedNames, setCopiedNames] = useState(false);
   const [copiedCnj, setCopiedCnj] = useState<string | null>(null);
+  const [expandedLawsuitGedId, setExpandedLawsuitGedId] = useState<string | null>(null);
+  const [fileLawsuitFilter, setFileLawsuitFilter] = useState<string>('all');
 
   // Rascunhos de ficha cadastral por key do cliente unificado
   const [profileDrafts, setProfileDrafts] = useState<Record<string, ClientFolderProfile>>({});
@@ -1355,6 +1358,33 @@ export default function PastaClienteOrganizer() {
     return (selectedFolder.files || []).filter((f) => f.kind !== 'clt_calculation');
   }, [selectedFolder]);
 
+  const effectiveFileLawsuitFilter = useMemo(() => {
+    if (fileLawsuitFilter === 'all' || fileLawsuitFilter === 'general') return fileLawsuitFilter;
+    const belongsToCurrent = selectedItem?.lawsuits.some(
+      (ls) => ls.id === fileLawsuitFilter || ls.process_number === fileLawsuitFilter
+    );
+    return belongsToCurrent ? fileLawsuitFilter : 'all';
+  }, [fileLawsuitFilter, selectedItem]);
+
+  const filteredFolderDocumentFiles = useMemo(() => {
+    if (effectiveFileLawsuitFilter === 'all') return folderDocumentFiles;
+    if (effectiveFileLawsuitFilter === 'general') {
+      return folderDocumentFiles.filter((f) => !f.lawsuitId && !f.lawsuitNumber);
+    }
+    return folderDocumentFiles.filter(
+      (f) => f.lawsuitId === effectiveFileLawsuitFilter || f.lawsuitNumber === effectiveFileLawsuitFilter
+    );
+  }, [folderDocumentFiles, effectiveFileLawsuitFilter]);
+
+  const handleSyncFolderFromProcessGed = (updatedFolder: ClientFolder) => {
+    setFolders((prev) => {
+      const exists = prev.some((f) => f.id === updatedFolder.id);
+      return exists
+        ? prev.map((f) => (f.id === updatedFolder.id ? updatedFolder : f))
+        : [updatedFolder, ...prev];
+    });
+  };
+
   const handlePreviewSavedCalc = (calc: SavedTrabalhistaCalculation) => {
     const res = calculateTrabalhistaLiquidation(calc.form);
     const html = buildPjeCalcPrintableHtml(calc.form, res, calc.auditLog);
@@ -2366,55 +2396,90 @@ export default function PastaClienteOrganizer() {
                           Nenhum processo vinculado a este cliente ainda.
                         </div>
                       ) : (
-                        <div className="space-y-2">
-                          {selectedItem.lawsuits.map((ls) => (
-                            <div
-                              key={ls.id}
-                              className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                            >
-                              <div className="space-y-1 min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white">
-                                    {ls.process_number}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopyCnj(ls.process_number)}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#b8975a] cursor-pointer"
-                                  >
-                                    {copiedCnj === ls.process_number ? (
-                                      <>
-                                        <Check className="h-3 w-3 text-emerald-500" /> Copiado
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3 w-3" /> Copiar
-                                      </>
+                        <div className="space-y-2.5">
+                          {selectedItem.lawsuits.map((ls) => {
+                            const lsDocsCount = folderDocumentFiles.filter(
+                              (f) => f.lawsuitId === ls.id || f.lawsuitNumber === ls.process_number
+                            ).length;
+                            const isGedOpen = expandedLawsuitGedId === ls.id;
+                            return (
+                              <div
+                                key={ls.id}
+                                className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 overflow-hidden"
+                              >
+                                <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white">
+                                        {ls.process_number}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCopyCnj(ls.process_number)}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#b8975a] cursor-pointer"
+                                      >
+                                        {copiedCnj === ls.process_number ? (
+                                          <>
+                                            <Check className="h-3 w-3 text-emerald-500" /> Copiado
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="h-3 w-3" /> Copiar
+                                          </>
+                                        )}
+                                      </button>
+                                      <span
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                          ls.status === 'Ativo'
+                                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                            : ls.status === 'Suspenso'
+                                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {ls.status}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                      {ls.lawsuit_class || 'Ação Judicial'} • {ls.court} {ls.comarca ? `(${ls.comarca})` : ''}
+                                    </p>
+                                    {(ls.active_parties || ls.passive_parties) && (
+                                      <p className="text-[11px] text-slate-500 truncate">
+                                        {ls.active_parties || '—'} × {ls.passive_parties || '—'}
+                                      </p>
                                     )}
-                                  </button>
-                                  <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                      ls.status === 'Ativo'
-                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                        : ls.status === 'Suspenso'
-                                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                          : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {ls.status}
-                                  </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedLawsuitGedId((prev) => (prev === ls.id ? null : ls.id))
+                                      }
+                                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                                        isGedOpen
+                                          ? 'bg-slate-900 text-[#e2c690] border-[#b8975a]/50 shadow-sm'
+                                          : 'bg-white dark:bg-slate-800 hover:border-[#b8975a] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      <FolderPlus className="h-3.5 w-3.5 text-[#b8975a]" />
+                                      <span>GED / Docs ({lsDocsCount})</span>
+                                    </button>
+                                  </div>
                                 </div>
-                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                                  {ls.lawsuit_class || 'Ação Judicial'} • {ls.court} {ls.comarca ? `(${ls.comarca})` : ''}
-                                </p>
-                                {(ls.active_parties || ls.passive_parties) && (
-                                  <p className="text-[11px] text-slate-500 truncate">
-                                    {ls.active_parties || '—'} × {ls.passive_parties || '—'}
-                                  </p>
+
+                                {isGedOpen && (
+                                  <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161616]">
+                                    <LawsuitDocumentsPanel
+                                      lawsuit={ls}
+                                      compact
+                                      onFolderSynced={handleSyncFolderFromProcessGed}
+                                    />
+                                  </div>
                                 )}
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -2681,7 +2746,37 @@ export default function PastaClienteOrganizer() {
                               </div>
                             </div>
 
-                            {folderDocumentFiles.length === 0 ? (
+                            {selectedItem.lawsuits.length > 0 && folderDocumentFiles.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <span className="text-[10px] font-bold uppercase text-slate-400">
+                                  Filtrar por processo:
+                                </span>
+                                <select
+                                  value={effectiveFileLawsuitFilter}
+                                  onChange={(e) => setFileLawsuitFilter(e.target.value)}
+                                  className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-[#b8975a]"
+                                >
+                                  <option value="all">
+                                    Todos os arquivos ({folderDocumentFiles.length})
+                                  </option>
+                                  <option value="general">
+                                    Gerais do cliente ({folderDocumentFiles.filter((f) => !f.lawsuitId && !f.lawsuitNumber).length})
+                                  </option>
+                                  {selectedItem.lawsuits.map((ls) => {
+                                    const cnt = folderDocumentFiles.filter(
+                                      (f) => f.lawsuitId === ls.id || f.lawsuitNumber === ls.process_number
+                                    ).length;
+                                    return (
+                                      <option key={ls.id} value={ls.id}>
+                                        Proc. {ls.process_number} ({cnt})
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              </div>
+                            )}
+
+                            {filteredFolderDocumentFiles.length === 0 ? (
                               <div
                                 onClick={() => fileInputRef.current?.click()}
                                 className="p-7 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl text-center cursor-pointer hover:border-[#b8975a] bg-white dark:bg-[#1a1a1a] transition-colors"
@@ -2696,7 +2791,7 @@ export default function PastaClienteOrganizer() {
                               </div>
                             ) : (
                               <div className="space-y-2">
-                                {folderDocumentFiles.map((fileItem) => (
+                                {filteredFolderDocumentFiles.map((fileItem) => (
                                   <div
                                     key={fileItem.id}
                                     className="p-3 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
@@ -2704,7 +2799,7 @@ export default function PastaClienteOrganizer() {
                                     <div className="flex items-start gap-2.5 min-w-0">
                                       <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
                                       <div className="min-w-0">
-                                        <div className="flex items-center gap-1.5 min-w-0">
+                                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                           <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
                                             {fileItem.standardName}
                                           </span>
@@ -2712,6 +2807,16 @@ export default function PastaClienteOrganizer() {
                                             <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
                                               <HardDrive className="h-2.5 w-2.5" />
                                               Drive
+                                            </span>
+                                          )}
+                                          {fileItem.lawsuitNumber && (
+                                            <span className="shrink-0 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
+                                              Proc. {fileItem.lawsuitNumber}
+                                            </span>
+                                          )}
+                                          {fileItem.docTag && (
+                                            <span className="shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                              {fileItem.docTag}
                                             </span>
                                           )}
                                         </div>

@@ -41,6 +41,7 @@ import {
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
 import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
+import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import { addBusinessDays, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import {
   LEGAL_DEADLINE_PRESETS,
@@ -205,7 +206,7 @@ export default function LawyerDashboard() {
   // Estados do Drawer Lateral de Detalhes do Processo
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
-  const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'prazos' | 'tarefas' | 'historico'>('resumo');
+  const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'documentos' | 'prazos' | 'tarefas' | 'historico'>('resumo');
   const [drawerDeadlines, setDrawerDeadlines] = useState<any[]>([]);
   const [drawerTasks, setDrawerTasks] = useState<any[]>([]);
   const [drawerEvents, setDrawerEvents] = useState<any[]>([]);
@@ -4429,18 +4430,26 @@ export default function LawyerDashboard() {
             </div>
 
             {/* Menu de Abas (Tabs) do Drawer */}
-            <div className="flex border-b border-slate-200 dark:border-slate-800 px-4 bg-white dark:bg-[#151515]">
-              {(['resumo', 'prazos', 'tarefas', 'historico'] as const).map(tab => (
+            <div className="flex border-b border-slate-200 dark:border-slate-800 px-3 bg-white dark:bg-[#151515]">
+              {(['resumo', 'documentos', 'prazos', 'tarefas', 'historico'] as const).map(tab => (
                 <button
                   key={tab}
                   onClick={() => setDetailActiveTab(tab)}
-                  className={`flex-1 py-3 text-xs font-bold border-b-2 capitalize transition-all cursor-pointer ${
+                  className={`flex-1 py-3 text-xs font-bold border-b-2 transition-all cursor-pointer ${
                     detailActiveTab === tab
                       ? 'border-b-2 border-[#b8975a] text-[#b8975a]'
                       : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
-                  {tab === 'historico' ? 'Andamentos' : tab}
+                  {tab === 'resumo'
+                    ? 'Resumo'
+                    : tab === 'documentos'
+                      ? 'GED / Docs'
+                      : tab === 'prazos'
+                        ? 'Prazos'
+                        : tab === 'tarefas'
+                          ? 'Tarefas'
+                          : 'Andamentos'}
                 </button>
               ))}
             </div>
@@ -4508,6 +4517,11 @@ export default function LawyerDashboard() {
                         </div>
                       </div>
                     </div>
+                  )}
+
+                  {/* TAB 1B: GED / DOCUMENTOS DO PROCESSO */}
+                  {detailActiveTab === 'documentos' && (
+                    <LawsuitDocumentsPanel lawsuit={selectedLawsuitForDetail} />
                   )}
 
                   {/* TAB 2: PRAZOS E INTIMAÇÕES (SINCRONIZADA COM PRAZOS & AUDIÊNCIAS) */}

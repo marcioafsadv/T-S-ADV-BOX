@@ -223,6 +223,9 @@ export interface FolderFileItem {
   driveWebViewLink?: string;
   driveFolderUrl?: string;
   storageProvider?: 'google_drive' | 'local';
+  lawsuitId?: string | null;
+  lawsuitNumber?: string | null;
+  docTag?: string | null;
 }
 
 export interface ClientFolder {

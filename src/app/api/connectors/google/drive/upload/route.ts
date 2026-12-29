@@ -20,6 +20,7 @@ export async function POST(request: Request) {
     const file = formData.get('file') as File | null;
     const scope = String(formData.get('scope') || 'client_folder'); // 'client_folder' | 'ged'
     const folderName = String(formData.get('folderName') || 'Geral').trim();
+    const subFolderName = String(formData.get('subFolderName') || '').trim();
     const standardFileName = String(formData.get('standardFileName') || '').trim();
 
     if (!file) {
@@ -57,11 +58,15 @@ export async function POST(request: Request) {
     }
 
     const baseParentId = scope === 'ged' ? gedFolderId : clientsFolderId;
-    const targetSubfolder = await findOrCreateDriveFolder(
+    const clientOrCategoryFolder = await findOrCreateDriveFolder(
       accessToken,
       folderName || (scope === 'ged' ? 'Geral' : 'Cliente'),
       baseParentId
     );
+
+    const targetSubfolder = subFolderName
+      ? await findOrCreateDriveFolder(accessToken, subFolderName, clientOrCategoryFolder.id)
+      : clientOrCategoryFolder;
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const finalFileName = standardFileName || file.name || `documento_${Date.now()}`;
