@@ -16,6 +16,7 @@ import {
   toCents,
 } from '../calculatorEngine';
 import { buildCivelReportHtml } from '../civelPdfReport';
+import { generateCivelNativePdfBuffer } from '../civelNativePdf';
 
 // ============================================================================
 // 1. MULTA CONTRATUAL SOBRE VALOR DA CAUSA COM MARCO NA DATA DA AUDIÊNCIA
@@ -390,4 +391,37 @@ test('Relatório PDF pericial inclui timbre, logo, dados do escritório, tabela 
   assert.ok(html.includes('9289543cd15bcf7de296cb228a5f77'));
   assert.ok(html.includes('Contrato_Honorarios.pdf'));
   assert.ok(html.includes('hidden-statement')); // Prestação interna oculta por padrão na via judicial
+
+  // Verifica também geração de PDF binário nativo (%PDF-1.4 com logo JPEG embutida)
+  const pdfBuf = generateCivelNativePdfBuffer({
+    state,
+    result,
+    office: {
+      office_name: 'TORRES & SILVA ADVOGADOS ASSOCIADOS',
+      lawyer_name: 'ANTONIO WASHINGTON DE SOUZA TORRES e MARCIO AUGUSTO FERREIRA DA SILVA',
+      oab_number: 'OAB/SP 432.030 e OAB/SP 385.787',
+      oab_society_number: '54.315',
+      cnpj: '55.698.582/0001-13',
+      address: 'Rua Carlos Scalet, 58, Presidente Médici - Itu/SP - CEP: 13310-131',
+      phone: '(11) 99559-6194',
+      email: 'contato@torressilvaadvocacia.com.br',
+      website: 'www.torressilvaadvocacia.com.br',
+      city_uf: 'Itu/SP',
+      partners: [
+        { id: '1', name: 'ANTONIO WASHINGTON DE SOUZA TORRES', oab: 'OAB/SP 432.030', role: 'Sócio' },
+        { id: '2', name: 'MARCIO AUGUSTO FERREIRA DA SILVA', oab: 'OAB/SP 385.787', role: 'Sócio' },
+      ],
+    },
+    assumptions: ['Cláusula penal de 15% sobre o valor da causa.'],
+    attachmentHashes: [{ fileName: 'Contrato_Honorarios.pdf', sha256: 'abc123def456' }],
+    auditHash: '9289543cd15bcf7de296cb228a5f77',
+    auditTimestamp: '29/12/2026 18:20:00',
+  });
+
+  const pdfHeader = pdfBuf.subarray(0, 8).toString('latin1');
+  const pdfTail = pdfBuf.subarray(pdfBuf.length - 12).toString('latin1');
+  assert.ok(pdfHeader.startsWith('%PDF-1.4'), 'Deve iniciar com cabeçalho PDF 1.4 válido');
+  assert.ok(pdfTail.includes('%%EOF'), 'Deve encerrar com marcador %%EOF');
+  assert.ok(pdfBuf.includes(Buffer.from('/DCTDecode', 'latin1')), 'Deve embutir logo JPEG da Torres & Silva');
+  assert.ok(pdfBuf.length > 50000, 'PDF deve conter logo + layout vetorial completo');
 });

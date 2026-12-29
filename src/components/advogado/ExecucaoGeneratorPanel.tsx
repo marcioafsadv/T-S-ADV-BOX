@@ -39,7 +39,6 @@ import {
 import { openExecucaoPetitionPdfReport } from '@/lib/peticoes/execucaoPdfReport';
 import {
   buildDefaultExecucaoFormState,
-  buildExecucaoCalcDocxBlocks,
   buildExecucaoPetitionDocument,
   computeExecucaoCalculation,
   mergeExtractionIntoExecucaoForm,
@@ -469,9 +468,9 @@ export default function ExecucaoGeneratorPanel() {
     }
   };
 
-  const generateCalcDocxBlob = async (
+  const generateCalcPdfBlob = async (
     resolvedHash: string
-  ): Promise<{ blob: Blob; fileName: string }> => {
+  ): Promise<{ blob: Blob; fileName: string; mimeType: string }> => {
     const cleanExec = (form.executadoNome || 'EXECUTADO')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -480,31 +479,35 @@ export default function ExecucaoGeneratorPanel() {
       .toUpperCase()
       .slice(0, 48);
     const title = `DEMONSTRATIVO_CALCULO_${cleanExec}`;
-    const calcBlocks = buildExecucaoCalcDocxBlocks({
-      form,
-      calcResult,
-      usedMinimumWageFloor,
-      office,
-      attachmentHashes: analyzedHashes.map((h) => ({ fileName: h.fileName, sha256: h.sha256 })),
-      auditHash: resolvedHash,
-    });
 
-    const res = await fetch('/api/ged/export-docx', {
+    const res = await fetch('/api/civel/export-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         title,
-        blocks: calcBlocks,
-        content: '',
-        includePetitionClosing: false,
+        state: civelState,
+        result: calcResult,
+        office,
+        assumptions: [
+          `Cláusula penal contratual de ${form.percentualMultaContratual}% sobre o valor da causa originária (${formatCentsBRL(Math.round(form.valorCausaOriginal * 100))}) nos termos do contrato de honorários.`,
+          usedMinimumWageFloor
+            ? `Aplicado piso contratual mínimo de 01 salário-mínimo (${formatCentsBRL(Math.round(form.salarioMinimoReferencia * 100))}).`
+            : '',
+          form.numeroProcessoOrigem
+            ? `Processo trabalhista originário: ${form.numeroProcessoOrigem}.`
+            : '',
+        ].filter(Boolean),
+        attachmentHashes: analyzedHashes.map((h) => ({ fileName: h.fileName, sha256: h.sha256 })),
+        auditHash: resolvedHash,
+        auditTimestamp: new Date().toLocaleString('pt-BR'),
       }),
     });
     if (!res.ok) {
       const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errJson.error || 'Erro ao gerar Demonstrativo de Cálculo em Word timbrado.');
+      throw new Error(errJson.error || 'Erro ao gerar PDF do Demonstrativo de Cálculo.');
     }
     const blob = await res.blob();
-    return { blob, fileName: `${title}.docx` };
+    return { blob, fileName: `${title}.pdf`, mimeType: 'application/pdf' };
   };
 
   const handleSaveDocxToDrive = async () => {
@@ -529,10 +532,10 @@ export default function ExecucaoGeneratorPanel() {
         ));
       if (!auditHash) setAuditHash(resolvedHash);
 
-      // Gera em paralelo a Petição (.docx timbrado) + o Demonstrativo de Cálculo (.docx timbrado)
-      const [petitionDocx, calcDocx] = await Promise.all([
+      // Gera em paralelo a Petição (.docx timbrado 2027) + o Demonstrativo de Cálculo (.pdf igual ao da Calculadora Cível!)
+      const [petitionDocx, calcPdf] = await Promise.all([
         generateDocxBlob(),
-        generateCalcDocxBlob(resolvedHash),
+        generateCalcPdfBlob(resolvedHash),
       ]);
 
       // Usa exatamente a mesma hierarquia de PreLawsuitsPanel:
@@ -544,10 +547,8 @@ export default function ExecucaoGeneratorPanel() {
         ).slice(0, 48) || 'Novo Caso';
       const subFolderName = `A Distribuir - ${cleanOpp}`;
 
-      const uploadOne = async (blob: Blob, fileName: string) => {
-        const file = new File([blob], fileName, {
-          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        });
+      const uploadOne = async (blob: Blob, fileName: string, mimeType: string) => {
+        const file = new File([blob], fileName, { type: mimeType });
         const fd = new FormData();
         fd.append('file', file);
         fd.append('scope', 'client_folder');
@@ -575,9 +576,13 @@ export default function ExecucaoGeneratorPanel() {
         return uploadJson;
       };
 
-      // Envia a Petição e o Cálculo para a mesma pasta do executado no Google Drive
-      const petUpload = await uploadOne(petitionDocx.blob, petitionDocx.fileName);
-      const calcUpload = await uploadOne(calcDocx.blob, calcDocx.fileName);
+      // Envia a Petição (.docx) e o Cálculo (.pdf) para a mesma pasta do executado no Google Drive
+      const petUpload = await uploadOne(
+        petitionDocx.blob,
+        petitionDocx.fileName,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      );
+      const calcUpload = await uploadOne(calcPdf.blob, calcPdf.fileName, calcPdf.mimeType);
 
       const nowIso = new Date().toISOString();
       const folderUrlFinal = calcUpload.folderUrl || petUpload.folderUrl;
@@ -598,9 +603,9 @@ export default function ExecucaoGeneratorPanel() {
       const calcAttachment: PreLawsuitAttachment = {
         id: `patt-calc-${Date.now() + 1}`,
         slot: 'calculo_planilha',
-        originalName: calcDocx.fileName,
-        standardName: calcUpload.name || calcDocx.fileName,
-        sizeKb: Math.max(1, Math.round((calcUpload.sizeBytes || calcDocx.blob.size) / 1024)),
+        originalName: calcPdf.fileName,
+        standardName: calcUpload.name || calcPdf.fileName,
+        sizeKb: Math.max(1, Math.round((calcUpload.sizeBytes || calcPdf.blob.size) / 1024)),
         uploadedAt: nowIso,
         driveFileId: calcUpload.fileId,
         driveWebViewLink: calcUpload.webViewLink,
@@ -608,13 +613,16 @@ export default function ExecucaoGeneratorPanel() {
         storageProvider: 'google_drive',
       };
 
-      const newNames = new Set([petAttachment.standardName, calcAttachment.standardName]);
+      const isReplacingOldGenerated = (a: PreLawsuitAttachment) =>
+        a.standardName === petAttachment.standardName ||
+        a.standardName === calcAttachment.standardName ||
+        a.standardName === calcPdf.fileName.replace(/\.pdf$/i, '.docx');
 
       const appendAttachmentsToFolderFiles = (files: FolderFileItem[]): FolderFileItem[] =>
         files.map((item) => {
           if (item.id !== selectedEntry.itemId || !item.preLawsuitData) return item;
           const existingAtts = item.preLawsuitData.attachments || [];
-          const filtered = existingAtts.filter((a) => !newNames.has(a.standardName));
+          const filtered = existingAtts.filter((a) => !isReplacingOldGenerated(a));
           return {
             ...item,
             preLawsuitData: {
@@ -673,7 +681,7 @@ export default function ExecucaoGeneratorPanel() {
             return entry;
           }
           const existingAtts = entry.caseData.attachments || [];
-          const filtered = existingAtts.filter((a) => !newNames.has(a.standardName));
+          const filtered = existingAtts.filter((a) => !isReplacingOldGenerated(a));
           return {
             ...entry,
             caseData: {
@@ -691,7 +699,7 @@ export default function ExecucaoGeneratorPanel() {
         folderUrl: folderUrlFinal,
         pathLabel: `Clientes / ${clientFolderName} / ${subFolderName}`,
         petitionFileName: petUpload.name || petitionDocx.fileName,
-        calcFileName: calcUpload.name || calcDocx.fileName,
+        calcFileName: calcUpload.name || calcPdf.fileName,
       });
     } catch (err: unknown) {
       alert(
