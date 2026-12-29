@@ -351,3 +351,151 @@ export async function resolveActiveGeminiConfig(): Promise<{
     };
   }
 }
+
+export interface GeminiCallResult {
+  ok: boolean;
+  model: string;
+  status: number;
+  json?: Record<string, unknown>;
+  error?: string;
+}
+
+/**
+ * Executa generateContent no Google Gemini com fallback automático entre modelos
+ * e descoberta dinâmica via ListModels caso os nomes fixos retornem 404.
+ */
+export async function callGeminiGenerateContent(params: {
+  apiKey: string;
+  preferredModel?: string;
+  contents: unknown[];
+  generationConfig?: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<GeminiCallResult> {
+  const { apiKey, preferredModel, contents, generationConfig, timeoutMs = 45000 } = params;
+
+  const cleanPreferred =
+    preferredModel && preferredModel !== 'auto' ? preferredModel.replace(/^models\//, '') : '';
+
+  const fixedCandidates = Array.from(
+    new Set(
+      [
+        cleanPreferred,
+        process.env.GEMINI_MODEL?.trim()?.replace(/^models\//, '') || '',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+        'gemini-3.5-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-1.5-flash',
+      ].filter(Boolean)
+    )
+  );
+
+  const attemptModel = async (modelId: string) => {
+    const cleanId = modelId.replace(/^models\//, '');
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents,
+        ...(generationConfig ? { generationConfig } : {}),
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as Record<string, unknown>;
+      return { ok: true as const, status: res.status, model: cleanId, json };
+    }
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    return { ok: false as const, status: res.status, model: cleanId, error: errText };
+  };
+
+  let lastStatus = 502;
+  let lastError = 'Nenhum modelo Gemini respondeu.';
+  let lastModel = fixedCandidates[0] || 'gemini-2.5-flash';
+  const tried = new Set<string>();
+
+  for (const candidate of fixedCandidates) {
+    tried.add(candidate);
+    lastModel = candidate;
+    const res = await attemptModel(candidate);
+    if (res.ok) {
+      return res;
+    }
+    lastStatus = res.status;
+    lastError = res.error;
+    // Só tenta próximo modelo quando for 404 (modelo inexistente/descontinuado)
+    if (res.status !== 404) {
+      return { ok: false, model: candidate, status: res.status, error: res.error };
+    }
+  }
+
+  // Descoberta dinâmica via ListModels para sempre encontrar um modelo ativo na conta
+  try {
+    const listRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (listRes.ok) {
+      const listJson = (await listRes.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const eligible = (listJson.models || [])
+        .filter((m) => {
+          const name = (m.name || '').toLowerCase();
+          return (
+            name.includes('gemini') &&
+            !name.includes('embedding') &&
+            !name.includes('imagen') &&
+            !name.includes('veo') &&
+            !name.includes('tts') &&
+            !name.includes('aqa') &&
+            !name.includes('robotics') &&
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent')
+          );
+        })
+        .map((m) => (m.name || '').replace(/^models\//, ''))
+        .filter((id) => id && !tried.has(id));
+
+      // Prioriza modelos Flash estáveis (sem -exp / -preview se houver estável)
+      const ranked = [...eligible].sort((a, b) => {
+        const score = (id: string) => {
+          let s = 0;
+          if (/flash/i.test(id)) s += 100;
+          if (!/preview|exp|thinking|lite/i.test(id)) s += 20;
+          if (/latest/i.test(id)) s += 10;
+          return s;
+        };
+        return score(b) - score(a);
+      });
+
+      for (const dynModel of ranked.slice(0, 3)) {
+        lastModel = dynModel;
+        const res = await attemptModel(dynModel);
+        if (res.ok) {
+          return res;
+        }
+        lastStatus = res.status;
+        lastError = res.error;
+        if (res.status !== 404) {
+          return { ok: false, model: dynModel, status: res.status, error: res.error };
+        }
+      }
+    }
+  } catch {
+    // mantém último erro
+  }
+
+  return {
+    ok: false,
+    model: lastModel,
+    status: lastStatus,
+    error: lastError,
+  };
+}

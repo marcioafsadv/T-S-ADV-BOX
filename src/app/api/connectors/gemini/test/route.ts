@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   authenticateLawyerRequest,
+  callGeminiGenerateContent,
   readConnectorsVault,
   resolveActiveGeminiConfig,
   writeConnectorsVault,
@@ -29,51 +30,28 @@ export async function POST(request: Request) {
       );
     }
 
-    const candidates = Array.from(
-      new Set([preferredModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.0-flash'])
-    ).filter(Boolean);
-
-    let okModel: string | null = null;
-    let lastError = '';
-
-    for (const model of candidates) {
-      const cleanId = model.replace(/^models\//, '');
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: 'Responda apenas OK.' }] }],
-          generationConfig: { maxOutputTokens: 8, temperature: 0 },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (res.ok) {
-        okModel = cleanId;
-        break;
-      }
-      lastError = await res.text().catch(() => `HTTP ${res.status}`);
-      if (res.status !== 404) break;
-    }
+    const result = await callGeminiGenerateContent({
+      apiKey,
+      preferredModel,
+      contents: [{ role: 'user', parts: [{ text: 'Responda apenas OK.' }] }],
+      generationConfig: { maxOutputTokens: 8, temperature: 0 },
+      timeoutMs: 15000,
+    });
 
     const latencyMs = Date.now() - startedAt;
     const vault = await readConnectorsVault(auth.adminClient, auth.serviceKey);
     vault.gemini.lastTestedAt = new Date().toISOString();
-    vault.gemini.lastTestOk = Boolean(okModel);
-    vault.gemini.lastTestModel = okModel || preferredModel;
+    vault.gemini.lastTestOk = result.ok;
+    vault.gemini.lastTestModel = result.model || preferredModel;
     await writeConnectorsVault(auth.adminClient, auth.serviceKey, vault);
 
-    if (!okModel) {
+    if (!result.ok) {
       return NextResponse.json(
         {
           success: false,
           source,
           latencyMs,
-          error: `Falha ao conectar com a API do Gemini: ${lastError.slice(0, 220)}`,
+          error: `Falha ao conectar com a API do Gemini (${result.model}): ${(result.error || '').slice(0, 220)}`,
         },
         { status: 502 }
       );
@@ -82,9 +60,9 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       source,
-      model: okModel,
+      model: result.model,
       latencyMs,
-      message: `Gemini conectado (${okModel}) em ${latencyMs} ms!`,
+      message: `Gemini conectado (${result.model}) em ${latencyMs} ms!`,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erro ao testar conexão com o Gemini.';

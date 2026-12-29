@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import zlib from 'zlib';
 import { NextResponse } from 'next/server';
-import { resolveActiveGeminiConfig } from '@/lib/connectorsServer';
+import { callGeminiGenerateContent, resolveActiveGeminiConfig } from '@/lib/connectorsServer';
 import { CivelCopilotPlanSchema, type CivelCopilotPlan } from '@/lib/civel/schema';
 
 export const runtime = 'nodejs';
@@ -426,98 +426,71 @@ export async function POST(request: Request) {
         parts.push({ inlineData: { mimeType: bDoc.mimeType, data: bDoc.data } });
       }
 
-      const models = Array.from(
-        new Set([
-          activeGemini.preferredModel,
-          'gemini-2.5-flash',
-          'gemini-2.5-flash-lite',
-          'gemini-3.0-flash',
-        ])
-      ).filter(Boolean);
+      const geminiCall = await callGeminiGenerateContent({
+        apiKey: activeGemini.apiKey,
+        preferredModel: activeGemini.preferredModel,
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.08,
+          responseMimeType: 'application/json',
+        },
+        timeoutMs: 55000,
+      });
 
-      let geminiRes: Response | null = null;
-      let usedModel = models[0];
-      let lastErr = '';
-
-      for (const model of models) {
-        usedModel = model;
-        const cleanId = model.replace(/^models\//, '');
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent`;
-        const attempt = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': activeGemini.apiKey,
+      if (!geminiCall.ok || !geminiCall.json) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Gemini retornou erro (${geminiCall.status} · ${geminiCall.model}): ${(geminiCall.error || '').slice(0, 220)}`,
           },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            generationConfig: {
-              temperature: 0.08,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: AbortSignal.timeout(55000),
-        });
-
-        if (attempt.ok) {
-          geminiRes = attempt;
-          break;
-        }
-        lastErr = await attempt.text().catch(() => `HTTP ${attempt.status}`);
-        if (attempt.status !== 404) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `Gemini retornou erro (${attempt.status}): ${lastErr.slice(0, 220)}`,
-            },
-            { status: 502 }
-          );
-        }
+          { status: 502 }
+        );
       }
 
-      if (geminiRes) {
-        const geminiJson = await geminiRes.json();
-        const rawOut = String(geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '')
-          .replace(/^```json\s*/i, '')
-          .replace(/^```\s*/i, '')
-          .replace(/```\s*$/i, '')
-          .trim();
+      const geminiJson = geminiCall.json as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const usedModel = geminiCall.model;
+      const rawOut = String(geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '')
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
 
-        let parsedRaw: unknown;
-        try {
-          parsedRaw = JSON.parse(rawOut);
-        } catch {
-          return NextResponse.json(
-            {
-              success: false,
-              error: 'A IA retornou uma resposta fora do formato JSON esperado. Tente reformular a instrução.',
-            },
-            { status: 422 }
-          );
-        }
-
-        const validated = CivelCopilotPlanSchema.safeParse(parsedRaw);
-        if (!validated.success) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `Plano retornado pela IA não passou na validação Zod: ${validated.error.issues
-                .slice(0, 3)
-                .map((i) => `${i.path.join('.')}: ${i.message}`)
-                .join('; ')}`,
-            },
-            { status: 422 }
-          );
-        }
-
-        return NextResponse.json({
-          success: true,
-          engine: 'gemini',
-          model: usedModel,
-          fileHashes,
-          plan: validated.data,
-        });
+      let parsedRaw: unknown;
+      try {
+        parsedRaw = JSON.parse(rawOut);
+      } catch {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'A IA retornou uma resposta fora do formato JSON esperado. Tente reformular a instrução.',
+          },
+          { status: 422 }
+        );
       }
+
+      const validated = CivelCopilotPlanSchema.safeParse(parsedRaw);
+      if (!validated.success) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Plano retornado pela IA não passou na validação Zod: ${validated.error.issues
+              .slice(0, 3)
+              .map((i) => `${i.path.join('.')}: ${i.message}`)
+              .join('; ')}`,
+          },
+          { status: 422 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        engine: 'gemini',
+        model: usedModel,
+        fileHashes,
+        plan: validated.data,
+      });
     }
 
     // Fallback heurístico quando sem chave Gemini (ou para comandos de texto puro)

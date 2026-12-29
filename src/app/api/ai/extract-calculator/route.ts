@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import zlib from 'zlib';
+import { callGeminiGenerateContent, resolveActiveGeminiConfig } from '@/lib/connectorsServer';
 import type {
   BancariaExtractedData,
   CalculatorAiArea,
@@ -368,7 +369,8 @@ export async function POST(request: Request) {
       }
     }
 
-    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const activeGemini = await resolveActiveGeminiConfig();
+    const geminiKey = activeGemini.apiKey;
 
     // 1. MODO PRINCIPAL: Google Gemini (multimodal nativo para PDF, Foto de Contrato, DOCX e Texto)
     if (geminiKey) {
@@ -386,105 +388,31 @@ export async function POST(request: Request) {
         });
       }
 
-      const preferredModels = [
-        process.env.GEMINI_MODEL?.trim(),
-        'gemini-3.5-flash-lite',
-        'gemini-3.5-flash',
-        'gemini-3.0-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
-      ].filter((m): m is string => Boolean(m));
+      const geminiCall = await callGeminiGenerateContent({
+        apiKey: geminiKey,
+        preferredModel: activeGemini.preferredModel,
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+        },
+        timeoutMs: 45000,
+      });
 
-      const callGeminiModel = async (modelId: string) => {
-        const cleanId = modelId.replace(/^models\//, '');
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent`;
-        return fetch(geminiUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': geminiKey,
-          },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: AbortSignal.timeout(45000),
-        });
-      };
-
-      let geminiRes: Response | null = null;
-      let usedModel = preferredModels[0];
-      let lastErrBody = '';
-
-      for (const candidate of preferredModels) {
-        usedModel = candidate;
-        const attempt = await callGeminiModel(candidate);
-        if (attempt.ok) {
-          geminiRes = attempt;
-          break;
-        }
-        lastErrBody = await attempt.text().catch(() => '');
-        // Só tenta o próximo modelo em caso de 404 (modelo indisponível/descontinuado)
-        if (attempt.status !== 404) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `A IA Gemini retornou erro (${attempt.status}). ${lastErrBody.slice(0, 240)}`,
-            },
-            { status: 502 }
-          );
-        }
-      }
-
-      // Se nenhum modelo fixo estiver disponível na conta, descobre dinamicamente via ListModels
-      if (!geminiRes) {
-        try {
-          const listRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
-            headers: { 'x-goog-api-key': geminiKey },
-            signal: AbortSignal.timeout(10000),
-          });
-          if (listRes.ok) {
-            const listJson = (await listRes.json()) as {
-              models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
-            };
-            const available = (listJson.models || []).filter(
-              (m) =>
-                m.name &&
-                Array.isArray(m.supportedGenerationMethods) &&
-                m.supportedGenerationMethods.includes('generateContent') &&
-                /gemini/i.test(m.name)
-            );
-            const flashModel =
-              available.find((m) => /flash/i.test(m.name || '')) || available[0];
-            if (flashModel?.name) {
-              usedModel = flashModel.name.replace(/^models\//, '');
-              const dynAttempt = await callGeminiModel(usedModel);
-              if (dynAttempt.ok) {
-                geminiRes = dynAttempt;
-              } else {
-                lastErrBody = await dynAttempt.text().catch(() => '');
-              }
-            }
-          }
-        } catch {
-          // ignora e reporta último erro
-        }
-      }
-
-      if (!geminiRes) {
+      if (!geminiCall.ok || !geminiCall.json) {
         return NextResponse.json(
           {
             success: false,
-            error: `Nenhum modelo Gemini compatível respondeu na sua conta. Detalhe: ${lastErrBody.slice(0, 240)}`,
+            error: `A IA Gemini retornou erro (${geminiCall.status} · ${geminiCall.model}). ${(geminiCall.error || '').slice(0, 240)}`,
           },
           { status: 502 }
         );
       }
 
-      const geminiJson = await geminiRes.json();
+      const usedModel = geminiCall.model;
+      const geminiJson = geminiCall.json as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
       const rawOutput =
         geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       const cleanJsonText = String(rawOutput)

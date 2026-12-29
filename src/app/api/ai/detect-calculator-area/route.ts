@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import zlib from 'zlib';
-import { resolveActiveGeminiConfig } from '@/lib/connectorsServer';
+import { callGeminiGenerateContent, resolveActiveGeminiConfig } from '@/lib/connectorsServer';
 import {
   isValidCalculatorModuleId,
   type CalculatorModuleId,
@@ -253,35 +253,21 @@ export async function POST(request: Request) {
       if (inlinePart) parts.push({ inlineData: inlinePart });
       if (textContent) parts.push({ text: `TRECHO DO DOCUMENTO:\n${textContent.slice(0, 25000)}` });
 
-      const models = Array.from(
-        new Set([activeGemini.preferredModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash'])
-      ).filter(Boolean);
+      const geminiCall = await callGeminiGenerateContent({
+        apiKey: activeGemini.apiKey,
+        preferredModel: activeGemini.preferredModel,
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: 0.05,
+          responseMimeType: 'application/json',
+        },
+        timeoutMs: 30000,
+      });
 
-      for (const model of models) {
-        const cleanId = model.replace(/^models\//, '');
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent`;
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': activeGemini.apiKey,
-          },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            generationConfig: {
-              temperature: 0.05,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: AbortSignal.timeout(30000),
-        });
-
-        if (!res.ok) {
-          if (res.status === 404) continue;
-          break;
-        }
-
-        const json = await res.json();
+      if (geminiCall.ok && geminiCall.json) {
+        const json = geminiCall.json as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
         const rawText = String(json?.candidates?.[0]?.content?.parts?.[0]?.text || '')
           .replace(/^```json\s*/i, '')
           .replace(/^```\s*/i, '')
