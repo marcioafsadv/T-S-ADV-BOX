@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles,
-  FolderOpen,
   FileText,
   Download,
   Printer,
@@ -22,6 +21,7 @@ import {
   ChevronRight,
   ChevronDown,
   ChevronUp,
+  Search,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { readOfficeConfigLocal } from '@/lib/officeConfig';
@@ -113,8 +113,15 @@ function parsePctBr(raw?: string | null): number {
   return Number.isFinite(n) && n > 0 ? n : 15;
 }
 
+function isEntryCompleted(entry: PreLawsuitEntry): boolean {
+  if (entry.caseData.status === 'DISTRIBUIDO') return true;
+  const atts = entry.caseData.attachments || [];
+  return atts.some((a) => a.slot === 'peticao_gerada');
+}
+
 export default function ExecucaoGeneratorPanel() {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [caseSearch, setCaseSearch] = useState('');
   const [loadingCases, setLoadingCases] = useState(true);
   const [preLawsuits, setPreLawsuits] = useState<PreLawsuitEntry[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -139,6 +146,7 @@ export default function ExecucaoGeneratorPanel() {
   const [exportingDocx, setExportingDocx] = useState(false);
   const [savingToDrive, setSavingToDrive] = useState(false);
   const [driveSavedInfo, setDriveSavedInfo] = useState<{
+    executadoName?: string;
     petitionUrl?: string;
     calcUrl?: string;
     folderUrl?: string;
@@ -221,13 +229,41 @@ export default function ExecucaoGeneratorPanel() {
     };
   }, []);
 
+  const pendingPreLawsuits = useMemo(
+    () => preLawsuits.filter((e) => !isEntryCompleted(e)),
+    [preLawsuits]
+  );
+
+  const completedPreLawsuitsCount = preLawsuits.length - pendingPreLawsuits.length;
+
+  const filteredPendingPreLawsuits = useMemo(() => {
+    const q = caseSearch.trim().toLowerCase();
+    if (!q) return pendingPreLawsuits;
+    return pendingPreLawsuits.filter((e) => {
+      const hay = [
+        e.clientName,
+        e.caseData.opposingPartyName,
+        e.caseData.originProcessNumber || '',
+        e.caseData.opposingPartyCpfCnpj || '',
+        e.caseData.actionType || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [pendingPreLawsuits, caseSearch]);
+
   const selectedEntry = useMemo(
-    () => preLawsuits.find((e) => `${e.folderId}::${e.itemId}` === selectedKey) || null,
-    [preLawsuits, selectedKey]
+    () => pendingPreLawsuits.find((e) => `${e.folderId}::${e.itemId}` === selectedKey) || null,
+    [pendingPreLawsuits, selectedKey]
   );
 
   const handleSelectCase = (entry: PreLawsuitEntry) => {
     const key = `${entry.folderId}::${entry.itemId}`;
+    if (selectedKey === key) {
+      setSelectedKey(null);
+      return;
+    }
     setSelectedKey(key);
     setAnalyzeError(null);
     setExtraction(null);
@@ -697,6 +733,7 @@ export default function ExecucaoGeneratorPanel() {
       );
 
       setDriveSavedInfo({
+        executadoName: selectedEntry.caseData.opposingPartyName,
         petitionUrl: petUpload.webViewLink,
         calcUrl: calcUpload.webViewLink,
         folderUrl: folderUrlFinal,
@@ -704,6 +741,12 @@ export default function ExecucaoGeneratorPanel() {
         petitionFileName: petUpload.name || petitionDocx.fileName,
         calcFileName: calcUpload.name || calcPdf.fileName,
       });
+
+      // Remove o card da fila pendente e recolhe o formulário/prévia para o próximo processo
+      setSelectedKey(null);
+      setExtraction(null);
+      setAnalyzeError(null);
+      setLocalExtraFiles([]);
     } catch (err: unknown) {
       alert(
         err instanceof Error ? err.message : 'Erro ao enviar petição e cálculo para o Google Drive.'
@@ -982,7 +1025,7 @@ export default function ExecucaoGeneratorPanel() {
             </span>
             {!loadingCases && (
               <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">
-                {preLawsuits.length} dossiê{preLawsuits.length === 1 ? '' : 's'}
+                {pendingPreLawsuits.length} pendente{pendingPreLawsuits.length === 1 ? '' : 's'}
               </span>
             )}
           </div>
@@ -1033,145 +1076,262 @@ export default function ExecucaoGeneratorPanel() {
 
       {isExpanded && (
         <>
-          {/* PASSO 1: SELECIONAR PASTA EM "PROCESSOS A DISTRIBUIR" E ARQUIVOS */}
-      <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="w-7 h-7 rounded-lg bg-[#0f172a] text-[#e2c690] font-bold text-xs flex items-center justify-center">
-              1
-            </span>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Selecionar Pasta em &ldquo;Processos a Distribuir&rdquo;
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Os dossiês salvos na aba <strong>Clientes &amp; Pastas → Processos a Distribuir</strong> aparecem automaticamente aqui.
-              </p>
-            </div>
-          </div>
-          <span className="text-xs font-semibold text-slate-500">
-            {preLawsuits.length} dossiê{preLawsuits.length === 1 ? '' : 's'} encontrado{preLawsuits.length === 1 ? '' : 's'}
-          </span>
-        </div>
-
-        {loadingCases ? (
-          <div className="py-8 flex items-center justify-center gap-2 text-slate-500 text-xs">
-            <Loader2 className="h-4 w-4 animate-spin text-[#b8975a]" />
-            <span>Buscando dossiês de Processos a Distribuir...</span>
-          </div>
-        ) : preLawsuits.length === 0 ? (
-          <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
-            <FolderOpen className="h-7 w-7 text-slate-400 mx-auto" />
-            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Nenhuma pasta cadastrada em &ldquo;Processos a Distribuir&rdquo; ainda.
-            </p>
-            <p className="text-[11px] text-slate-500">
-              Você pode criar uma em <strong>Clientes &amp; Pastas → Costa &amp; Fonseca → Processos a Distribuir</strong> ou anexar os PDFs manualmente logo abaixo.
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {preLawsuits.map((entry) => {
-              const key = `${entry.folderId}::${entry.itemId}`;
-              const isSelected = selectedKey === key;
-              const driveCount = (entry.caseData.attachments || []).filter((a) => a.driveFileId).length;
-              const totalCount = (entry.caseData.attachments || []).length;
-              const isDistributed = entry.caseData.status === 'DISTRIBUIDO';
-
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => handleSelectCase(entry)}
-                  className={`text-left p-4 rounded-xl border transition-all cursor-pointer ${
-                    isSelected
-                      ? 'border-[#b8975a] ring-2 ring-[#b8975a]/35 bg-[#b8975a]/5 dark:bg-[#b8975a]/10 shadow-sm'
-                      : 'border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/60 bg-slate-50/50 dark:bg-slate-900/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
-                      {entry.clientName}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        isDistributed
-                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                          : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                      }`}
-                    >
-                      {isDistributed ? 'Distribuído' : `${totalCount} anexo(s)`}
-                    </span>
+          {/* Aviso de confirmação quando Petição + Cálculo foram salvos e o card saiu da fila */}
+          {driveSavedInfo && (
+            <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-start gap-2 min-w-0">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold">
+                    Petição + Cálculo salvos na pasta do cliente
+                    {driveSavedInfo.executadoName ? ` (${driveSavedInfo.executadoName})` : ''} e removidos desta fila!
                   </div>
-                  <p className="text-sm font-bold text-slate-900 dark:text-white mt-1 line-clamp-1">
-                    {entry.caseData.opposingPartyName}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
-                    {entry.caseData.originProcessNumber
-                      ? `Origem: ${entry.caseData.originProcessNumber}`
-                      : entry.caseData.actionType}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-1.5 mt-2.5 text-[10px]">
-                    {entry.caseData.estimatedValue && (
-                      <span className="px-2 py-0.5 rounded bg-slate-900 text-[#e2c690] font-bold">
-                        {entry.caseData.estimatedValue}{' '}
-                        {entry.caseData.finePercent ? `(${entry.caseData.finePercent})` : ''}
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold">
-                      <HardDrive className="h-3 w-3" />
-                      {driveCount} no Drive
-                    </span>
+                  <div className="text-[11px] opacity-90 truncate">
+                    Drive: <strong>{driveSavedInfo.pathLabel}</strong> · {driveSavedInfo.petitionFileName} +{' '}
+                    {driveSavedInfo.calcFileName}
                   </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Arquivos da Pasta Selecionada + Upload complementar */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-          {selectedEntry && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <FolderOpen className="h-4 w-4 text-[#b8975a]" />
-                  <span>
-                    Arquivos de <strong>{selectedEntry.caseData.opposingPartyName}</strong> (selecione os PDFs para a IA ler direto do Google Drive):
-                  </span>
-                </p>
-                <div className="flex items-center gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedAttachmentIds(
-                        (selectedEntry.caseData.attachments || [])
-                          .filter((a) => Boolean(a.driveFileId))
-                          .map((a) => a.id)
-                      )
-                    }
-                    className="text-[#8c6b39] dark:text-[#e2c690] font-semibold hover:underline cursor-pointer"
-                  >
-                    Marcar todos
-                  </button>
-                  <span className="text-slate-300">|</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedAttachmentIds(
-                        (selectedEntry.caseData.attachments || [])
-                          .filter((a) => PRIORITY_SLOTS.has(a.slot) && Boolean(a.driveFileId))
-                          .map((a) => a.id)
-                      )
-                    }
-                    className="text-slate-600 dark:text-slate-300 font-semibold hover:underline cursor-pointer"
-                  >
-                    Apenas 3 essenciais (Ata, Contrato e Inicial)
-                  </button>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                {driveSavedInfo.petitionUrl && (
+                  <a
+                    href={driveSavedInfo.petitionUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline font-bold"
+                  >
+                    Petição <ChevronRight className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                {driveSavedInfo.calcUrl && (
+                  <a
+                    href={driveSavedInfo.calcUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline font-bold"
+                  >
+                    Cálculo <ChevronRight className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                {driveSavedInfo.folderUrl && (
+                  <a
+                    href={driveSavedInfo.folderUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline font-bold"
+                  >
+                    Abrir pasta <ChevronRight className="h-3.5 w-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDriveSavedInfo(null)}
+                  className="p-1 rounded-lg hover:bg-emerald-200/60 dark:hover:bg-emerald-800/50 cursor-pointer"
+                  title="Fechar aviso"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {/* PASSO 1: SOMENTE OS CARDS DE PROCESSOS PENDENTES (RECOLHIDO ATÉ CLICAR NO CARD) */}
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg bg-[#0f172a] text-[#e2c690] font-bold text-xs flex items-center justify-center shrink-0">
+                  1
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Selecionar Pasta em &ldquo;Processos a Distribuir&rdquo;
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Clique em um card pendente abaixo para abrir a análise por IA, o formulário e a prévia da petição. Ao salvar Petição + Cálculo, o card sai desta fila e fica na pasta do cliente.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                  {pendingPreLawsuits.length} pendente{pendingPreLawsuits.length === 1 ? '' : 's'}
+                </span>
+                {completedPreLawsuitsCount > 0 && (
+                  <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    ({completedPreLawsuitsCount} já na pasta do cliente)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {pendingPreLawsuits.length > 0 && (
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={caseSearch}
+                  onChange={(e) => setCaseSearch(e.target.value)}
+                  placeholder="Buscar por executado, cliente, CPF ou nº do processo de origem..."
+                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+                />
+                {caseSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCaseSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {loadingCases ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-slate-500 text-xs">
+                <Loader2 className="h-4 w-4 animate-spin text-[#b8975a]" />
+                <span>Buscando dossiês pendentes de Processos a Distribuir...</span>
+              </div>
+            ) : pendingPreLawsuits.length === 0 ? (
+              <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1.5">
+                <CheckCircle2 className="h-7 w-7 text-emerald-500 mx-auto" />
+                <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  Nenhum processo pendente para gerar petição!
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {completedPreLawsuitsCount > 0
+                    ? `Todos os ${completedPreLawsuitsCount} dossiê(s) já tiveram petição + cálculo salvos ou foram distribuídos e permanecem na pasta do cliente em Clientes & Pastas.`
+                    : 'Cadastre uma nova pasta em Clientes & Pastas → Processos a Distribuir para ela aparecer aqui.'}
+                </p>
+              </div>
+            ) : filteredPendingPreLawsuits.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
+                Nenhum dossiê pendente encontrado para &ldquo;{caseSearch}&rdquo;.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
+                {filteredPendingPreLawsuits.map((entry) => {
+                  const key = `${entry.folderId}::${entry.itemId}`;
+                  const isSelected = selectedKey === key;
+                  const driveCount = (entry.caseData.attachments || []).filter((a) => a.driveFileId).length;
+                  const totalCount = (entry.caseData.attachments || []).length;
+
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleSelectCase(entry)}
+                      className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-[#b8975a] ring-2 ring-[#b8975a]/35 bg-[#b8975a]/10 dark:bg-[#b8975a]/15 shadow-sm'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/60 bg-slate-50/70 dark:bg-slate-900/40'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
+                          {entry.clientName}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            isSelected
+                              ? 'bg-[#0f172a] text-[#e2c690]'
+                              : 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {isSelected ? 'Aberto ▲' : `${totalCount} anexo(s)`}
+                        </span>
+                      </div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white mt-1 line-clamp-1">
+                        {entry.caseData.opposingPartyName}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
+                        {entry.caseData.originProcessNumber
+                          ? `Origem: ${entry.caseData.originProcessNumber}`
+                          : entry.caseData.actionType}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2 text-[10px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {entry.caseData.estimatedValue && (
+                            <span className="px-2 py-0.5 rounded bg-slate-900 text-[#e2c690] font-bold">
+                              {entry.caseData.estimatedValue}{' '}
+                              {entry.caseData.finePercent ? `(${entry.caseData.finePercent})` : ''}
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold">
+                            <HardDrive className="h-3 w-3" />
+                            {driveCount} no Drive
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-semibold text-slate-400">
+                          {isSelected ? 'Recolher' : 'Abrir →'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* ABRE SOMENTE QUANDO UM CARD DE PROCESSO FOR CLICADO */}
+          {selectedEntry && (
+            <>
+              {/* QUADRO SEPARADO: PREENCHIMENTO COM IA & DOCUMENTOS DO DOSSIÊ */}
+              <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-[#b8975a]/45 p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-7 h-7 rounded-lg bg-[#b8975a]/20 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/40 font-bold text-xs flex items-center justify-center shrink-0">
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Preenchimento com IA — {selectedEntry.caseData.opposingPartyName}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Selecione os documentos do Google Drive deste dossiê e clique em analisar para preencher os Passos 2 e 3 automaticamente.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedAttachmentIds(
+                          (selectedEntry.caseData.attachments || [])
+                            .filter((a) => Boolean(a.driveFileId))
+                            .map((a) => a.id)
+                        )
+                      }
+                      className="text-[#8c6b39] dark:text-[#e2c690] font-semibold hover:underline cursor-pointer"
+                    >
+                      Marcar todos
+                    </button>
+                    <span className="text-slate-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedAttachmentIds(
+                          (selectedEntry.caseData.attachments || [])
+                            .filter((a) => PRIORITY_SLOTS.has(a.slot) && Boolean(a.driveFileId))
+                            .map((a) => a.id)
+                        )
+                      }
+                      className="text-slate-600 dark:text-slate-300 font-semibold hover:underline cursor-pointer"
+                    >
+                      Apenas 3 essenciais
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedKey(null)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                    >
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      <span>Recolher dossiê</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {(selectedEntry.caseData.attachments || []).map((att) => {
                   const hasDrive = Boolean(att.driveFileId);
                   const checked = selectedAttachmentIds.includes(att.id);
@@ -1213,7 +1373,6 @@ export default function ExecucaoGeneratorPanel() {
                 })}
               </div>
             </div>
-          )}
 
           {/* Upload local opcional + instrução complementar + Botão Analisar */}
           <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 pt-1">
@@ -1923,6 +2082,8 @@ export default function ExecucaoGeneratorPanel() {
           </div>
         </div>
       </div>
+            </>
+          )}
         </>
       )}
     </div>
