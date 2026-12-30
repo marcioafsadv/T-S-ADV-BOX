@@ -143,6 +143,13 @@ export default function LawyerDashboard() {
   const [newAcordoBeneficiario, setNewAcordoBeneficiario] = useState('');
   const [newAcordoParcela, setNewAcordoParcela] = useState('');
   const [newAcordoPix, setNewAcordoPix] = useState('');
+  const [newAcordoMulta, setNewAcordoMulta] = useState('');
+  const [newAcordoAiSummary, setNewAcordoAiSummary] = useState('');
+  const [newAcordoParcelas, setNewAcordoParcelas] = useState<
+    Array<{ id: string; label: string; due_date: string; amount: string }>
+  >([]);
+  const [extractingAcordo, setExtractingAcordo] = useState(false);
+  const [extractAcordoError, setExtractAcordoError] = useState<string | null>(null);
   const [newHorario, setNewHorario] = useState('');
   const [notifyDeadlineTarget, setNotifyDeadlineTarget] = useState<PrazoFatal | null>(null);
   const [considerRecesso, setConsiderRecesso] = useState(true);
@@ -581,93 +588,283 @@ export default function LawyerDashboard() {
     }
   }, []);
 
+  const handleExtractAcordoFile = async (fileOrBlob: File | Blob, fileName = 'ata-acordo.png') => {
+    setExtractingAcordo(true);
+    setExtractAcordoError(null);
+    try {
+      const fd = new FormData();
+      const file =
+        fileOrBlob instanceof File
+          ? fileOrBlob
+          : new File([fileOrBlob], fileName, { type: fileOrBlob.type || 'image/png' });
+      fd.append('file', file);
+
+      const res = await fetch('/api/ai/extract-acordo', {
+        method: 'POST',
+        body: fd,
+      });
+      const json = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        data?: {
+          process_number: string | null;
+          author: string | null;
+          defendant: string | null;
+          beneficiary: string | null;
+          payment_info: string | null;
+          penalty_clause: string | null;
+          total_amount: string | null;
+          summary: string | null;
+          installments: Array<{ label: string; due_date: string; amount: string }>;
+        };
+      };
+
+      if (!res.ok || !json.success || !json.data) {
+        setExtractAcordoError(json.error || 'Não foi possível extrair os dados da ata.');
+        return;
+      }
+
+      const d = json.data;
+      if (d.process_number) {
+        const cleanDigits = d.process_number.replace(/\D/g, '');
+        const matched = lawsuitsList.find(
+          (ls) => ls.process_number.replace(/\D/g, '') === cleanDigits || ls.process_number === d.process_number
+        );
+        setNewProcesso(matched ? matched.process_number : d.process_number);
+        if (matched) {
+          if (!d.author && (matched.active_parties || matched.client_name)) {
+            setNewAutor(cleanPartyNameForDeadline(matched.active_parties || matched.client_name || ''));
+          }
+          if (!d.defendant && matched.passive_parties) {
+            setNewReu(cleanPartyNameForDeadline(matched.passive_parties));
+          }
+        }
+      }
+      if (d.author) setNewAutor(cleanPartyNameForDeadline(d.author));
+      if (d.defendant) setNewReu(cleanPartyNameForDeadline(d.defendant));
+      if (d.beneficiary) setNewAcordoBeneficiario(d.beneficiary);
+      if (d.payment_info) setNewAcordoPix(d.payment_info);
+      if (d.penalty_clause) setNewAcordoMulta(d.penalty_clause);
+      if (d.summary) {
+        setNewAcordoAiSummary(
+          `${d.summary}${d.total_amount ? ` (Total: ${d.total_amount})` : ''}${d.penalty_clause ? ` • ${d.penalty_clause}` : ''}`
+        );
+      }
+      if (!newTitulo.trim()) setNewTitulo('PAGAMENTO DE ACORDO');
+
+      if (Array.isArray(d.installments) && d.installments.length > 1) {
+        setNewAcordoParcelas(
+          d.installments.map((it, idx) => ({
+            id: `inst-${Date.now()}-${idx}`,
+            label: it.label || `${idx + 1}/${d.installments.length}`,
+            due_date: it.due_date || '',
+            amount: it.amount || '',
+          }))
+        );
+        setNewAcordoValor(d.installments[0]?.amount || '');
+        setNewAcordoParcela(d.installments[0]?.label || '');
+        setNewDataFatal(d.installments[0]?.due_date || '');
+      } else if (Array.isArray(d.installments) && d.installments.length === 1) {
+        setNewAcordoParcelas([]);
+        setNewAcordoValor(d.installments[0].amount || d.total_amount || '');
+        setNewAcordoParcela(d.installments[0].label || 'Parcela única');
+        if (d.installments[0].due_date) setNewDataFatal(d.installments[0].due_date);
+      } else if (d.total_amount) {
+        setNewAcordoValor(d.total_amount);
+      }
+    } catch (err: unknown) {
+      setExtractAcordoError(err instanceof Error ? err.message : 'Erro ao enviar arquivo para a IA.');
+    } finally {
+      setExtractingAcordo(false);
+    }
+  };
+
+  const handlePasteAcordoPrint = async () => {
+    setExtractAcordoError(null);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        setExtractAcordoError('Use Ctrl+V dentro deste modal ou clique em "Subir PDF ou Print".');
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const it of items) {
+        const imgType = it.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await it.getType(imgType);
+          await handleExtractAcordoFile(blob, 'print-ata-acordo.png');
+          return;
+        }
+      }
+      setExtractAcordoError('Nenhuma imagem encontrada na área de transferência. Tire o print (Win + Shift + S) e clique novamente.');
+    } catch {
+      setExtractAcordoError('O navegador bloqueou o botão de colar. Aperte Ctrl+V aqui dentro ou use "Subir PDF ou Print".');
+    }
+  };
+
   // 2. Ações de Prazos Fatais
   const handleCreateDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSavingDeadline || !newProcesso || !newTitulo || !newDataFatal) return;
+    const hasBatchAcordo = newIsAcordo && newAcordoParcelas.length > 0;
+    const validBatchParcelas = hasBatchAcordo
+      ? newAcordoParcelas.filter((p) => p.due_date.trim())
+      : [];
+
+    if (isSavingDeadline || !newProcesso || !newTitulo) return;
+    if (hasBatchAcordo && validBatchParcelas.length === 0) {
+      alert('Preencha a data de vencimento de pelo menos uma parcela do acordo.');
+      return;
+    }
+    if (!hasBatchAcordo && !newDataFatal) return;
+
     setIsSavingDeadline(true);
 
     const matchedLawsuit = lawsuitsList.find((ls) => ls.process_number === newProcesso);
     const resolvedAutor = newAutor.trim() || matchedLawsuit?.active_parties || matchedLawsuit?.client_name || '';
     const resolvedReu = newReu.trim() || matchedLawsuit?.passive_parties || '';
-    const finalTitulo = isAlreadyStandardDeadlineTitle(newTitulo, newProcesso)
-      ? newTitulo.trim()
-      : buildStandardDeadlineTitle({
-          autor: resolvedAutor,
-          reu: resolvedReu,
-          processo: newProcesso,
-          tipoPrazo: newTitulo.trim(),
-          fallbackTipo: newTipoPrazo,
-        });
-    const isoDate = newHorario
-      ? new Date(`${newDataFatal}T${newHorario}:00`).toISOString()
-      : new Date(`${newDataFatal}T18:00:00`).toISOString();
 
-    const corePayload = {
-      processo_numero: newProcesso,
-      titulo: finalTitulo,
-      data_fatal: isoDate,
-      prioridade: newPrioridade,
-      status: 'PENDENTE' as const,
-      responsavel_id: newResponsavel || null,
-      protocolo_comprovante_url: null
-    };
-
-    let observacoesPayload: string | null = null;
-    if (newIsAcordo) {
-      const acordoDossier = createEmptyDossier('PRAZO');
-      acordoDossier.isSettlementPayment = true;
-      acordoDossier.settlementAmount = newAcordoValor.trim();
-      acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
-      acordoDossier.settlementInstallment = newAcordoParcela.trim();
-      acordoDossier.settlementPaymentInfo = newAcordoPix.trim();
-      observacoesPayload = serializeDossier(acordoDossier);
-    }
-
-    const extendedPayload = {
-      ...corePayload,
-      tipo: newTipoPrazo,
-      horario: newHorario || null,
-      cliente_nome: resolvedAutor || matchedLawsuit?.client_name || null,
-      ...(observacoesPayload ? { observacoes: observacoesPayload } : {}),
-    };
+    const itemsToInsert = hasBatchAcordo
+      ? validBatchParcelas.map((p) => {
+          const baseLabel = `PAGAMENTO DE ACORDO (${p.label || 'Parcela'})`;
+          const tituloItem = buildStandardDeadlineTitle({
+            autor: resolvedAutor,
+            reu: resolvedReu,
+            processo: newProcesso,
+            tipoPrazo: baseLabel,
+            fallbackTipo: 'PRAZO',
+          });
+          const isoDate = newHorario
+            ? new Date(`${p.due_date}T${newHorario}:00`).toISOString()
+            : new Date(`${p.due_date}T18:00:00`).toISOString();
+          const acordoDossier = createEmptyDossier('PRAZO');
+          acordoDossier.isSettlementPayment = true;
+          acordoDossier.settlementAmount = (p.amount || newAcordoValor).trim();
+          acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
+          acordoDossier.settlementInstallment = p.label.trim();
+          acordoDossier.settlementPaymentInfo = newAcordoPix.trim();
+          if (newAcordoMulta.trim()) acordoDossier.originNote = `Multa/Observação do acordo: ${newAcordoMulta.trim()}`;
+          return {
+            core: {
+              processo_numero: newProcesso,
+              titulo: tituloItem,
+              data_fatal: isoDate,
+              prioridade: newPrioridade,
+              status: 'PENDENTE' as const,
+              responsavel_id: newResponsavel || null,
+              protocolo_comprovante_url: null,
+            },
+            extended: {
+              processo_numero: newProcesso,
+              titulo: tituloItem,
+              data_fatal: isoDate,
+              prioridade: newPrioridade,
+              status: 'PENDENTE' as const,
+              responsavel_id: newResponsavel || null,
+              protocolo_comprovante_url: null,
+              tipo: 'PRAZO' as const,
+              horario: newHorario || null,
+              cliente_nome: resolvedAutor || matchedLawsuit?.client_name || null,
+              observacoes: serializeDossier(acordoDossier),
+            },
+          };
+        })
+      : (() => {
+          const finalTitulo = isAlreadyStandardDeadlineTitle(newTitulo, newProcesso)
+            ? newTitulo.trim()
+            : buildStandardDeadlineTitle({
+                autor: resolvedAutor,
+                reu: resolvedReu,
+                processo: newProcesso,
+                tipoPrazo:
+                  newIsAcordo && newAcordoParcela.trim()
+                    ? `${newTitulo.trim()} (${newAcordoParcela.trim()})`
+                    : newTitulo.trim(),
+                fallbackTipo: newTipoPrazo,
+              });
+          const isoDate = newHorario
+            ? new Date(`${newDataFatal}T${newHorario}:00`).toISOString()
+            : new Date(`${newDataFatal}T18:00:00`).toISOString();
+          let observacoesPayload: string | null = null;
+          if (newIsAcordo) {
+            const acordoDossier = createEmptyDossier('PRAZO');
+            acordoDossier.isSettlementPayment = true;
+            acordoDossier.settlementAmount = newAcordoValor.trim();
+            acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
+            acordoDossier.settlementInstallment = newAcordoParcela.trim();
+            acordoDossier.settlementPaymentInfo = newAcordoPix.trim();
+            if (newAcordoMulta.trim()) acordoDossier.originNote = `Multa/Observação do acordo: ${newAcordoMulta.trim()}`;
+            observacoesPayload = serializeDossier(acordoDossier);
+          }
+          const core = {
+            processo_numero: newProcesso,
+            titulo: finalTitulo,
+            data_fatal: isoDate,
+            prioridade: newPrioridade,
+            status: 'PENDENTE' as const,
+            responsavel_id: newResponsavel || null,
+            protocolo_comprovante_url: null,
+          };
+          return [
+            {
+              core,
+              extended: {
+                ...core,
+                tipo: newTipoPrazo,
+                horario: newHorario || null,
+                cliente_nome: resolvedAutor || matchedLawsuit?.client_name || null,
+                ...(observacoesPayload ? { observacoes: observacoesPayload } : {}),
+              },
+            },
+          ];
+        })();
 
     try {
+      const insertedAll: PrazoFatal[] = [];
+
       if (isSupabaseConfigured) {
         const { data, error } = await supabase
           .from('prazos_fatais')
-          .insert(extendedPayload)
+          .insert(itemsToInsert.map((x) => x.extended))
           .select();
 
         if (error) {
-          // Fallback caso o usuário ainda não tenha rodado fase1_schema.sql (colunas novas)
           if (/column|schema cache/i.test(error.message)) {
             const { data: fallbackData, error: fallbackError } = await supabase
               .from('prazos_fatais')
-              .insert(corePayload)
+              .insert(itemsToInsert.map((x) => x.core))
               .select();
             if (fallbackError) throw fallbackError;
-            if (fallbackData?.[0]) {
-              setDeadlines(prev =>
-                [{ ...fallbackData[0], tipo: newTipoPrazo, horario: newHorario || null }, ...prev.filter(p => p.id !== fallbackData[0].id)]
-                  .sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime())
-              );
+            if (Array.isArray(fallbackData)) {
+              fallbackData.forEach((row, idx) => {
+                insertedAll.push({
+                  ...(row as PrazoFatal),
+                  tipo: itemsToInsert[idx]?.extended.tipo || newTipoPrazo,
+                  horario: itemsToInsert[idx]?.extended.horario || null,
+                  observacoes: itemsToInsert[idx]?.extended.observacoes,
+                });
+              });
             }
           } else {
             throw error;
           }
-        } else if (data?.[0]) {
-          setDeadlines(prev =>
-            [data[0] as PrazoFatal, ...prev.filter(p => p.id !== data[0].id)]
-              .sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime())
-          );
+        } else if (Array.isArray(data)) {
+          insertedAll.push(...(data as PrazoFatal[]));
         }
       } else {
-        const mockNew: PrazoFatal = {
-          id: `prazo-mock-${Date.now()}`,
-          ...extendedPayload
-        };
-        setDeadlines(prev => [mockNew, ...prev].sort((a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()));
+        itemsToInsert.forEach((item, idx) => {
+          insertedAll.push({
+            id: `prazo-mock-${Date.now()}-${idx}`,
+            ...item.extended,
+          });
+        });
+      }
+
+      if (insertedAll.length > 0) {
+        const insertedIds = new Set(insertedAll.map((d) => d.id));
+        setDeadlines((prev) =>
+          [...insertedAll, ...prev.filter((p) => !insertedIds.has(p.id))].sort(
+            (a, b) => new Date(a.data_fatal).getTime() - new Date(b.data_fatal).getTime()
+          )
+        );
       }
 
       setNewProcesso('');
@@ -685,6 +882,10 @@ export default function LawyerDashboard() {
       setNewAcordoBeneficiario('');
       setNewAcordoParcela('');
       setNewAcordoPix('');
+      setNewAcordoMulta('');
+      setNewAcordoAiSummary('');
+      setNewAcordoParcelas([]);
+      setExtractAcordoError(null);
       setNewHorario('');
       setShowAddModal(false);
     } catch (err: any) {
@@ -3132,10 +3333,24 @@ export default function LawyerDashboard() {
           </main>
         )}
 
-      {/* Modal: Novo Prazo / Audiência */}
+      {/* Modal: Novo Prazo / Audiência / Pagamento de Acordo */}
       {showAddModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[92vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onPaste={(e) => {
+            if (!newIsAcordo || extractingAcordo) return;
+            const items = Array.from(e.clipboardData?.items || []);
+            const imgItem = items.find((it) => it.type.startsWith('image/'));
+            if (imgItem) {
+              const file = imgItem.getAsFile();
+              if (file) {
+                e.preventDefault();
+                void handleExtractAcordoFile(file, 'print-ata-acordo.png');
+              }
+            }
+          }}
+        >
+          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-xl w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[92vh] overflow-y-auto">
             <button 
               onClick={() => setShowAddModal(false)}
               className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
@@ -3200,36 +3415,89 @@ export default function LawyerDashboard() {
               </div>
 
               {newIsAcordo && (
-                <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-300/70 dark:border-emerald-800 space-y-2.5">
-                  <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                    Dados do Pagamento de Acordo (usados no aviso automático ao cliente)
-                  </p>
+                <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-300/70 dark:border-emerald-800 space-y-3">
+                  {/* Leitor IA de Ata / Termo de Acordo (PDF ou Print) */}
+                  <div className="p-3 rounded-xl bg-[#0f172a] text-white border border-[#b8975a]/40 space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#e2c690]">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Ler Ata de Audiência ou Termo de Acordo com IA (PDF ou Print)</span>
+                    </div>
+                    <p className="text-[10px] text-slate-300 leading-relaxed">
+                      Suba o PDF da ata ou cole um print (<strong>Ctrl+V</strong>) — a IA preenche processo, beneficiário, Pix/conta e <strong>todas as parcelas</strong> automaticamente.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={extractingAcordo}
+                        onClick={() => void handlePasteAcordoPrint()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#0f172a] text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                      >
+                        {extractingAcordo ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Camera className="h-3.5 w-3.5" />
+                        )}
+                        <span>{extractingAcordo ? 'Lendo Ata com IA...' : 'Colar Print da Ata (IA)'}</span>
+                      </button>
+
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] font-bold cursor-pointer">
+                        <Upload className="h-3.5 w-3.5 text-[#e2c690]" />
+                        <span>Subir PDF / Print / DOCX</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.docx,image/*"
+                          className="hidden"
+                          disabled={extractingAcordo}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) void handleExtractAcordoFile(f, f.name);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {extractAcordoError && (
+                      <p className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/40 rounded-lg px-2.5 py-1.5">
+                        {extractAcordoError}
+                      </p>
+                    )}
+                    {newAcordoAiSummary && (
+                      <p className="text-[11px] text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
+                        ✓ {newAcordoAiSummary}
+                      </p>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                        Valor da Parcela *
-                      </label>
-                      <input
-                        type="text"
-                        required={newIsAcordo}
-                        placeholder="Ex.: R$ 2.000,00"
-                        value={newAcordoValor}
-                        onChange={(e) => setNewAcordoValor(e.target.value)}
-                        className="w-full px-3 py-2 text-xs font-bold rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                        Parcela (opc.)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="Ex.: 1/5 ou Parcela única"
-                        value={newAcordoParcela}
-                        onChange={(e) => setNewAcordoParcela(e.target.value)}
-                        className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
-                      />
-                    </div>
+                    {newAcordoParcelas.length === 0 && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Valor da Parcela *
+                          </label>
+                          <input
+                            type="text"
+                            required={newIsAcordo && newAcordoParcelas.length === 0}
+                            placeholder="Ex.: R$ 2.000,00"
+                            value={newAcordoValor}
+                            onChange={(e) => setNewAcordoValor(e.target.value)}
+                            className="w-full px-3 py-2 text-xs font-bold rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                            Parcela (opc.)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="Ex.: 1/5 ou Parcela única"
+                            value={newAcordoParcela}
+                            onChange={(e) => setNewAcordoParcela(e.target.value)}
+                            className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </>
+                    )}
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                         Beneficiário / Reclamante *
@@ -3256,6 +3524,108 @@ export default function LawyerDashboard() {
                       />
                     </div>
                   </div>
+
+                  {/* Cronograma de Múltiplas Parcelas (extraído pela IA ou adicionado manualmente) */}
+                  {newAcordoParcelas.length > 0 ? (
+                    <div className="space-y-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-800/70">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                          Cronograma Detectado ({newAcordoParcelas.length} parcelas — todas serão agendadas)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNewAcordoParcelas((prev) => [
+                              ...prev,
+                              {
+                                id: `inst-${Date.now()}`,
+                                label: `${prev.length + 1}/${prev.length + 1}`,
+                                due_date: '',
+                                amount: prev[prev.length - 1]?.amount || newAcordoValor,
+                              },
+                            ])
+                          }
+                          className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                        >
+                          + Parcela
+                        </button>
+                      </div>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {newAcordoParcelas.map((p, idx) => (
+                          <div key={p.id} className="grid grid-cols-12 gap-1.5 items-center">
+                            <input
+                              type="text"
+                              value={p.label}
+                              onChange={(e) =>
+                                setNewAcordoParcelas((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row))
+                                )
+                              }
+                              placeholder="1/5"
+                              className="col-span-3 px-2 py-1.5 text-[11px] font-bold rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white"
+                            />
+                            <input
+                              type="date"
+                              required
+                              value={p.due_date}
+                              onChange={(e) =>
+                                setNewAcordoParcelas((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, due_date: e.target.value } : row))
+                                )
+                              }
+                              className="col-span-4 px-2 py-1.5 text-[11px] rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white"
+                            />
+                            <input
+                              type="text"
+                              value={p.amount}
+                              onChange={(e) =>
+                                setNewAcordoParcelas((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, amount: e.target.value } : row))
+                                )
+                              }
+                              placeholder="R$ 2.000,00"
+                              className="col-span-4 px-2 py-1.5 text-[11px] font-bold rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewAcordoParcelas((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              title="Remover parcela"
+                              className="col-span-1 p-1 text-slate-400 hover:text-rose-500 cursor-pointer flex justify-center"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewAcordoParcelas([
+                            {
+                              id: `inst-${Date.now()}-1`,
+                              label: '1/2',
+                              due_date: newDataFatal || '',
+                              amount: newAcordoValor || '',
+                            },
+                            {
+                              id: `inst-${Date.now()}-2`,
+                              label: '2/2',
+                              due_date: '',
+                              amount: newAcordoValor || '',
+                            },
+                          ])
+                        }
+                        className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        + Lançar várias parcelas de uma vez
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3422,7 +3792,8 @@ export default function LawyerDashboard() {
                 />
               </div>
 
-              {/* Tipo de Ato / Prazo Processual (cálculo automático CPC) */}
+              {/* Tipo de Ato / Prazo Processual (cálculo automático CPC — oculto no modo Pagamento de Acordo) */}
+              {!newIsAcordo && (
               <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
@@ -3552,10 +3923,14 @@ export default function LawyerDashboard() {
                   ))}
                 </div>
               </div>
+              )}
 
+              {!(newIsAcordo && newAcordoParcelas.length > 0) && (
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
-                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">DATA FATAL</label>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    {newIsAcordo ? 'DATA DE VENCIMENTO' : 'DATA FATAL'}
+                  </label>
                   <input 
                     type="date" 
                     required
@@ -3575,6 +3950,7 @@ export default function LawyerDashboard() {
                   />
                 </div>
               </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -3618,9 +3994,13 @@ export default function LawyerDashboard() {
               >
                 {isSavingDeadline
                   ? 'Salvando...'
-                  : newTipoPrazo === 'AUDIENCIA'
-                    ? 'Cadastrar Audiência'
-                    : 'Cadastrar Prazo Fatal'}
+                  : newIsAcordo
+                    ? newAcordoParcelas.length > 0
+                      ? `Cadastrar ${newAcordoParcelas.length} Parcelas do Acordo`
+                      : 'Cadastrar Pagamento de Acordo'
+                    : newTipoPrazo === 'AUDIENCIA'
+                      ? 'Cadastrar Audiência'
+                      : 'Cadastrar Prazo Fatal'}
               </button>
             </form>
           </div>
