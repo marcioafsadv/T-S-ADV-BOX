@@ -19,10 +19,52 @@ interface DatajudSource {
   tribunal?: string;
   classe?: { nome?: string };
   valorCausa?: number | string;
+  dadosBasicos?: { valorCausa?: number | string };
   dataHoraDistribuicao?: string;
   dataAjuizamento?: string;
   partes?: DatajudParte[];
   movimentos?: DatajudMovimento[];
+}
+
+function formatMoneyValueBr(raw: number | string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return `R$ ${raw.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  const s = String(raw).trim();
+  if (!s) return null;
+  const cleaned = s.replace(/[^\d.,]/g, '');
+  if (!cleaned) return null;
+  const normalized =
+    cleaned.includes(',') && cleaned.includes('.')
+      ? cleaned.replace(/\./g, '').replace(',', '.')
+      : cleaned.includes(',')
+        ? cleaned.replace(',', '.')
+        : cleaned;
+  const num = Number.parseFloat(normalized);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return `R$ ${num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function extractValueOfCauseFromDjenItems(items: DjenRawItem[]): string | null {
+  const patterns = [
+    /valor\s+da\s+causa\s*(?:de|:|em|é|foi|fixado\s+em|arbitrado\s+em)?\s*R\$\s*([\d.]+,\d{2})/i,
+    /(?:d[ée]bito\s+exequendo|valor\s+do\s+d[ée]bito|d[ée]bito\s+no\s+valor\s+de|execu[çc][ãa]o\s+no\s+valor\s+de|valor\s+atualizado\s+de|quantia\s+(?:de|certa\s+de)|import[âa]ncia\s+de)\s*R\$\s*([\d.]+,\d{2})/i,
+    /efetuar\s+o\s+pagamento\s+(?:da\s+d[íi]vida|do\s+d[ée]bito|do\s+valor)?\s*(?:de|no\s+valor\s+de)?\s*R\$\s*([\d.]+,\d{2})/i,
+  ];
+  for (const it of items) {
+    const text = String(it.texto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    if (!text) continue;
+    for (const re of patterns) {
+      const m = text.match(re);
+      if (m?.[1]) {
+        const formatted = formatMoneyValueBr(m[1]);
+        if (formatted) return formatted;
+      }
+    }
+  }
+  return null;
 }
 
 interface MovementOut {
@@ -165,9 +207,7 @@ async function fetchFromDatajud(
     court: source.orgaoJulgador?.nome || null,
     comarca: source.tribunal || tribunal.toUpperCase(),
     lawsuit_class: source.classe?.nome || null,
-    value_of_cause: source.valorCausa
-      ? `R$ ${Number(source.valorCausa).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-      : null,
+    value_of_cause: formatMoneyValueBr(source.valorCausa ?? source.dadosBasicos?.valorCausa),
     distribution_date: distributionDate,
     active_parties: activeParties,
     passive_parties: passiveParties,
@@ -214,7 +254,7 @@ async function fetchFromDjen(
     court: aggregated.court,
     comarca: aggregated.comarca,
     lawsuit_class: aggregated.lawsuit_class,
-    value_of_cause: null,
+    value_of_cause: extractValueOfCauseFromDjenItems(items),
     distribution_date: aggregated.distribution_date,
     active_parties: aggregated.active_parties,
     passive_parties: aggregated.passive_parties,
@@ -290,8 +330,12 @@ function mergeMovements(primary: MovementOut[], secondary: MovementOut[]): Movem
 
 export async function POST(request: Request) {
   try {
-    const { processNumber } = await request.json();
-    const cleanNumber = String(processNumber || '').replace(/\D/g, '');
+    const body = (await request.json().catch(() => ({}))) as {
+      processNumber?: string;
+      process_number?: string;
+    };
+    const rawProcess = body.processNumber || body.process_number || '';
+    const cleanNumber = String(rawProcess).replace(/\D/g, '');
 
     if (cleanNumber.length !== 20) {
       return NextResponse.json(
@@ -344,7 +388,8 @@ export async function POST(request: Request) {
       comarca: esajData?.comarca || datajudData?.comarca || djenData?.comarca || tribunal.toUpperCase(),
       lawsuit_class:
         esajData?.lawsuit_class || datajudData?.lawsuit_class || djenData?.lawsuit_class || 'Procedimento Comum Cível',
-      value_of_cause: esajData?.value_of_cause || datajudData?.value_of_cause || null,
+      value_of_cause:
+        esajData?.value_of_cause || datajudData?.value_of_cause || djenData?.value_of_cause || null,
       distribution_date:
         esajData?.distribution_date || datajudData?.distribution_date || djenData?.distribution_date || null,
       active_parties:

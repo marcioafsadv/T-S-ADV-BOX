@@ -162,6 +162,8 @@ export default function LawyerDashboard() {
   // Modal de Cadastro de Novo Processo + Migração Excel em Lote
   const [showAddProcessModal, setShowAddProcessModal] = useState(false);
   const [showBatchMigrationModal, setShowBatchMigrationModal] = useState(false);
+  const [isBatchSyncingPortfolio, setIsBatchSyncingPortfolio] = useState(false);
+  const [batchSyncProgress, setBatchSyncProgress] = useState<{ done: number; total: number } | null>(null);
   const [procNumber, setProcNumber] = useState('');
   const [procCourt, setProcCourt] = useState('');
   const [procComarca, setProcComarca] = useState('');
@@ -2078,7 +2080,11 @@ export default function LawyerDashboard() {
           }
         }
 
-        alert(`Sincronização concluída com sucesso!\n\n• Capa do processo atualizada.\n• ${insertedCount} novas movimentações inseridas na linha do tempo.`);
+        const valNote = dataUpdated.value_of_cause
+          ? `• Valor da causa: ${dataUpdated.value_of_cause}`
+          : '• Valor da causa: não disponibilizado publicamente pelo tribunal neste processo (em processos eproc TJSP, você pode colar o print no botão Editar para preencher em 1 clique).';
+
+        alert(`Sincronização concluída com sucesso!\n\n• Capa do processo atualizada.\n${valNote}\n• ${insertedCount} novas movimentações inseridas na linha do tempo.`);
         
         // Recarrega os dados do drawer e a lista principal
         const updatedProcess: ProcessoAtivo = {
@@ -2096,6 +2102,133 @@ export default function LawyerDashboard() {
       alert('Não foi possível sincronizar o processo com o tribunal: ' + err.message);
     } finally {
       setIsSyncingLawsuit(false);
+    }
+  };
+
+  // Sincronização em lote da carteira visível (puxa Valor da Causa, Vara, Partes, Distribuição e Movimentações)
+  const handleBatchSyncPortfolio = async () => {
+    const targets = filteredLawsuits.filter(
+      (ls) => String(ls.process_number || '').replace(/\D/g, '').length === 20
+    );
+    if (targets.length === 0 || isBatchSyncingPortfolio) return;
+
+    if (
+      !confirm(
+        `Sincronizar ${targets.length} processo(s) da carteira atual com os tribunais (e-SAJ, DataJud e DJEN/eproc)?\n\nIsso atualizará Vara, Comarca, Classe, Partes, Valor da Causa (quando disponível no tribunal) e novas movimentações.`
+      )
+    ) {
+      return;
+    }
+
+    setIsBatchSyncingPortfolio(true);
+    setBatchSyncProgress({ done: 0, total: targets.length });
+
+    let done = 0;
+    let updatedCount = 0;
+    let valuesFilled = 0;
+    let movementsAdded = 0;
+    let cursor = 0;
+    const concurrency = 4;
+
+    const worker = async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= targets.length) break;
+        const ls = targets[idx];
+        try {
+          const res = await fetch('/api/lawsuits/import-by-cnj', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ processNumber: ls.process_number }),
+          });
+          const json = (await res.json().catch(() => ({}))) as {
+            success?: boolean;
+            data?: {
+              court?: string | null;
+              comarca?: string | null;
+              lawsuit_class?: string | null;
+              value_of_cause?: string | null;
+              distribution_date?: string | null;
+              active_parties?: string | null;
+              passive_parties?: string | null;
+              movements?: Array<{ title: string; description_leiga: string; event_date: string }>;
+            };
+          };
+
+          if (res.ok && json.success && json.data) {
+            const d = json.data;
+            const hadValue = Boolean(ls.value_of_cause && ls.value_of_cause.trim());
+            const nextValue = d.value_of_cause || ls.value_of_cause || null;
+            if (!hadValue && d.value_of_cause) valuesFilled++;
+
+            const updatePayload = {
+              court: d.court || ls.court,
+              comarca: d.comarca || ls.comarca,
+              lawsuit_class: d.lawsuit_class || ls.lawsuit_class,
+              value_of_cause: nextValue,
+              distribution_date: d.distribution_date || ls.distribution_date || null,
+              active_parties: d.active_parties || ls.active_parties || null,
+              passive_parties: d.passive_parties || ls.passive_parties || null,
+            };
+
+            if (isSupabaseConfigured) {
+              const { error: upErr } = await supabase
+                .from('lawsuits')
+                .update(updatePayload)
+                .eq('id', ls.id);
+              if (!upErr) updatedCount++;
+
+              if (Array.isArray(d.movements) && d.movements.length > 0) {
+                const { data: existingEvs } = await supabase
+                  .from('timeline_events')
+                  .select('title, event_date')
+                  .eq('lawsuit_id', ls.id);
+                const seen = new Set(
+                  ((existingEvs || []) as Array<{ title?: string; event_date?: string }>).map(
+                    (ev) => `${(ev.title || '').trim().toLowerCase()}_${(ev.event_date || '').trim().toLowerCase()}`
+                  )
+                );
+                const toIns = d.movements
+                  .filter(
+                    (m) =>
+                      !seen.has(`${m.title.trim().toLowerCase()}_${m.event_date.trim().toLowerCase()}`)
+                  )
+                  .slice(0, 15)
+                  .map((m) => ({
+                    lawsuit_id: ls.id,
+                    title: m.title,
+                    description_leiga: m.description_leiga,
+                    event_date: m.event_date,
+                    status: 'done',
+                  }));
+                if (toIns.length > 0) {
+                  const { error: mErr } = await supabase.from('timeline_events').insert(toIns);
+                  if (!mErr) movementsAdded += toIns.length;
+                }
+              }
+            }
+          }
+        } catch {
+          // segue para o próximo CNJ
+        } finally {
+          done++;
+          setBatchSyncProgress({ done, total: targets.length });
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+      await fetchLawsuits();
+      alert(
+        `Sincronização da carteira concluída!\n\n` +
+          `• ${updatedCount} de ${targets.length} processo(s) enriquecido(s) nos tribunais\n` +
+          `• ${valuesFilled} novo(s) Valor(es) da Causa preenchido(s) automaticamente\n` +
+          `• ${movementsAdded} nova(s) movimentação(ões) adicionada(s)`
+      );
+    } finally {
+      setIsBatchSyncingPortfolio(false);
+      setBatchSyncProgress(null);
     }
   };
 
@@ -2867,8 +3000,23 @@ export default function LawyerDashboard() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5">
-                    {/* Botões de Exportação Executiva (respeitam os filtros ativos!) */}
-                    <div className="flex items-center gap-2">
+                    {/* Botões de Sincronização em Lote e Exportação Executiva (respeitam os filtros ativos!) */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={filteredLawsuits.length === 0 || isBatchSyncingPortfolio}
+                        onClick={() => void handleBatchSyncPortfolio()}
+                        title={`Sincronizar todos os ${filteredLawsuits.length} processo(s) filtrados com e-SAJ, DataJud e DJEN`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${isBatchSyncingPortfolio ? 'animate-spin' : ''}`} />
+                        <span>
+                          {isBatchSyncingPortfolio && batchSyncProgress
+                            ? `Sincronizando ${batchSyncProgress.done}/${batchSyncProgress.total}...`
+                            : 'Sincronizar Carteira'}
+                        </span>
+                      </button>
+
                       <button
                         type="button"
                         disabled={filteredLawsuits.length === 0}

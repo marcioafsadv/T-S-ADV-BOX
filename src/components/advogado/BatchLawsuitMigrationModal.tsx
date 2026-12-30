@@ -257,7 +257,7 @@ export default function BatchLawsuitMigrationModal({
           const res = await fetch('/api/lawsuits/import-by-cnj', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ process_number: row.processNumber }),
+            body: JSON.stringify({ processNumber: row.processNumber }),
           });
           const json = (await res.json().catch(() => ({}))) as {
             success?: boolean;
@@ -493,8 +493,9 @@ export default function BatchLawsuitMigrationModal({
                     title: m.title,
                     description_leiga: m.description_leiga,
                     event_date: m.event_date,
+                    status: 'done',
                   }));
-                  const { error: mErr } = await supabase.from('lawsuit_movements').insert(movs);
+                  const { error: mErr } = await supabase.from('timeline_events').insert(movs);
                   if (!mErr) importedMovements += movs.length;
                 }
               }
@@ -511,6 +512,7 @@ export default function BatchLawsuitMigrationModal({
               title: string;
               description_leiga: string;
               event_date: string;
+              status: string;
             }> = [];
             for (const item of payloads) {
               const lsId = idByProc.get(item.row.processNumber);
@@ -521,12 +523,13 @@ export default function BatchLawsuitMigrationModal({
                     title: m.title,
                     description_leiga: m.description_leiga,
                     event_date: m.event_date,
+                    status: 'done',
                   });
                 });
               }
             }
             if (allMovs.length > 0) {
-              const { error: movErr } = await supabase.from('lawsuit_movements').insert(allMovs);
+              const { error: movErr } = await supabase.from('timeline_events').insert(allMovs);
               if (!movErr) importedMovements += allMovs.length;
             }
           }
