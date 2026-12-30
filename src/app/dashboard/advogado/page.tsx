@@ -43,6 +43,7 @@ import PrazosPanel from '@/components/advogado/PrazosPanel';
 import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import ClientNotifyModal, { type ClientNotifyModalData } from '@/components/advogado/ClientNotifyModal';
+import BatchLawsuitMigrationModal from '@/components/advogado/BatchLawsuitMigrationModal';
 import { addBusinessDays, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import {
   LEGAL_DEADLINE_PRESETS,
@@ -158,8 +159,9 @@ export default function LawyerDashboard() {
   const [newCalcSummary, setNewCalcSummary] = useState('');
   const [isSavingDeadline, setIsSavingDeadline] = useState(false);
 
-  // Modal de Cadastro de Novo Processo
+  // Modal de Cadastro de Novo Processo + Migração Excel em Lote
   const [showAddProcessModal, setShowAddProcessModal] = useState(false);
+  const [showBatchMigrationModal, setShowBatchMigrationModal] = useState(false);
   const [procNumber, setProcNumber] = useState('');
   const [procCourt, setProcCourt] = useState('');
   const [procComarca, setProcComarca] = useState('');
@@ -2760,6 +2762,14 @@ export default function LawyerDashboard() {
                 <p className="text-sm text-slate-500 dark:text-slate-400">Gerencie a carteira de processos judiciais e vincule-os a clientes cadastrados.</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBatchMigrationModal(true)}
+                  className="flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-emerald-500/40 shadow-sm transition-all cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-emerald-200" />
+                  <span>Migração / Importar Excel</span>
+                </button>
                 <Link
                   href="/dashboard/advogado/publicacoes"
                   className="flex items-center justify-center gap-2 bg-white dark:bg-[#1a1a1a] hover:border-[#b8975a] text-slate-800 dark:text-slate-200 font-semibold text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 transition-all"
@@ -5736,6 +5746,18 @@ export default function LawyerDashboard() {
           />
         );
       })()}
+
+      {/* Modal: Migração & Importação em Lote de Processos (Excel / CSV + Tribunais) */}
+      {showBatchMigrationModal && (
+        <BatchLawsuitMigrationModal
+          existingLawsuits={lawsuitsList}
+          clientsList={clientsList}
+          onClose={() => setShowBatchMigrationModal(false)}
+          onImportComplete={async () => {
+            await Promise.all([fetchClients(), fetchLawsuits()]);
+          }}
+        />
+      )}
 
     </div>
   );
