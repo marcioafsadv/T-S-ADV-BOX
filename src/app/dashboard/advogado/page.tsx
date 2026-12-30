@@ -259,6 +259,8 @@ export default function LawyerDashboard() {
   const [editDistributionDate, setEditDistributionDate] = useState('');
   const [editActiveParties, setEditActiveParties] = useState('');
   const [editPassiveParties, setEditPassiveParties] = useState('');
+  const [extractingEditPrint, setExtractingEditPrint] = useState(false);
+  const [editPrintFeedback, setEditPrintFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Função para buscar processos com os nomes dos clientes
   const fetchLawsuits = async () => {
@@ -1871,6 +1873,105 @@ export default function LawyerDashboard() {
       }
     } catch (err: any) {
       alert('Erro ao excluir processo: ' + err.message);
+    }
+  };
+
+  const handleExtractEditPrint = async (fileOrBlob: File | Blob) => {
+    setExtractingEditPrint(true);
+    setEditPrintFeedback(null);
+    try {
+      const fd = new FormData();
+      const file =
+        fileOrBlob instanceof File
+          ? fileOrBlob
+          : new File([fileOrBlob], 'print-eproc-edit.png', { type: fileOrBlob.type || 'image/png' });
+      fd.append('image', file);
+
+      const res = await fetch('/api/lawsuits/extract-from-screenshot', {
+        method: 'POST',
+        body: fd,
+      });
+      const json = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        data?: {
+          process_number?: string | null;
+          court?: string | null;
+          comarca?: string | null;
+          lawsuit_class?: string | null;
+          value_of_cause?: string | null;
+          distribution_date?: string | null;
+          active_parties?: string | null;
+          passive_parties?: string | null;
+          status?: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
+        };
+      };
+
+      if (!res.ok || !json.success || !json.data) {
+        setEditPrintFeedback({
+          ok: false,
+          text: json.error || 'Não foi possível ler os dados deste print.',
+        });
+        return;
+      }
+
+      const d = json.data;
+      if (d.process_number) setEditNumber(d.process_number);
+      if (d.court) setEditCourt(d.court);
+      if (d.comarca) setEditComarca(d.comarca);
+      if (d.lawsuit_class) setEditClass(d.lawsuit_class);
+      if (d.value_of_cause) setEditValueOfCause(d.value_of_cause);
+      if (d.distribution_date) setEditDistributionDate(d.distribution_date);
+      if (d.active_parties) setEditActiveParties(d.active_parties);
+      if (d.passive_parties) setEditPassiveParties(d.passive_parties);
+      if (d.status) setEditStatus(d.status);
+
+      const highlights: string[] = [];
+      if (d.value_of_cause) highlights.push(`Valor da Causa: ${d.value_of_cause}`);
+      if (d.status) highlights.push(`Status: ${d.status}`);
+      if (d.court) highlights.push(`Vara atualizada`);
+      setEditPrintFeedback({
+        ok: true,
+        text: `Print lido com IA! ${highlights.length ? highlights.join(' · ') : 'Campos preenchidos'} — clique em Salvar Alterações.`,
+      });
+    } catch (err: unknown) {
+      setEditPrintFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Erro ao processar o print do eproc.',
+      });
+    } finally {
+      setExtractingEditPrint(false);
+    }
+  };
+
+  const handlePasteEditPrint = async () => {
+    setEditPrintFeedback(null);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        setEditPrintFeedback({
+          ok: false,
+          text: 'Aperte Ctrl+V dentro deste modal ou clique em "Escolher imagem".',
+        });
+        return;
+      }
+      const items = await navigator.clipboard.read();
+      for (const it of items) {
+        const imgType = it.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await it.getType(imgType);
+          await handleExtractEditPrint(blob);
+          return;
+        }
+      }
+      setEditPrintFeedback({
+        ok: false,
+        text: 'Nenhuma imagem na área de transferência. Tire o print do eproc (Win + Shift + S) e clique novamente.',
+      });
+    } catch {
+      setEditPrintFeedback({
+        ok: false,
+        text: 'O navegador bloqueou o botão. Aperte Ctrl+V direto aqui ou use "Escolher imagem".',
+      });
     }
   };
 
@@ -5592,20 +5693,85 @@ export default function LawyerDashboard() {
       )}
       {/* Modal: Editar Processo */}
       {showEditProcessModal && editingProcess && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onPaste={(e) => {
+            if (extractingEditPrint) return;
+            const items = Array.from(e.clipboardData?.items || []);
+            const imgItem = items.find((it) => it.type.startsWith('image/'));
+            if (imgItem) {
+              const file = imgItem.getAsFile();
+              if (file) {
+                e.preventDefault();
+                void handleExtractEditPrint(file);
+              }
+            }
+          }}
+        >
           <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-lg w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative flex flex-col max-h-[90vh] overflow-y-auto">
             <button 
               onClick={() => {
                 setShowEditProcessModal(false);
                 setEditingProcess(null);
+                setEditPrintFeedback(null);
               }}
               className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-2">Editar Processo</h3>
-            <p className="text-xs text-slate-500 mb-4">Atualize as informações gerais e capa do processo judicial.</p>
+            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-1">Editar Processo</h3>
+            <p className="text-xs text-slate-500 mb-3">Atualize as informações gerais ou cole um print do eproc (com &ldquo;Informações Adicionais&rdquo; abertas) para preencher Valor da Causa e Status automaticamente.</p>
+
+            {/* Leitor IA de Print do eproc dentro do Editar Processo */}
+            <div className="mb-4 p-3 rounded-xl bg-[#0f172a] text-white border border-[#b8975a]/40 space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#e2c690]">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Atualizar Capa &amp; Valor da Causa por Print do eproc (Ctrl+V)</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={extractingEditPrint}
+                  onClick={() => void handlePasteEditPrint()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#0f172a] text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {extractingEditPrint ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
+                  )}
+                  <span>{extractingEditPrint ? 'Lendo print com IA...' : 'Colar Print do eproc (IA)'}</span>
+                </button>
+
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] font-bold cursor-pointer">
+                  <Upload className="h-3.5 w-3.5 text-[#e2c690]" />
+                  <span>Escolher imagem</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={extractingEditPrint}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleExtractEditPrint(f);
+                    }}
+                  />
+                </label>
+              </div>
+              {editPrintFeedback && (
+                <p
+                  className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${
+                    editPrintFeedback.ok
+                      ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                      : 'bg-rose-950/50 border-rose-500/40 text-rose-300'
+                  }`}
+                >
+                  {editPrintFeedback.text}
+                </p>
+              )}
+            </div>
 
             <form onSubmit={handleSaveEditLawsuit} className="space-y-4 text-xs">
               <div>

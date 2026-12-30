@@ -18,6 +18,7 @@ export interface ScreenshotLawsuitResult {
   distribution_date: string | null;
   active_parties: string | null;
   passive_parties: string | null;
+  status: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
   movements: Array<{
     title: string;
     description_leiga: string;
@@ -50,6 +51,8 @@ REGRAS CRÍTICAS DE PRECISÃO:
    - Se visível na imagem (ex.: em "Informações Adicionais" ou cabeçalho), retorne formatado em reais (ex.: "R$ 4.616,26"). Se não estiver visível no print, retorne null.
 7. COMARCA / UF:
    - Extraia a cidade/comarca e UF a partir do Órgão Julgador / Foro (ex.: "Sorocaba / SP", "São Paulo (Santana) / SP", "Itu / SP"). Se for TJSP (.8.26.) sem cidade explícita, use "TJSP".
+8. SITUAÇÃO / STATUS:
+   - Observe o campo "Situação" no topo da tela (ex.: "BAIXADO", "ARQUIVADO", "EXTINTO" -> "Arquivado"; "SUSPENSO", "SOBRESTADO" -> "Suspenso"; em andamento/aguarda despacho -> "Ativo"). Se não estiver visível, retorne null.
 
 Retorne EXATAMENTE este schema JSON:
 {
@@ -62,6 +65,7 @@ Retorne EXATAMENTE este schema JSON:
   "distribution_date": "YYYY-MM-DD ou null",
   "active_parties": "string nomes das partes do polo ativo separados por vírgula (SEM advogados/CPF/CNPJ) ou null",
   "passive_parties": "string nomes das partes do polo passivo separados por vírgula (SEM advogados/CPF/CNPJ) ou null",
+  "status": "Ativo" | "Suspenso" | "Arquivado" | null,
   "movements": [
     {
       "title": "string curta do evento",
@@ -266,6 +270,15 @@ export async function POST(request: Request) {
     const distributionDate = normalizeIsoDate(rawParsed.distribution_date);
     const activeParties = sanitizePartyNames(rawParsed.active_parties);
     const passiveParties = sanitizePartyNames(rawParsed.passive_parties);
+    const rawStatusStr = sanitizeString(rawParsed.status)?.toLowerCase() || '';
+    const parsedStatus: ScreenshotLawsuitResult['status'] =
+      /baixad|arquivad|extint/.test(rawStatusStr)
+        ? 'Arquivado'
+        : /suspens|sobrestad/.test(rawStatusStr)
+          ? 'Suspenso'
+          : /ativ|andamento|despacho|movimento/.test(rawStatusStr)
+            ? 'Ativo'
+            : null;
 
     const allowedSystems = new Set(['eproc', 'esaj', 'pje', 'projudi', 'outro']);
     const rawSys = sanitizeString(rawParsed.detected_system)?.toLowerCase() || 'outro';
@@ -293,6 +306,7 @@ export async function POST(request: Request) {
       distribution_date: distributionDate,
       active_parties: activeParties,
       passive_parties: passiveParties,
+      status: parsedStatus,
       movements,
     };
 
