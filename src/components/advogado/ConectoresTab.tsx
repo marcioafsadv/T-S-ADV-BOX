@@ -23,6 +23,8 @@ import {
   Plug,
   ChevronDown,
   ChevronUp,
+  Mail,
+  Send,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 
@@ -73,6 +75,22 @@ interface ConnectorStatusResponse {
     defaultCountryCode: string;
     signature: string;
     enabled: boolean;
+  };
+  emailSmtp?: {
+    enabled: boolean;
+    configured: boolean;
+    providerPreset: 'uol_host' | 'gmail' | 'outlook' | 'custom';
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    passwordMasked: string | null;
+    fromName: string;
+    fromEmail: string;
+    replyTo: string;
+    lastTestedAt: string | null;
+    lastTestOk: boolean | null;
+    lastTestError: string | null;
   };
 }
 
@@ -144,6 +162,20 @@ export default function ConectoresTab() {
   const [waSignature, setWaSignature] = useState('Equipe Torres & Silva Advogados');
   const [savingWa, setSavingWa] = useState(false);
 
+  // E-mail Profissional (SMTP — UOL Host / Outlook / Gmail) states
+  const [smtpPreset, setSmtpPreset] = useState<'uol_host' | 'gmail' | 'outlook' | 'custom'>('uol_host');
+  const [smtpHost, setSmtpHost] = useState('smtps.uhserver.com');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [smtpSecure, setSmtpSecure] = useState(true);
+  const [smtpUser, setSmtpUser] = useState('contato@torresesilvaadvocacia.com.br');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpFromName, setSmtpFromName] = useState('Torres & Silva Advogados Associados');
+  const [smtpReplyTo, setSmtpReplyTo] = useState('contato@torresesilvaadvocacia.com.br');
+  const [smtpTestEmail, setSmtpTestEmail] = useState('marcio@torresesilvaadvocacia.com.br');
+  const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [smtpTestResult, setSmtpTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
   const getToken = async (): Promise<string | null> => {
     const { data } = await supabase.auth.getSession();
     return data.session?.access_token || null;
@@ -156,6 +188,15 @@ export default function ConectoresTab() {
     setAsaasEnv(data.asaas.environment || 'sandbox');
     setWaDdi(data.whatsapp.defaultCountryCode || '55');
     setWaSignature(data.whatsapp.signature || 'Equipe Torres & Silva Advogados');
+    if (data.emailSmtp) {
+      setSmtpPreset(data.emailSmtp.providerPreset || 'uol_host');
+      setSmtpHost(data.emailSmtp.host || 'smtps.uhserver.com');
+      setSmtpPort(String(data.emailSmtp.port || 465));
+      setSmtpSecure(data.emailSmtp.secure !== false);
+      setSmtpUser(data.emailSmtp.user || 'contato@torresesilvaadvocacia.com.br');
+      setSmtpFromName(data.emailSmtp.fromName || 'Torres & Silva Advogados Associados');
+      setSmtpReplyTo(data.emailSmtp.replyTo || data.emailSmtp.fromEmail || 'contato@torresesilvaadvocacia.com.br');
+    }
     if (!data.googleDrive.configuredOnServer && !data.googleDrive.connected) {
       setShowGoogleGuide(true);
     }
@@ -356,6 +397,66 @@ export default function ConectoresTab() {
     }
   };
 
+  const handleApplySmtpPreset = (preset: 'uol_host' | 'gmail' | 'outlook' | 'custom') => {
+    setSmtpPreset(preset);
+    if (preset === 'uol_host') {
+      setSmtpHost('smtps.uhserver.com');
+      setSmtpPort('465');
+      setSmtpSecure(true);
+    } else if (preset === 'gmail') {
+      setSmtpHost('smtp.gmail.com');
+      setSmtpPort('465');
+      setSmtpSecure(true);
+    } else if (preset === 'outlook') {
+      setSmtpHost('smtp.office365.com');
+      setSmtpPort('587');
+      setSmtpSecure(false);
+    }
+  };
+
+  const handleTestSmtp = async () => {
+    setTestingSmtp(true);
+    setSmtpTestResult(null);
+    try {
+      const token = await getToken();
+      if (!token) return;
+      const res = await fetch('/api/connectors/email/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          toEmail: smtpTestEmail.trim(),
+          override: {
+            host: smtpHost.trim(),
+            port: Number(smtpPort) || 465,
+            secure: smtpSecure,
+            user: smtpUser.trim(),
+            ...(smtpPassword.trim() ? { password: smtpPassword.trim() } : {}),
+            fromName: smtpFromName.trim(),
+            fromEmail: smtpUser.trim(),
+            replyTo: smtpReplyTo.trim(),
+          },
+        }),
+      });
+      const json = (await res.json()) as { success?: boolean; message?: string; error?: string };
+      if (res.ok && json.success) {
+        setSmtpTestResult({ ok: true, text: json.message || 'E-mail de teste enviado com sucesso!' });
+        await fetchStatus();
+      } else {
+        setSmtpTestResult({ ok: false, text: json.error || 'Não foi possível enviar o e-mail de teste.' });
+      }
+    } catch (err: unknown) {
+      setSmtpTestResult({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Erro de rede ao testar SMTP.',
+      });
+    } finally {
+      setTestingSmtp(false);
+    }
+  };
+
   const handleCopyUri = (uri: string) => {
     navigator.clipboard?.writeText(uri).catch(() => {});
     setCopiedUri(true);
@@ -393,6 +494,7 @@ export default function ConectoresTab() {
   const gcal = status?.googleCalendar;
   const gem = status?.gemini;
   const asaas = status?.asaas;
+  const smtpCfg = status?.emailSmtp;
 
   const quotaPct =
     gd?.quota?.limitBytes && gd?.quota?.usageBytes
@@ -1040,12 +1142,13 @@ export default function ConectoresTab() {
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  DDI
+                  DDI (Brasil: 55)
                 </label>
                 <input
                   type="text"
                   value={waDdi}
                   onChange={(e) => setWaDdi(e.target.value)}
+                  placeholder="55"
                   className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
                 />
               </div>
@@ -1093,6 +1196,253 @@ export default function ConectoresTab() {
               <Save className="h-3.5 w-3.5" />
               <span>Salvar</span>
             </button>
+          </div>
+        </div>
+
+        {/* CARD 6: E-MAIL PROFISSIONAL (SMTP — UOL HOST / OUTLOOK) */}
+        <div className="lg:col-span-2 bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-amber-500/15 border border-[#b8975a]/40 flex items-center justify-center shrink-0">
+                <Mail className="h-5 w-5 text-[#b8975a]" />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  E-mail Profissional do Escritório (SMTP — UOL Host / Outlook)
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Dispare avisos timbrados de movimentações, audiências e pagamentos de acordo saindo direto de <strong>contato@torresesilvaadvocacia.com.br</strong> (respostas chegam no seu Outlook).
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full border shrink-0 ${
+                smtpCfg?.configured
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {smtpCfg?.configured ? 'SMTP Conectado' : 'Falta Senha da Caixa'}
+            </span>
+          </div>
+
+          {/* Presets de Provedor */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">Provedor:</span>
+            {(
+              [
+                { id: 'uol_host', label: 'UOL Host (Padrão)' },
+                { id: 'gmail', label: 'Gmail / Workspace' },
+                { id: 'outlook', label: 'Outlook / Microsoft 365' },
+                { id: 'custom', label: 'Personalizado' },
+              ] as const
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => handleApplySmtpPreset(p.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                  smtpPreset === p.id
+                    ? 'bg-[#0f172a] text-[#e2c690] border-[#b8975a]/50'
+                    : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-[#b8975a]'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className="md:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Servidor de Saída (SMTP)
+              </label>
+              <input
+                type="text"
+                value={smtpHost}
+                onChange={(e) => {
+                  setSmtpHost(e.target.value);
+                  setSmtpPreset('custom');
+                }}
+                placeholder="smtps.uhserver.com"
+                className="w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Porta
+              </label>
+              <input
+                type="number"
+                value={smtpPort}
+                onChange={(e) => setSmtpPort(e.target.value)}
+                placeholder="465"
+                className="w-full px-2.5 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div className="md:col-span-2 flex items-end pb-1">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={smtpSecure}
+                  onChange={(e) => setSmtpSecure(e.target.checked)}
+                  className="accent-[#b8975a] h-4 w-4"
+                />
+                <span>SSL/TLS</span>
+              </label>
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Nome Exibido ao Cliente
+              </label>
+              <input
+                type="text"
+                value={smtpFromName}
+                onChange={(e) => setSmtpFromName(e.target.value)}
+                placeholder="Torres & Silva Advogados Associados"
+                className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                E-mail Remetente (Usuário SMTP)
+              </label>
+              <input
+                type="email"
+                value={smtpUser}
+                onChange={(e) => setSmtpUser(e.target.value)}
+                placeholder="contato@torresesilvaadvocacia.com.br"
+                className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-500 mb-1">
+                <span>Senha da Caixa de E-mail</span>
+                {smtpCfg?.passwordMasked && (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-mono">
+                    Salva ({smtpCfg.passwordMasked})
+                  </span>
+                )}
+              </label>
+              <input
+                type="password"
+                value={smtpPassword}
+                onChange={(e) => setSmtpPassword(e.target.value)}
+                placeholder={
+                  smtpCfg?.configured
+                    ? 'Deixe em branco para manter a senha salva'
+                    : 'Digite a senha do e-mail UOL Host'
+                }
+                className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Responder Para (Reply-To)
+              </label>
+              <input
+                type="email"
+                value={smtpReplyTo}
+                onChange={(e) => setSmtpReplyTo(e.target.value)}
+                placeholder="contato@torresesilvaadvocacia.com.br"
+                className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+          </div>
+
+          {smtpTestResult && (
+            <div
+              className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                smtpTestResult.ok
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+              }`}
+            >
+              {smtpTestResult.ok ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <span>{smtpTestResult.text}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="email"
+                value={smtpTestEmail}
+                onChange={(e) => setSmtpTestEmail(e.target.value)}
+                placeholder="E-mail p/ receber o teste"
+                className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 w-60 outline-none focus:border-[#b8975a]"
+              />
+              <button
+                type="button"
+                disabled={testingSmtp}
+                onClick={() => void handleTestSmtp()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/40 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {testingSmtp ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                <span>{testingSmtp ? 'Enviando teste...' : 'Testar Envio'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {smtpCfg?.configured && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void patchConnectors(
+                      { emailSmtp: { clearPassword: true } },
+                      'Senha SMTP removida do cofre.'
+                    )
+                  }
+                  className="text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
+                >
+                  Limpar Senha
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingSmtp}
+                onClick={async () => {
+                  setSavingSmtp(true);
+                  const ok = await patchConnectors(
+                    {
+                      emailSmtp: {
+                        providerPreset: smtpPreset,
+                        host: smtpHost.trim(),
+                        port: Number(smtpPort) || 465,
+                        secure: smtpSecure,
+                        user: smtpUser.trim(),
+                        ...(smtpPassword.trim() ? { password: smtpPassword.trim() } : {}),
+                        fromName: smtpFromName.trim(),
+                        fromEmail: smtpUser.trim(),
+                        replyTo: smtpReplyTo.trim(),
+                        enabled: Boolean(smtpPassword.trim() || smtpCfg?.configured),
+                      },
+                    },
+                    'Configuração de E-mail Profissional (SMTP) salva no cofre criptografado!'
+                  );
+                  if (ok) setSmtpPassword('');
+                  setSavingSmtp(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{savingSmtp ? 'Salvando...' : 'Salvar SMTP'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

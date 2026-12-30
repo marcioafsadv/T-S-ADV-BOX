@@ -48,6 +48,16 @@ export interface DeadlineFulfillmentAudit {
   history: DeadlineAuditEvent[];
 }
 
+export interface ClientNotificationLogItem {
+  id: string;
+  channel: 'email' | 'whatsapp';
+  recipient: string;
+  subject?: string;
+  sentAt: string;
+  sentBy: string;
+  category: 'movimentacao' | 'audiencia' | 'acordo' | 'aviso_geral';
+}
+
 export interface DeadlineDossier {
   modality: 'telepresencial' | 'presencial';
   meetingLink: string;
@@ -62,6 +72,13 @@ export interface DeadlineDossier {
   intimationText: string;
   originNote: string;
   clientWhatsapp: string;
+  clientEmail?: string;
+  isSettlementPayment?: boolean;
+  settlementAmount?: string;
+  settlementBeneficiary?: string;
+  settlementInstallment?: string;
+  settlementPaymentInfo?: string;
+  notifications?: ClientNotificationLogItem[];
   fulfillment?: DeadlineFulfillmentAudit | null;
 }
 
@@ -101,6 +118,13 @@ export function createEmptyDossier(tipo: 'PRAZO' | 'AUDIENCIA'): DeadlineDossier
     intimationText: '',
     originNote: '',
     clientWhatsapp: '',
+    clientEmail: '',
+    isSettlementPayment: false,
+    settlementAmount: '',
+    settlementBeneficiary: '',
+    settlementInstallment: '',
+    settlementPaymentInfo: '',
+    notifications: [],
     fulfillment: null,
   };
 }
@@ -123,6 +147,7 @@ export function parseDossier(
           Array.isArray(parsed.checklist) && parsed.checklist.length > 0
             ? parsed.checklist
             : base.checklist,
+        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
         fulfillment: parsed.fulfillment
           ? {
               protocolNumber: parsed.fulfillment.protocolNumber || '',
@@ -373,4 +398,51 @@ export function buildGoogleCalendarUrl(params: {
     location: params.dossier.meetingLink || params.dossier.locationAddress || '',
   });
   return `https://calendar.google.com/calendar/render?${qs.toString()}`;
+}
+
+export function buildClientAgreementMessage(params: {
+  clientName: string;
+  processNumber: string;
+  dateBr: string;
+  amountLabel?: string;
+  beneficiary?: string;
+  installmentLabel?: string;
+  paymentInfo?: string;
+}): string {
+  const lines: string[] = [
+    `Passando para lembrar sobre o vencimento do pagamento do acordo judicial referente ao processo nº ${params.processNumber || 'em andamento'}:`,
+    '',
+  ];
+  if (params.dateBr) lines.push(`• Data de vencimento: ${params.dateBr}`);
+  if (params.amountLabel) lines.push(`• Valor: ${params.amountLabel}`);
+  if (params.beneficiary) lines.push(`• Beneficiário(a) / Favorecido(a): ${params.beneficiary}`);
+  if (params.installmentLabel) lines.push(`• Parcela: ${params.installmentLabel}`);
+  if (params.paymentInfo) lines.push(`• Dados para pagamento / Pix: ${params.paymentInfo}`);
+  lines.push('');
+  lines.push(
+    'Assim que efetuar o pagamento, por favor nos encaminhe o comprovante (respondendo este e-mail ou pelo WhatsApp) para realizarmos a juntada imediata nos autos do processo e evitar qualquer multa por atraso.'
+  );
+  return lines.join('\n');
+}
+
+export function buildClientPublicationMessage(params: {
+  processNumber: string;
+  court?: string;
+  publicationDateBr?: string;
+  summaryText: string;
+}): string {
+  const cleanSummary = (params.summaryText || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 650);
+
+  const lines: string[] = [
+    `Informamos que houve uma nova movimentação/publicação no seu processo nº ${params.processNumber || 'em acompanhamento'}${params.court ? ` (${params.court})` : ''}${params.publicationDateBr ? `, disponibilizada em ${params.publicationDateBr}` : ''}.`,
+    '',
+    `Resumo da movimentação:`,
+    cleanSummary || 'Nossa equipe jurídica já analisou a publicação e adotou as providências cabíveis.',
+    '',
+    'Nossa equipe já está acompanhando e tratando todas as providências necessárias. Caso tenha alguma dúvida, basta responder esta mensagem.',
+  ];
+  return lines.join('\n');
 }

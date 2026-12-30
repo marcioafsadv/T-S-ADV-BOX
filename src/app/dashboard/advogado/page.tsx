@@ -42,6 +42,7 @@ import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
 import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
+import ClientNotifyModal, { type ClientNotifyModalData } from '@/components/advogado/ClientNotifyModal';
 import { addBusinessDays, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import {
   LEGAL_DEADLINE_PRESETS,
@@ -53,11 +54,15 @@ import {
 } from '@/lib/legalDeadlines';
 import { parseFolderProfile } from '@/lib/clientFolderProfile';
 import {
+  buildClientAgreementMessage,
+  buildClientHearingWhatsAppMessage,
   computeFileSha256,
+  createEmptyDossier,
   fileToDataUrl,
   parseDossier,
   resolveFulfillment,
   serializeDossier,
+  type ClientNotificationLogItem,
   type DeadlineFulfillmentAudit,
 } from '@/lib/deadlineDetails';
 import { cleanFieldValue, normalizeClientName } from '@/lib/unifiedClientDirectory';
@@ -133,7 +138,13 @@ export default function LawyerDashboard() {
   const [newPrioridade, setNewPrioridade] = useState<'ALTA' | 'MEDIA' | 'BAIXA'>('ALTA');
   const [newResponsavel, setNewResponsavel] = useState('');
   const [newTipoPrazo, setNewTipoPrazo] = useState<'PRAZO' | 'AUDIENCIA'>('PRAZO');
+  const [newIsAcordo, setNewIsAcordo] = useState(false);
+  const [newAcordoValor, setNewAcordoValor] = useState('');
+  const [newAcordoBeneficiario, setNewAcordoBeneficiario] = useState('');
+  const [newAcordoParcela, setNewAcordoParcela] = useState('');
+  const [newAcordoPix, setNewAcordoPix] = useState('');
   const [newHorario, setNewHorario] = useState('');
+  const [notifyDeadlineTarget, setNotifyDeadlineTarget] = useState<PrazoFatal | null>(null);
   const [considerRecesso, setConsiderRecesso] = useState(true);
   const [newPresetId, setNewPresetId] = useState('');
   const [newBaseIntimacaoDate, setNewBaseIntimacaoDate] = useState(() => toDateKey(new Date()));
@@ -602,11 +613,23 @@ export default function LawyerDashboard() {
       protocolo_comprovante_url: null
     };
 
+    let observacoesPayload: string | null = null;
+    if (newIsAcordo) {
+      const acordoDossier = createEmptyDossier('PRAZO');
+      acordoDossier.isSettlementPayment = true;
+      acordoDossier.settlementAmount = newAcordoValor.trim();
+      acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
+      acordoDossier.settlementInstallment = newAcordoParcela.trim();
+      acordoDossier.settlementPaymentInfo = newAcordoPix.trim();
+      observacoesPayload = serializeDossier(acordoDossier);
+    }
+
     const extendedPayload = {
       ...corePayload,
       tipo: newTipoPrazo,
       horario: newHorario || null,
       cliente_nome: resolvedAutor || matchedLawsuit?.client_name || null,
+      ...(observacoesPayload ? { observacoes: observacoesPayload } : {}),
     };
 
     try {
@@ -657,6 +680,11 @@ export default function LawyerDashboard() {
       setNewPrioridade('ALTA');
       setNewResponsavel('');
       setNewTipoPrazo('PRAZO');
+      setNewIsAcordo(false);
+      setNewAcordoValor('');
+      setNewAcordoBeneficiario('');
+      setNewAcordoParcela('');
+      setNewAcordoPix('');
       setNewHorario('');
       setShowAddModal(false);
     } catch (err: any) {
@@ -2440,10 +2468,18 @@ export default function LawyerDashboard() {
           lawsuitsList={lawsuitsList}
           loading={loading}
           onOpenNewModal={(presetType = 'PRAZO') => {
-            setNewTipoPrazo(presetType);
+            if (presetType === 'ACORDO') {
+              setNewTipoPrazo('PRAZO');
+              setNewIsAcordo(true);
+              setNewTitulo('PAGAMENTO DE ACORDO');
+            } else {
+              setNewTipoPrazo(presetType);
+              setNewIsAcordo(false);
+            }
             setShowAddModal(true);
           }}
           onSelectDeadline={(deadline) => setSelectedDeadlineForDetail(deadline)}
+          onNotifyClient={(deadline) => setNotifyDeadlineTarget(deadline)}
           onOpenCompleteModal={(deadline) => {
             setSelectedDeadline(deadline);
             setShowCompleteModal(true);
@@ -3108,17 +3144,24 @@ export default function LawyerDashboard() {
             </button>
 
             <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-4">
-              {newTipoPrazo === 'AUDIENCIA' ? 'Nova Audiência' : 'Novo Prazo Fatal'}
+              {newIsAcordo
+                ? 'Novo Pagamento de Acordo'
+                : newTipoPrazo === 'AUDIENCIA'
+                  ? 'Nova Audiência'
+                  : 'Novo Prazo Fatal'}
             </h3>
             
             <form onSubmit={handleCreateDeadline} className="space-y-4">
-              {/* Tipo: Prazo vs Audiência */}
-              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+              {/* Tipo: Prazo vs Audiência vs Pagamento de Acordo */}
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setNewTipoPrazo('PRAZO')}
+                  onClick={() => {
+                    setNewTipoPrazo('PRAZO');
+                    setNewIsAcordo(false);
+                  }}
                   className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                    newTipoPrazo === 'PRAZO'
+                    !newIsAcordo && newTipoPrazo === 'PRAZO'
                       ? 'bg-[#b8975a] text-[#111111]'
                       : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                   }`}
@@ -3127,16 +3170,94 @@ export default function LawyerDashboard() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNewTipoPrazo('AUDIENCIA')}
+                  onClick={() => {
+                    setNewTipoPrazo('AUDIENCIA');
+                    setNewIsAcordo(false);
+                  }}
                   className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                    newTipoPrazo === 'AUDIENCIA'
+                    !newIsAcordo && newTipoPrazo === 'AUDIENCIA'
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   Audiência / Perícia
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewTipoPrazo('PRAZO');
+                    setNewIsAcordo(true);
+                    if (!newTitulo.trim()) setNewTitulo('PAGAMENTO DE ACORDO');
+                  }}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    newIsAcordo
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Pagto. de Acordo
+                </button>
               </div>
+
+              {newIsAcordo && (
+                <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-300/70 dark:border-emerald-800 space-y-2.5">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                    Dados do Pagamento de Acordo (usados no aviso automático ao cliente)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Valor da Parcela *
+                      </label>
+                      <input
+                        type="text"
+                        required={newIsAcordo}
+                        placeholder="Ex.: R$ 2.000,00"
+                        value={newAcordoValor}
+                        onChange={(e) => setNewAcordoValor(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-bold rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Parcela (opc.)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex.: 1/5 ou Parcela única"
+                        value={newAcordoParcela}
+                        onChange={(e) => setNewAcordoParcela(e.target.value)}
+                        className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Beneficiário / Reclamante *
+                      </label>
+                      <input
+                        type="text"
+                        required={newIsAcordo}
+                        placeholder="Ex.: Ellen Larissa"
+                        value={newAcordoBeneficiario}
+                        onChange={(e) => setNewAcordoBeneficiario(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-semibold rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                        Chave Pix / Conta do Acordo
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Chave Pix ou Banco/Ag/Conta"
+                        value={newAcordoPix}
+                        onChange={(e) => setNewAcordoPix(e.target.value)}
+                        className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-[#14171f] border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
@@ -5059,6 +5180,113 @@ export default function LawyerDashboard() {
               setSelectedDeadline(dl);
               setShowCompleteModal(true);
             }}
+          />
+        );
+      })()}
+
+      {/* Modal: Avisar Cliente (E-mail Timbrado UOL Host + WhatsApp) */}
+      {notifyDeadlineTarget && (() => {
+        const cleanCnj = notifyDeadlineTarget.processo_numero.replace(/\D/g, '');
+        const matchedLawsuit =
+          lawsuitsList.find(
+            (l) =>
+              l.process_number.replace(/\D/g, '') === cleanCnj ||
+              l.process_number === notifyDeadlineTarget.processo_numero
+          ) || null;
+        const matchedClient = matchedLawsuit
+          ? clientsList.find((c) => c.id === matchedLawsuit.client_id)
+          : clientsList.find(
+              (c) =>
+                notifyDeadlineTarget.cliente_nome &&
+                c.client_name.toLowerCase() === notifyDeadlineTarget.cliente_nome.toLowerCase()
+            );
+
+        const dlTipo: 'PRAZO' | 'AUDIENCIA' =
+          notifyDeadlineTarget.tipo === 'AUDIENCIA' ||
+          /audi[êe]ncia|concilia[çc][ãa]o|instru[çc][ãa]o|per[íi]cia/i.test(notifyDeadlineTarget.titulo)
+            ? 'AUDIENCIA'
+            : 'PRAZO';
+        const dossier = parseDossier(notifyDeadlineTarget.observacoes, dlTipo);
+        const dateBr = parseLocalDate(notifyDeadlineTarget.data_fatal).toLocaleDateString('pt-BR');
+        const resolvedClientName =
+          matchedClient?.client_name || matchedLawsuit?.client_name || notifyDeadlineTarget.cliente_nome || 'Cliente';
+
+        let category: ClientNotifyModalData['category'] = 'movimentacao';
+        let defaultSubject = `Atualização do Processo ${notifyDeadlineTarget.processo_numero} — Torres & Silva Advogados`;
+        let defaultMessage = `Informamos que há um andamento/compromisso registrado no seu processo nº ${notifyDeadlineTarget.processo_numero}:\n\n• Evento: ${notifyDeadlineTarget.titulo}\n• Data de referência: ${dateBr}${notifyDeadlineTarget.horario ? ` às ${notifyDeadlineTarget.horario}` : ''}\n\nNossa equipe está acompanhando todas as providências. Qualquer dúvida, estamos à disposição.`;
+
+        if (dossier.isSettlementPayment) {
+          category = 'acordo';
+          defaultSubject = `Lembrete de Pagamento de Acordo (${dateBr}${dossier.settlementAmount ? ` — ${dossier.settlementAmount}` : ''}) — Torres & Silva Advogados`;
+          defaultMessage = buildClientAgreementMessage({
+            clientName: resolvedClientName,
+            processNumber: notifyDeadlineTarget.processo_numero,
+            dateBr,
+            amountLabel: dossier.settlementAmount,
+            beneficiary: dossier.settlementBeneficiary,
+            installmentLabel: dossier.settlementInstallment,
+            paymentInfo: dossier.settlementPaymentInfo,
+          });
+        } else if (dlTipo === 'AUDIENCIA') {
+          category = 'audiencia';
+          defaultSubject = `Lembrete de Audiência (${dateBr}${notifyDeadlineTarget.horario ? ` às ${notifyDeadlineTarget.horario}` : ''}) — Processo ${notifyDeadlineTarget.processo_numero}`;
+          defaultMessage = buildClientHearingWhatsAppMessage({
+            clientName: resolvedClientName,
+            processNumber: notifyDeadlineTarget.processo_numero,
+            title: notifyDeadlineTarget.titulo,
+            dateIso: notifyDeadlineTarget.data_fatal,
+            time: notifyDeadlineTarget.horario,
+            dossier,
+          });
+        }
+
+        const modalData: ClientNotifyModalData = {
+          category,
+          clientName: resolvedClientName,
+          clientEmail: dossier.clientEmail || matchedClient?.client_email || '',
+          clientWhatsapp: dossier.clientWhatsapp || matchedClient?.client_phone || '',
+          processNumber: notifyDeadlineTarget.processo_numero,
+          court: matchedLawsuit?.court || undefined,
+          eventDateBr: dateBr,
+          eventTime: notifyDeadlineTarget.horario || undefined,
+          meetingLink: dossier.meetingLink || undefined,
+          amountLabel: dossier.settlementAmount || undefined,
+          beneficiary: dossier.settlementBeneficiary || undefined,
+          installmentLabel: dossier.settlementInstallment || undefined,
+          paymentInfo: dossier.settlementPaymentInfo || undefined,
+          defaultSubject,
+          defaultMessage,
+          existingLogs: dossier.notifications || [],
+        };
+
+        const handleLogDeadlineNotification = async (log: ClientNotificationLogItem) => {
+          const nextDossier = {
+            ...dossier,
+            clientEmail: log.channel === 'email' ? log.recipient : dossier.clientEmail,
+            clientWhatsapp: log.channel === 'whatsapp' ? log.recipient : dossier.clientWhatsapp,
+            notifications: [log, ...(dossier.notifications || [])],
+          };
+          const serialized = serializeDossier(nextDossier);
+          await handleUpdateDeadlineDossier({
+            id: notifyDeadlineTarget.id,
+            titulo: notifyDeadlineTarget.titulo,
+            data_fatal: notifyDeadlineTarget.data_fatal,
+            prioridade: notifyDeadlineTarget.prioridade,
+            responsavel_id: notifyDeadlineTarget.responsavel_id || null,
+            tipo: dlTipo,
+            horario: notifyDeadlineTarget.horario || null,
+            observacoes: serialized,
+          });
+          setNotifyDeadlineTarget((prev) =>
+            prev ? { ...prev, observacoes: serialized } : null
+          );
+        };
+
+        return (
+          <ClientNotifyModal
+            data={modalData}
+            onClose={() => setNotifyDeadlineTarget(null)}
+            onNotificationLogged={handleLogDeadlineNotification}
           />
         );
       })()}

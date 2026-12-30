@@ -40,6 +40,22 @@ export interface WhatsappStoredConfig {
   enabled: boolean;
 }
 
+export interface EmailSmtpStoredConfig {
+  enabled: boolean;
+  providerPreset: 'uol_host' | 'gmail' | 'outlook' | 'custom';
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  password?: string;
+  fromName: string;
+  fromEmail: string;
+  replyTo?: string;
+  lastTestedAt?: string;
+  lastTestOk?: boolean;
+  lastTestError?: string;
+}
+
 export interface StoredConnectorsVault {
   version: 1;
   updatedAt: string;
@@ -47,6 +63,7 @@ export interface StoredConnectorsVault {
   gemini: GeminiStoredConfig;
   asaas: AsaasStoredConfig;
   whatsapp: WhatsappStoredConfig;
+  emailSmtp: EmailSmtpStoredConfig;
 }
 
 export const DEFAULT_CONNECTORS_VAULT: StoredConnectorsVault = {
@@ -70,6 +87,17 @@ export const DEFAULT_CONNECTORS_VAULT: StoredConnectorsVault = {
     defaultCountryCode: '55',
     signature: 'Equipe Torres & Silva Advogados',
     enabled: true,
+  },
+  emailSmtp: {
+    enabled: false,
+    providerPreset: 'uol_host',
+    host: 'smtps.uhserver.com',
+    port: 465,
+    secure: true,
+    user: 'contato@torresesilvaadvocacia.com.br',
+    fromName: 'Torres & Silva Advogados Associados',
+    fromEmail: 'contato@torresesilvaadvocacia.com.br',
+    replyTo: 'contato@torresesilvaadvocacia.com.br',
   },
 };
 
@@ -220,6 +248,10 @@ function mergeVaultDefaults(partial?: Partial<StoredConnectorsVault> | null): St
     whatsapp: {
       ...DEFAULT_CONNECTORS_VAULT.whatsapp,
       ...(partial?.whatsapp || {}),
+    },
+    emailSmtp: {
+      ...DEFAULT_CONNECTORS_VAULT.emailSmtp,
+      ...(partial?.emailSmtp || {}),
     },
   };
 }

@@ -22,6 +22,8 @@ import {
   Copy,
   Paperclip,
   RotateCcw,
+  Send,
+  Handshake,
 } from 'lucide-react';
 import type { PrazoFatal, DocumentoRecebido, LawyerOption, ProcessoAtivo } from '@/lib/types';
 import { diffFromToday, parseLocalDate, toDateKey } from '@/lib/businessDays';
@@ -44,8 +46,9 @@ interface PrazosPanelProps {
   lawyers: LawyerOption[];
   lawsuitsList: ProcessoAtivo[];
   loading: boolean;
-  onOpenNewModal: (presetType?: 'PRAZO' | 'AUDIENCIA') => void;
+  onOpenNewModal: (presetType?: 'PRAZO' | 'AUDIENCIA' | 'ACORDO') => void;
   onSelectDeadline: (deadline: PrazoFatal) => void;
+  onNotifyClient?: (deadline: PrazoFatal) => void;
   onOpenCompleteModal: (deadline: PrazoFatal) => void;
   onReopenDeadline: (deadline: PrazoFatal) => void;
   onDeleteDeadline: (id: string) => void;
@@ -89,6 +92,7 @@ export default function PrazosPanel({
   loading,
   onOpenNewModal,
   onSelectDeadline,
+  onNotifyClient,
   onOpenCompleteModal,
   onReopenDeadline,
   onDeleteDeadline,
@@ -586,6 +590,21 @@ export default function PrazosPanel({
                 )}
               </span>
 
+              {dossier.isSettlementPayment && (
+                <span className="inline-flex items-center gap-1 text-[9px] font-extrabold uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                  <Handshake className="h-2.5 w-2.5" />
+                  Acordo{dossier.settlementAmount ? ` • ${dossier.settlementAmount}` : ''}
+                </span>
+              )}
+              {(dossier.notifications?.length || 0) > 0 && (
+                <span
+                  title={`Último aviso: ${dossier.notifications?.[0]?.channel?.toUpperCase()} (${dossier.notifications?.[0]?.recipient})`}
+                  className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30"
+                >
+                  <Send className="h-2.5 w-2.5" />
+                  Avisado ({dossier.notifications?.length})
+                </span>
+              )}
               {hasStrategy && (
                 <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]">
                   <Lightbulb className="h-2.5 w-2.5" />
@@ -602,6 +621,17 @@ export default function PrazosPanel({
             <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
               {item.displayTitle}
             </h3>
+
+            {dossier.isSettlementPayment &&
+              (dossier.settlementBeneficiary || dossier.settlementInstallment || dossier.settlementPaymentInfo) && (
+                <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  {dossier.settlementBeneficiary && (
+                    <span>Beneficiário(a): <strong>{dossier.settlementBeneficiary}</strong></span>
+                  )}
+                  {dossier.settlementInstallment && <span>• Parcela {dossier.settlementInstallment}</span>}
+                  {dossier.settlementPaymentInfo && <span>• Pix/Conta: {dossier.settlementPaymentInfo}</span>}
+                </p>
+              )}
 
             {item.legacySummary && (
               <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-1">
@@ -716,6 +746,17 @@ export default function PrazosPanel({
           )}
 
           <div className="flex items-center gap-1.5">
+            {onNotifyClient && (
+              <button
+                type="button"
+                onClick={() => onNotifyClient(item)}
+                title="Avisar cliente por E-mail timbrado ou WhatsApp"
+                className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/40 font-bold text-xs rounded-lg transition-all cursor-pointer flex items-center gap-1"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Avisar</span>
+              </button>
+            )}
             {hasLink && (
               <a
                 href={dossier.meetingLink}
@@ -778,6 +819,13 @@ export default function PrazosPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => onOpenNewModal('ACORDO')}
+            className="flex items-center gap-2 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-emerald-500/40 transition-all cursor-pointer"
+          >
+            <Handshake className="h-4 w-4 text-emerald-200" />
+            <span>Pagamento de Acordo</span>
+          </button>
           <button
             onClick={() => onOpenNewModal('AUDIENCIA')}
             className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-[#b8975a]/30 transition-all cursor-pointer"

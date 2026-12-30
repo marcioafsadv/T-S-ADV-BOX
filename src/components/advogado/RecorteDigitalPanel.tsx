@@ -24,10 +24,16 @@ import {
   Newspaper,
   Settings2,
   Video,
+  Send,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { toDateKey } from '@/lib/businessDays';
-import { createEmptyDossier, serializeDossier } from '@/lib/deadlineDetails';
+import {
+  buildClientPublicationMessage,
+  createEmptyDossier,
+  serializeDossier,
+} from '@/lib/deadlineDetails';
+import ClientNotifyModal, { type ClientNotifyModalData } from '@/components/advogado/ClientNotifyModal';
 import {
   LEGAL_DEADLINE_PRESETS,
   buildStandardDeadlineTitle,
@@ -198,6 +204,12 @@ export default function RecorteDigitalPanel() {
   const [autoClientEmail, setAutoClientEmail] = useState('');
   const [importingLawsuit, setImportingLawsuit] = useState(false);
 
+  // Aviso ao Cliente (E-mail Timbrado + WhatsApp)
+  const [lawsuitClientMap, setLawsuitClientMap] = useState<Record<string, string>>({});
+  const [notifyModalData, setNotifyModalData] = useState<ClientNotifyModalData | null>(null);
+  const [notifiedPubIds, setNotifiedPubIds] = useState<Set<number>>(new Set());
+  const [notifyPubId, setNotifyPubId] = useState<number | null>(null);
+
   // 1. Carregar OABs monitoradas, status de leitura, clientes, advogados e processos existentes
   useEffect(() => {
     const init = async () => {
@@ -213,7 +225,7 @@ export default function RecorteDigitalPanel() {
               .from('clients')
               .select('id, cpf_cnpj, client_type, created_at, users(full_name, email, phone, lgpd_consent)'),
             supabase.from('users').select('id, full_name').eq('role', 'lawyer'),
-            supabase.from('lawsuits').select('process_number'),
+            supabase.from('lawsuits').select('process_number, client_id'),
           ]);
 
           if (!oabRes.error && oabRes.data) {
@@ -258,9 +270,17 @@ export default function RecorteDigitalPanel() {
           }
 
           if (!lsRes.error && lsRes.data) {
-            setExistingLawsuitNumbers(
-              new Set(lsRes.data.map((l: { process_number: string }) => String(l.process_number || '').replace(/\D/g, '')))
-            );
+            const digitsSet = new Set<string>();
+            const clientMap: Record<string, string> = {};
+            for (const l of lsRes.data as Array<{ process_number: string; client_id?: string | null }>) {
+              const clean = String(l.process_number || '').replace(/\D/g, '');
+              if (clean) {
+                digitsSet.add(clean);
+                if (l.client_id) clientMap[clean] = String(l.client_id);
+              }
+            }
+            setExistingLawsuitNumbers(digitsSet);
+            setLawsuitClientMap(clientMap);
           }
         } catch {
           // fallback local
@@ -289,6 +309,44 @@ export default function RecorteDigitalPanel() {
 
     init();
   }, []);
+
+  const openNotifyClientForPublication = (pub: DjenPublication) => {
+    const cleanNum = String(pub.numero_processo_limpo || pub.processo_cnj || '').replace(/\D/g, '');
+    const linkedClientId = cleanNum ? lawsuitClientMap[cleanNum] : undefined;
+    let matchedClient = linkedClientId ? clients.find((c) => c.id === linkedClientId) : undefined;
+
+    if (!matchedClient) {
+      const partiesText = `${pub.polo_ativo || ''} ${pub.polo_passivo || ''}`.toLowerCase();
+      matchedClient = clients.find((c) => {
+        const name = (c.client_name || '').trim().toLowerCase();
+        return name.length >= 4 && partiesText.includes(name);
+      });
+    }
+
+    const dispBr = pub.data_br || (pub.data_disponibilizacao
+      ? pub.data_disponibilizacao.split('-').reverse().join('/')
+      : '');
+    const procLabel = pub.processo_cnj || pub.numero_processo_limpo || '';
+
+    setNotifyPubId(pub.id);
+    setNotifyModalData({
+      category: pub.is_hearing ? 'audiencia' : 'movimentacao',
+      clientName: matchedClient?.client_name || pub.polo_ativo || 'Cliente',
+      clientEmail: matchedClient?.client_email || '',
+      clientWhatsapp: matchedClient?.client_phone || '',
+      processNumber: procLabel,
+      court: `${pub.tribunal || ''} ${pub.orgao || ''}`.trim(),
+      eventDateBr: dispBr || undefined,
+      meetingLink: pub.extracted_meeting_link || undefined,
+      defaultSubject: `Atualização do Processo ${procLabel} — Torres & Silva Advogados`,
+      defaultMessage: buildClientPublicationMessage({
+        processNumber: procLabel,
+        court: `${pub.tribunal || ''} — ${pub.orgao || ''}`.trim(),
+        publicationDateBr: dispBr,
+        summaryText: pub.suggested_summary || pub.texto_limpo || '',
+      }),
+    });
+  };
 
   // 2. Sincronizar publicações do DJEN CNJ
   const syncDjen = useCallback(
@@ -1212,6 +1270,19 @@ export default function RecorteDigitalPanel() {
                       <span>Lançar Prazo</span>
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => openNotifyClientForPublication(pub)}
+                      className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
+                        notifiedPubIds.has(pub.id)
+                          ? 'bg-emerald-600/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-900 hover:bg-slate-800 text-[#e2c690] border-[#b8975a]/40'
+                      }`}
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{notifiedPubIds.has(pub.id) ? 'Cliente Avisado' : 'Avisar Cliente'}</span>
+                    </button>
+
                     {!inPortfolio && (
                       <button
                         onClick={() => openImportModal(pub)}
@@ -1862,6 +1933,20 @@ export default function RecorteDigitalPanel() {
             </form>
           </div>
         </div>
+      )}
+      {notifyModalData && (
+        <ClientNotifyModal
+          data={notifyModalData}
+          onClose={() => {
+            setNotifyModalData(null);
+            setNotifyPubId(null);
+          }}
+          onNotificationLogged={() => {
+            if (notifyPubId !== null) {
+              setNotifiedPubIds((prev) => new Set(prev).add(notifyPubId));
+            }
+          }}
+        />
       )}
     </main>
   );

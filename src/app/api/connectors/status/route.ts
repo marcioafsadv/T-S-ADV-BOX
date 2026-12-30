@@ -97,6 +97,22 @@ export async function GET(request: Request) {
         signature: vault.whatsapp.signature || 'Equipe Torres & Silva Advogados',
         enabled: vault.whatsapp.enabled,
       },
+      emailSmtp: {
+        enabled: vault.emailSmtp.enabled,
+        configured: Boolean(vault.emailSmtp.host?.trim() && vault.emailSmtp.user?.trim() && vault.emailSmtp.password?.trim()),
+        providerPreset: vault.emailSmtp.providerPreset || 'uol_host',
+        host: vault.emailSmtp.host || 'smtps.uhserver.com',
+        port: Number(vault.emailSmtp.port || 465),
+        secure: vault.emailSmtp.secure !== false,
+        user: vault.emailSmtp.user || 'contato@torresesilvaadvocacia.com.br',
+        passwordMasked: maskSecret(vault.emailSmtp.password),
+        fromName: vault.emailSmtp.fromName || 'Torres & Silva Advogados Associados',
+        fromEmail: vault.emailSmtp.fromEmail || vault.emailSmtp.user || 'contato@torresesilvaadvocacia.com.br',
+        replyTo: vault.emailSmtp.replyTo || '',
+        lastTestedAt: vault.emailSmtp.lastTestedAt || null,
+        lastTestOk: vault.emailSmtp.lastTestOk ?? null,
+        lastTestError: vault.emailSmtp.lastTestError || null,
+      },
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erro ao ler status dos conectores.';
@@ -133,6 +149,19 @@ export async function PATCH(request: Request) {
         defaultCountryCode?: string;
         signature?: string;
         enabled?: boolean;
+      };
+      emailSmtp?: {
+        enabled?: boolean;
+        providerPreset?: 'uol_host' | 'gmail' | 'outlook' | 'custom';
+        host?: string;
+        port?: number;
+        secure?: boolean;
+        user?: string;
+        password?: string | null;
+        clearPassword?: boolean;
+        fromName?: string;
+        fromEmail?: string;
+        replyTo?: string;
       };
     };
 
@@ -198,6 +227,53 @@ export async function PATCH(request: Request) {
           : {}),
         ...(typeof body.whatsapp.enabled === 'boolean' ? { enabled: body.whatsapp.enabled } : {}),
       };
+    }
+
+    if (body.emailSmtp) {
+      const nextSmtp = { ...current.emailSmtp };
+      if (
+        body.emailSmtp.providerPreset === 'uol_host' ||
+        body.emailSmtp.providerPreset === 'gmail' ||
+        body.emailSmtp.providerPreset === 'outlook' ||
+        body.emailSmtp.providerPreset === 'custom'
+      ) {
+        nextSmtp.providerPreset = body.emailSmtp.providerPreset;
+      }
+      if (typeof body.emailSmtp.host === 'string' && body.emailSmtp.host.trim()) {
+        nextSmtp.host = body.emailSmtp.host.trim().slice(0, 160);
+      }
+      if (typeof body.emailSmtp.port === 'number' && Number.isFinite(body.emailSmtp.port)) {
+        nextSmtp.port = Math.max(1, Math.min(65535, Math.round(body.emailSmtp.port)));
+      }
+      if (typeof body.emailSmtp.secure === 'boolean') {
+        nextSmtp.secure = body.emailSmtp.secure;
+      }
+      if (typeof body.emailSmtp.user === 'string') {
+        nextSmtp.user = body.emailSmtp.user.trim().slice(0, 180);
+      }
+      if (body.emailSmtp.clearPassword) {
+        delete nextSmtp.password;
+        nextSmtp.enabled = false;
+      } else if (typeof body.emailSmtp.password === 'string' && body.emailSmtp.password.trim()) {
+        nextSmtp.password = body.emailSmtp.password.trim();
+      }
+      if (typeof body.emailSmtp.fromName === 'string' && body.emailSmtp.fromName.trim()) {
+        nextSmtp.fromName = body.emailSmtp.fromName.trim().slice(0, 140);
+      }
+      if (typeof body.emailSmtp.fromEmail === 'string' && body.emailSmtp.fromEmail.trim()) {
+        nextSmtp.fromEmail = body.emailSmtp.fromEmail.trim().slice(0, 180);
+      }
+      if (typeof body.emailSmtp.replyTo === 'string') {
+        nextSmtp.replyTo = body.emailSmtp.replyTo.trim().slice(0, 180);
+      }
+      if (typeof body.emailSmtp.enabled === 'boolean') {
+        nextSmtp.enabled =
+          body.emailSmtp.enabled &&
+          Boolean(nextSmtp.host?.trim() && nextSmtp.user?.trim() && nextSmtp.password?.trim());
+      } else if (nextSmtp.host?.trim() && nextSmtp.user?.trim() && nextSmtp.password?.trim()) {
+        nextSmtp.enabled = true;
+      }
+      next.emailSmtp = nextSmtp;
     }
 
     await writeConnectorsVault(auth.adminClient, auth.serviceKey, next);
