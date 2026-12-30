@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Library,
   Plus,
@@ -29,6 +30,7 @@ import {
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { loadOfficeConfig, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
 import ExecucaoGeneratorPanel from '@/components/advogado/ExecucaoGeneratorPanel';
+import CumprimentoPrazoGeneratorPanel from '@/components/advogado/CumprimentoPrazoGeneratorPanel';
 import type { ClienteCadastrado, OfficeSettings, ProcessoAtivo } from '@/lib/types';
 import {
   GED_AREAS,
@@ -76,7 +78,15 @@ const STATUS_BADGES: Record<GedGovernanceStatus, { label: string; cls: string }>
 };
 
 export default function GedJuridicoPanel() {
+  const searchParams = useSearchParams();
+  const prazoIdFromUrl = searchParams.get('prazoId');
   const [workspaceMode, setWorkspaceMode] = useState<'gerador' | 'acervo'>('gerador');
+
+  useEffect(() => {
+    if (!prazoIdFromUrl) return;
+    const timer = setTimeout(() => setWorkspaceMode('gerador'), 0);
+    return () => clearTimeout(timer);
+  }, [prazoIdFromUrl]);
   const [docs, setDocs] = useState<GedDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
@@ -834,7 +844,10 @@ export default function GedJuridicoPanel() {
         </div>
 
         {workspaceMode === 'gerador' ? (
-          <ExecucaoGeneratorPanel />
+          <div className="space-y-5">
+            <ExecucaoGeneratorPanel />
+            <CumprimentoPrazoGeneratorPanel initialPrazoId={prazoIdFromUrl} />
+          </div>
         ) : (
           <>
         {/* Banner se SQL ainda não foi rodado no Supabase */}

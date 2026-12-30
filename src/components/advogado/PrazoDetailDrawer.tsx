@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   X,
   Video,
@@ -24,6 +25,7 @@ import {
   CheckCircle2,
   Download,
   RotateCcw,
+  Sparkles,
 } from 'lucide-react';
 import {
   buildClientHearingWhatsAppMessage,
@@ -425,8 +427,17 @@ export default function PrazoDetailDrawer({
             </div>
           )}
 
-          {/* Ações Rápidas: WhatsApp do Cliente + Google Agenda + Concluir */}
+          {/* Ações Rápidas: Elaborar Prazo Agora (IA) + WhatsApp do Cliente + Google Agenda + Concluir */}
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/dashboard/advogado/ged?prazoId=${encodeURIComponent(deadline.id)}`}
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/50 shadow-sm transition-all"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#b8975a]" />
+              <span>Elaborar Prazo Agora (IA)</span>
+            </Link>
+
             <button
               type="button"
               onClick={() => copyText('wamsg', waMessage)}
