@@ -27,6 +27,15 @@ export const LEGAL_DEADLINE_PRESETS: LegalDeadlinePreset[] = [
   { id: 'recurso_ordinario', label: 'RECURSO ORDINÁRIO (8 DIAS)', titlePrefix: 'RECURSO ORDINÁRIO', days: 8, tipo: 'PRAZO' },
   { id: 'recurso_revista', label: 'RECURSO DE REVISTA (8 DIAS)', titlePrefix: 'RECURSO DE REVISTA', days: 8, tipo: 'PRAZO' },
   { id: 'agravo_rr', label: 'AGRAVO EM RECURSO DE REVISTA (8 DIAS)', titlePrefix: 'AGRAVO EM RECURSO DE REVISTA', days: 8, tipo: 'PRAZO' },
+  { id: 'contrarrazoes_ed', label: 'CONTRARRAZÕES DE EMBARGOS DE DECLARAÇÃO (5 DIAS)', titlePrefix: 'CONTRARRAZÕES DE EMBARGOS DE DECLARAÇÃO', days: 5, tipo: 'PRAZO' },
+  { id: 'contrarrazoes_ro', label: 'CONTRARRAZÕES DE RECURSO ORDINÁRIO (8 DIAS)', titlePrefix: 'CONTRARRAZÕES DE RECURSO ORDINÁRIO', days: 8, tipo: 'PRAZO' },
+  { id: 'contrarrazoes_apelacao', label: 'CONTRARRAZÕES DE APELAÇÃO (15 DIAS)', titlePrefix: 'CONTRARRAZÕES DE APELAÇÃO', days: 15, tipo: 'PRAZO' },
+  { id: 'contrarrazoes_rr', label: 'CONTRARRAZÕES DE RECURSO DE REVISTA (8 DIAS)', titlePrefix: 'CONTRARRAZÕES DE RECURSO DE REVISTA', days: 8, tipo: 'PRAZO' },
+  { id: 'contrarrazoes_ri', label: 'CONTRARRAZÕES DE RECURSO INOMINADO (10 DIAS)', titlePrefix: 'CONTRARRAZÕES DE RECURSO INOMINADO', days: 10, tipo: 'PRAZO' },
+  { id: 'contraminuta_ai', label: 'CONTRAMINUTA AO AGRAVO DE INSTRUMENTO (15 DIAS)', titlePrefix: 'CONTRAMINUTA AO AGRAVO DE INSTRUMENTO', days: 15, tipo: 'PRAZO' },
+  { id: 'contraminuta_aresp', label: 'CONTRAMINUTA AO AGRAVO EM RECURSO ESPECIAL (15 DIAS)', titlePrefix: 'CONTRAMINUTA AO AGRAVO EM RECURSO ESPECIAL', days: 15, tipo: 'PRAZO' },
+  { id: 'contraminuta_airr', label: 'CONTRAMINUTA AO AGRAVO EM RECURSO DE REVISTA (8 DIAS)', titlePrefix: 'CONTRAMINUTA AO AGRAVO EM RECURSO DE REVISTA', days: 8, tipo: 'PRAZO' },
+  { id: 'contraminuta_agravo_interno', label: 'CONTRAMINUTA AO AGRAVO INTERNO (15 DIAS)', titlePrefix: 'CONTRAMINUTA AO AGRAVO INTERNO', days: 15, tipo: 'PRAZO' },
   { id: 'embargos_execucao', label: 'EMBARGOS À EXECUÇÃO (15 DIAS)', titlePrefix: 'EMBARGOS À EXECUÇÃO', days: 15, tipo: 'PRAZO' },
   { id: 'impugnacao_embargos', label: 'IMPUGNAÇÃO AOS EMBARGOS (15 DIAS)', titlePrefix: 'IMPUGNAÇÃO AOS EMBARGOS', days: 15, tipo: 'PRAZO' },
   { id: 'apelacao_criminal', label: 'RECURSO DE APELAÇÃO CRIMINAL (5 DIAS)', titlePrefix: 'RECURSO DE APELAÇÃO CRIMINAL', days: 5, tipo: 'PRAZO', isCriminal: true },
@@ -128,6 +137,15 @@ export function inferDeadlineTypeLabel(
   if (tipo === 'AUDIENCIA' || /audi[êe]ncia|concilia[çc][ãa]o|instru[çc][ãa]o/i.test(raw)) {
     return 'AUDIÊNCIA';
   }
+  if (/contraminuta.*agravo.*revista/i.test(raw)) return 'CONTRAMINUTA AO AGRAVO EM RECURSO DE REVISTA';
+  if (/contraminuta.*agravo.*especial/i.test(raw)) return 'CONTRAMINUTA AO AGRAVO EM RECURSO ESPECIAL';
+  if (/contraminuta.*agravo\s+interno/i.test(raw)) return 'CONTRAMINUTA AO AGRAVO INTERNO';
+  if (/contraminuta.*agravo/i.test(raw)) return 'CONTRAMINUTA AO AGRAVO DE INSTRUMENTO';
+  if (/contrarraz[õo]es.*embargos/i.test(raw)) return 'CONTRARRAZÕES DE EMBARGOS DE DECLARAÇÃO';
+  if (/contrarraz[õo]es.*ordin[áa]rio/i.test(raw)) return 'CONTRARRAZÕES DE RECURSO ORDINÁRIO';
+  if (/contrarraz[õo]es.*apela[çc][ãa]o/i.test(raw)) return 'CONTRARRAZÕES DE APELAÇÃO';
+  if (/contrarraz[õo]es.*revista/i.test(raw)) return 'CONTRARRAZÕES DE RECURSO DE REVISTA';
+  if (/contrarraz[õo]es.*inominado/i.test(raw)) return 'CONTRARRAZÕES DE RECURSO INOMINADO';
   if (/embargos\s+de\s+declara[çc][ãa]o/i.test(raw)) return 'EMBARGOS DE DECLARAÇÃO';
   if (/embargos\s+[àa]\s+execu[çc][ãa]o/i.test(raw)) return 'EMBARGOS À EXECUÇÃO';
   if (/impugna[çc][ãa]o/i.test(raw)) return 'IMPUGNAÇÃO AOS EMBARGOS';
@@ -253,6 +271,19 @@ export function getDeadlineVisualTheme(
       barClass: 'bg-rose-500',
       badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25',
       dotClass: 'bg-rose-500',
+    };
+  }
+
+  // 3.5. Contrarrazões e Contraminutas (índigo suave)
+  if (/contrarraz[õo]es|contraminuta/i.test(t)) {
+    return {
+      categoryLabel: /contraminuta/i.test(t) ? 'CONTRAMINUTA' : 'CONTRARRAZÕES',
+      cardClass:
+        'bg-indigo-50/65 dark:bg-indigo-950/20 border-indigo-200/80 dark:border-indigo-900/45 hover:border-indigo-300',
+      barClass: 'bg-indigo-500',
+      badgeClass:
+        'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25',
+      dotClass: 'bg-indigo-500',
     };
   }
 
