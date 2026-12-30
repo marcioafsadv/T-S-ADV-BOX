@@ -625,23 +625,29 @@ export default function LawyerDashboard() {
       }
 
       const d = json.data;
+      let resolvedProc = newProcesso;
+      let matchedLawsuitFromAi: ProcessoAtivo | undefined;
       if (d.process_number) {
         const cleanDigits = d.process_number.replace(/\D/g, '');
-        const matched = lawsuitsList.find(
+        matchedLawsuitFromAi = lawsuitsList.find(
           (ls) => ls.process_number.replace(/\D/g, '') === cleanDigits || ls.process_number === d.process_number
         );
-        setNewProcesso(matched ? matched.process_number : d.process_number);
-        if (matched) {
-          if (!d.author && (matched.active_parties || matched.client_name)) {
-            setNewAutor(cleanPartyNameForDeadline(matched.active_parties || matched.client_name || ''));
+        resolvedProc = matchedLawsuitFromAi ? matchedLawsuitFromAi.process_number : d.process_number;
+        setNewProcesso(resolvedProc);
+        if (matchedLawsuitFromAi) {
+          if (!d.author && (matchedLawsuitFromAi.active_parties || matchedLawsuitFromAi.client_name)) {
+            setNewAutor(cleanPartyNameForDeadline(matchedLawsuitFromAi.active_parties || matchedLawsuitFromAi.client_name || ''));
           }
-          if (!d.defendant && matched.passive_parties) {
-            setNewReu(cleanPartyNameForDeadline(matched.passive_parties));
+          if (!d.defendant && matchedLawsuitFromAi.passive_parties) {
+            setNewReu(cleanPartyNameForDeadline(matchedLawsuitFromAi.passive_parties));
           }
         }
       }
-      if (d.author) setNewAutor(cleanPartyNameForDeadline(d.author));
-      if (d.defendant) setNewReu(cleanPartyNameForDeadline(d.defendant));
+      const nextAuthor = d.author ? cleanPartyNameForDeadline(d.author) : newAutor;
+      const nextDefendant = d.defendant ? cleanPartyNameForDeadline(d.defendant) : newReu;
+      const nextBeneficiary = d.beneficiary || nextAuthor || newAcordoBeneficiario;
+      if (d.author) setNewAutor(nextAuthor);
+      if (d.defendant) setNewReu(nextDefendant);
       if (d.beneficiary) setNewAcordoBeneficiario(d.beneficiary);
       if (d.payment_info) setNewAcordoPix(d.payment_info);
       if (d.penalty_clause) setNewAcordoMulta(d.penalty_clause);
@@ -650,7 +656,22 @@ export default function LawyerDashboard() {
           `${d.summary}${d.total_amount ? ` (Total: ${d.total_amount})` : ''}${d.penalty_clause ? ` • ${d.penalty_clause}` : ''}`
         );
       }
-      if (!newTitulo.trim()) setNewTitulo('PAGAMENTO DE ACORDO');
+
+      // Padrão de nomenclatura do acordo: CLIENTE - BENEFICIÁRIO - PROCESSO - PAGAMENTO DE ACORDO
+      const clientFirst = cleanPartyNameForDeadline(
+        matchedLawsuitFromAi?.client_name || nextDefendant || nextAuthor || ''
+      ).toUpperCase();
+      const counterParty = cleanPartyNameForDeadline(
+        nextBeneficiary && nextBeneficiary.toUpperCase() !== clientFirst
+          ? nextBeneficiary
+          : nextAuthor.toUpperCase() !== clientFirst
+            ? nextAuthor
+            : nextDefendant
+      ).toUpperCase();
+      const autoAcordoTitle = [clientFirst, counterParty, resolvedProc.trim(), 'PAGAMENTO DE ACORDO']
+        .filter(Boolean)
+        .join(' - ');
+      if (autoAcordoTitle) setNewTitulo(autoAcordoTitle);
 
       if (Array.isArray(d.installments) && d.installments.length > 1) {
         setNewAcordoParcelas(
@@ -721,17 +742,41 @@ export default function LawyerDashboard() {
     const matchedLawsuit = lawsuitsList.find((ls) => ls.process_number === newProcesso);
     const resolvedAutor = newAutor.trim() || matchedLawsuit?.active_parties || matchedLawsuit?.client_name || '';
     const resolvedReu = newReu.trim() || matchedLawsuit?.passive_parties || '';
+    const resolvedClientName = matchedLawsuit?.client_name || resolvedReu || resolvedAutor || null;
+
+    const buildAcordoTitleForParcela = (parcelaLabel?: string) => {
+      const trimmedManual = newTitulo.trim();
+      const suffix = parcelaLabel?.trim() ? ` (${parcelaLabel.trim()})` : '';
+      // Se o advogado já tem a nomenclatura completa (com nº do processo ou traços), preserva exatamente como está!
+      if (
+        trimmedManual &&
+        (isAlreadyStandardDeadlineTitle(trimmedManual, newProcesso) ||
+          (trimmedManual.includes(' - ') && trimmedManual.toUpperCase() !== 'PAGAMENTO DE ACORDO'))
+      ) {
+        return suffix && !trimmedManual.endsWith(suffix)
+          ? `${trimmedManual}${suffix}`
+          : trimmedManual;
+      }
+      const clientFirst = cleanPartyNameForDeadline(
+        matchedLawsuit?.client_name || resolvedReu || resolvedAutor
+      ).toUpperCase();
+      const benefOrOther = cleanPartyNameForDeadline(
+        newAcordoBeneficiario.trim() ||
+          (resolvedAutor.toUpperCase() !== clientFirst ? resolvedAutor : resolvedReu)
+      ).toUpperCase();
+      return [
+        clientFirst,
+        benefOrOther && benefOrOther !== clientFirst ? benefOrOther : '',
+        newProcesso.trim(),
+        `PAGAMENTO DE ACORDO${suffix}`,
+      ]
+        .filter(Boolean)
+        .join(' - ');
+    };
 
     const itemsToInsert = hasBatchAcordo
       ? validBatchParcelas.map((p) => {
-          const baseLabel = `PAGAMENTO DE ACORDO (${p.label || 'Parcela'})`;
-          const tituloItem = buildStandardDeadlineTitle({
-            autor: resolvedAutor,
-            reu: resolvedReu,
-            processo: newProcesso,
-            tipoPrazo: baseLabel,
-            fallbackTipo: 'PRAZO',
-          });
+          const tituloItem = buildAcordoTitleForParcela(p.label || 'Parcela');
           const isoDate = newHorario
             ? new Date(`${p.due_date}T${newHorario}:00`).toISOString()
             : new Date(`${p.due_date}T18:00:00`).toISOString();
@@ -762,24 +807,23 @@ export default function LawyerDashboard() {
               protocolo_comprovante_url: null,
               tipo: 'PRAZO' as const,
               horario: newHorario || null,
-              cliente_nome: resolvedAutor || matchedLawsuit?.client_name || null,
+              cliente_nome: resolvedClientName,
               observacoes: serializeDossier(acordoDossier),
             },
           };
         })
       : (() => {
-          const finalTitulo = isAlreadyStandardDeadlineTitle(newTitulo, newProcesso)
-            ? newTitulo.trim()
-            : buildStandardDeadlineTitle({
-                autor: resolvedAutor,
-                reu: resolvedReu,
-                processo: newProcesso,
-                tipoPrazo:
-                  newIsAcordo && newAcordoParcela.trim()
-                    ? `${newTitulo.trim()} (${newAcordoParcela.trim()})`
-                    : newTitulo.trim(),
-                fallbackTipo: newTipoPrazo,
-              });
+          const finalTitulo = newIsAcordo
+            ? buildAcordoTitleForParcela(newAcordoParcela)
+            : isAlreadyStandardDeadlineTitle(newTitulo, newProcesso)
+              ? newTitulo.trim()
+              : buildStandardDeadlineTitle({
+                  autor: resolvedAutor,
+                  reu: resolvedReu,
+                  processo: newProcesso,
+                  tipoPrazo: newTitulo.trim(),
+                  fallbackTipo: newTipoPrazo,
+                });
           const isoDate = newHorario
             ? new Date(`${newDataFatal}T${newHorario}:00`).toISOString()
             : new Date(`${newDataFatal}T18:00:00`).toISOString();
@@ -3658,18 +3702,36 @@ export default function LawyerDashboard() {
                           const nextReu = cleanPartyNameForDeadline(ls?.passive_parties || '');
                           setNewAutor(nextAutor);
                           setNewReu(nextReu);
-                          const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
-                          const tipoLabel = preset?.titlePrefix || (newTitulo.trim() ? inferDeadlineTypeLabel(newTitulo, newTipoPrazo) : '');
-                          if (val && tipoLabel) {
+                          if (newIsAcordo && val) {
+                            const clientFirst = cleanPartyNameForDeadline(ls?.client_name || nextReu || nextAutor).toUpperCase();
+                            const otherParty = cleanPartyNameForDeadline(
+                              newAcordoBeneficiario.trim() ||
+                                (nextAutor.toUpperCase() !== clientFirst ? nextAutor : nextReu)
+                            ).toUpperCase();
                             setNewTitulo(
-                              buildStandardDeadlineTitle({
-                                autor: nextAutor,
-                                reu: nextReu,
-                                processo: val,
-                                tipoPrazo: tipoLabel,
-                                fallbackTipo: newTipoPrazo,
-                              })
+                              [
+                                clientFirst,
+                                otherParty && otherParty !== clientFirst ? otherParty : '',
+                                val,
+                                'PAGAMENTO DE ACORDO',
+                              ]
+                                .filter(Boolean)
+                                .join(' - ')
                             );
+                          } else {
+                            const preset = LEGAL_DEADLINE_PRESETS.find((p) => p.id === newPresetId);
+                            const tipoLabel = preset?.titlePrefix || (newTitulo.trim() ? inferDeadlineTypeLabel(newTitulo, newTipoPrazo) : '');
+                            if (val && tipoLabel) {
+                              setNewTitulo(
+                                buildStandardDeadlineTitle({
+                                  autor: nextAutor,
+                                  reu: nextReu,
+                                  processo: val,
+                                  tipoPrazo: tipoLabel,
+                                  fallbackTipo: newTipoPrazo,
+                                })
+                              );
+                            }
                           }
                         }
                       }}
@@ -3780,7 +3842,11 @@ export default function LawyerDashboard() {
                   <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">
                     {newTipoPrazo === 'AUDIENCIA' ? 'NOMENCLATURA DA AUDIÊNCIA' : 'NOMENCLATURA / TÍTULO DO PRAZO'}
                   </label>
-                  <span className="text-[10px] text-slate-400">Autor - Réu - Processo - Tipo</span>
+                  <span className="text-[10px] text-slate-400">
+                    {newIsAcordo
+                      ? 'Cliente - Beneficiário - Processo - Pagamento de Acordo'
+                      : 'Autor - Réu - Processo - Tipo'}
+                  </span>
                 </div>
                 <textarea 
                   required
