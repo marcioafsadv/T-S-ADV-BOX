@@ -2476,7 +2476,7 @@ export default function LawyerDashboard() {
                     {isSupabaseConfigured ? 'Supabase Ativo' : 'Modo Demo (Mocks)'}
                   </span>
                 </div>
-                <p className="text-sm text-slate-555 dark:text-slate-400">Gerencie a carteira de processos judiciais e vincule-os a clientes cadastrados.</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Gerencie a carteira de processos judiciais e vincule-os a clientes cadastrados.</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Link
@@ -2709,7 +2709,7 @@ export default function LawyerDashboard() {
               {/* Lawsuits Grid */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm text-slate-500 dark:text-slate-400">
-                  <thead className="text-[11px] uppercase tracking-wider bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
+                  <thead className="text-[11px] uppercase tracking-wider bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700/60">
                     <tr>
                       <th className="px-4 py-3.5">NÚMERO DO PROCESSO</th>
                       <th className="px-4 py-3.5">CLIENTE</th>
@@ -2721,7 +2721,7 @@ export default function LawyerDashboard() {
                       <th className="px-4 py-3.5 text-center">AÇÕES</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-850">
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-700/50">
                     {loading ? (
                       <tr>
                         <td colSpan={8} className="px-6 py-8 text-center text-slate-500">
@@ -2747,11 +2747,11 @@ export default function LawyerDashboard() {
                             setShowDetailDrawer(true);
                             fetchDrawerData(lawsuit.id);
                           }}
-                          className="hover:bg-slate-100/60 dark:hover:bg-slate-900/40 transition-all cursor-pointer select-none"
+                          className="hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition-colors cursor-pointer select-none"
                         >
-                          <td className="px-4 py-3.5 font-mono font-semibold text-slate-800 dark:text-slate-150 whitespace-nowrap">
+                          <td className="px-4 py-3.5 font-mono font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
-                              <span className="text-[13px]">{lawsuit.process_number}</span>
+                              <span className="text-[13px] tracking-tight text-slate-900 dark:text-white">{lawsuit.process_number}</span>
                               <button
                                 type="button"
                                 onClick={(e) => handleCopyProcessNumber(e, lawsuit.id, lawsuit.process_number)}
@@ -2759,7 +2759,7 @@ export default function LawyerDashboard() {
                                 className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] font-sans font-semibold transition-all cursor-pointer shrink-0 ${
                                   copiedProcessKey === lawsuit.id
                                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                    : 'text-slate-400 hover:text-[#8c6b39] dark:hover:text-[#e2c690] hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-[#8c6b39] dark:hover:text-[#e2c690] hover:bg-slate-200/70 dark:hover:bg-slate-700'
                                 }`}
                               >
                                 {copiedProcessKey === lawsuit.id ? (
@@ -2773,7 +2773,7 @@ export default function LawyerDashboard() {
                               </button>
                             </div>
                             {formattedDistDate && (
-                              <span className="block font-sans text-[10px] font-medium text-slate-400 mt-0.5">
+                              <span className="block font-sans text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
                                 Dist.: {formattedDistDate}
                               </span>
                             )}
@@ -2826,7 +2826,7 @@ export default function LawyerDashboard() {
                             )}
                           </td>
                           <td className="px-4 py-3.5 max-w-[230px]">
-                            <span className="block text-xs font-semibold text-slate-750 dark:text-slate-200 line-clamp-2" title={lawsuit.court}>
+                            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200 line-clamp-2" title={lawsuit.court}>
                               {lawsuit.court}
                             </span>
                             <span className="block text-[10px] text-slate-400 mt-0.5 truncate" title={lawsuit.comarca}>
@@ -2863,7 +2863,7 @@ export default function LawyerDashboard() {
                                   setEditPassiveParties(lawsuit.passive_parties || '');
                                   setShowEditProcessModal(true);
                                 }}
-                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-655 dark:text-slate-350 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
@@ -2906,7 +2906,7 @@ export default function LawyerDashboard() {
                     {isSupabaseConfigured ? 'Supabase Ativo' : 'Modo Demo (Mocks)'}
                   </span>
                 </div>
-                <p className="text-sm text-slate-555 dark:text-slate-400">Consulte a listagem de clientes integrados à plataforma e verifique os termos da LGPD.</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Consulte a listagem de clientes integrados à plataforma e verifique os termos da LGPD.</p>
               </div>
               
               <button
@@ -3025,7 +3025,7 @@ export default function LawyerDashboard() {
                       <th className="px-6 py-4">AÇÕES</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-850">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {loading ? (
                       <tr>
                         <td colSpan={7} className="px-6 py-8 text-center text-slate-500">
@@ -3044,7 +3044,7 @@ export default function LawyerDashboard() {
                           key={client.id}
                           className="hover:bg-slate-50/50 dark:hover:bg-slate-900/10 transition-colors"
                         >
-                          <td className="px-6 py-4 font-semibold text-slate-800 dark:text-slate-150">
+                          <td className="px-6 py-4 font-semibold text-slate-800 dark:text-slate-100">
                             {client.client_name}
                           </td>
                           <td className="px-6 py-4 font-mono text-slate-700 dark:text-slate-300">
@@ -3058,7 +3058,7 @@ export default function LawyerDashboard() {
                             )}
                           </td>
                           <td className="px-6 py-4">
-                            <span className="block font-semibold text-slate-750 dark:text-slate-200">{client.client_email}</span>
+                            <span className="block font-semibold text-slate-700 dark:text-slate-200">{client.client_email}</span>
                             <span className="block text-[10px] text-slate-400">{client.client_phone}</span>
                           </td>
                           <td className="px-6 py-4">
@@ -3529,13 +3529,13 @@ export default function LawyerDashboard() {
                     placeholder="Ex: 0012345-67.2024.8.19.0001"
                     value={procNumber}
                     onChange={(e) => setProcNumber(e.target.value)}
-                    className="flex-grow px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="flex-grow px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                   <button
                     type="button"
                     onClick={handleSearchCNJ}
                     disabled={isSearchingCNJ}
-                    className="px-3 bg-slate-800 hover:bg-slate-750 text-[#b8975a] border border-[#b8975a]/25 rounded-lg text-xs font-bold transition-all disabled:opacity-50 flex items-center gap-1 cursor-pointer shrink-0"
+                    className="px-3 bg-slate-800 hover:bg-slate-700 text-[#b8975a] border border-[#b8975a]/25 rounded-lg text-xs font-bold transition-all disabled:opacity-50 flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     {isSearchingCNJ ? 'Carregando...' : 'Autopreencher'}
                   </button>
@@ -3770,7 +3770,7 @@ export default function LawyerDashboard() {
                   placeholder="Ex: 3ª Vara Cível de Madureira"
                   value={procCourt}
                   onChange={(e) => setProcCourt(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -3783,7 +3783,7 @@ export default function LawyerDashboard() {
                     placeholder="Ex: Rio de Janeiro / RJ"
                     value={procComarca}
                     onChange={(e) => setProcComarca(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -3793,7 +3793,7 @@ export default function LawyerDashboard() {
                     <select
                       value={procStatus}
                       onChange={(e) => setProcStatus(e.target.value as any)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
                     >
                       <option value="Ativo">Ativo</option>
                       <option value="Suspenso">Suspenso</option>
@@ -3812,7 +3812,7 @@ export default function LawyerDashboard() {
                   placeholder="Ex: Procedimento Comum Cível"
                   value={procClass}
                   onChange={(e) => setProcClass(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -3824,7 +3824,7 @@ export default function LawyerDashboard() {
                     placeholder="Ex: R$ 50.000,00"
                     value={procValueOfCause}
                     onChange={(e) => setProcValueOfCause(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -3834,7 +3834,7 @@ export default function LawyerDashboard() {
                     type="date" 
                     value={procDistributionDate}
                     onChange={(e) => setProcDistributionDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white font-mono"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white font-mono"
                   />
                 </div>
               </div>
@@ -3847,7 +3847,7 @@ export default function LawyerDashboard() {
                     placeholder="Nome do autor"
                     value={procActiveParties}
                     onChange={(e) => setProcActiveParties(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -3858,7 +3858,7 @@ export default function LawyerDashboard() {
                     placeholder="Nome do réu"
                     value={procPassiveParties}
                     onChange={(e) => setProcPassiveParties(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
@@ -3869,7 +3869,7 @@ export default function LawyerDashboard() {
                   <select
                     value={procClientId}
                     onChange={(e) => setProcClientId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
                     required
                   >
                     <option value="">Selecione o proprietário do processo</option>
@@ -3950,7 +3950,7 @@ export default function LawyerDashboard() {
                   placeholder="Ex: Roberto Albuquerque"
                   value={newClientName}
                   onChange={(e) => setNewClientName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -3961,7 +3961,7 @@ export default function LawyerDashboard() {
                     <select
                       value={newClientType}
                       onChange={(e) => setNewClientType(e.target.value as any)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
                     >
                       <option value="individual">Pessoa Física</option>
                       <option value="corporate">Pessoa Jurídica</option>
@@ -3978,7 +3978,7 @@ export default function LawyerDashboard() {
                     placeholder="Ex: 000.000.000-00"
                     value={newClientCpfCnpj}
                     onChange={(e) => setNewClientCpfCnpj(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
@@ -3992,7 +3992,7 @@ export default function LawyerDashboard() {
                     placeholder="cliente@email.com"
                     value={newClientEmail}
                     onChange={(e) => setNewClientEmail(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -4003,7 +4003,7 @@ export default function LawyerDashboard() {
                     placeholder="Ex: (11) 99999-9999"
                     value={newClientPhone}
                     onChange={(e) => setNewClientPhone(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
@@ -4151,7 +4151,7 @@ export default function LawyerDashboard() {
                   <select
                     value={linkedProcessId}
                     onChange={(e) => setLinkedProcessId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
                   >
                     <option value="">Selecione um processo do escritório</option>
                     {lawsuitsList.map((ls) => (
@@ -4232,7 +4232,7 @@ export default function LawyerDashboard() {
                   <select
                     value={oabUf}
                     onChange={(e) => setOabUf(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded bg-white dark:bg-slate-850 border border-slate-250 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white appearance-none font-semibold"
+                    className="w-full px-3 py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white appearance-none font-semibold"
                   >
                     {['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'].map(uf => (
                       <option key={uf} value={uf}>{uf}</option>
@@ -4250,7 +4250,7 @@ export default function LawyerDashboard() {
                   placeholder="Ex: 123456"
                   value={oabNumber}
                   onChange={(e) => setOabNumber(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded bg-white dark:bg-slate-850 border border-slate-250 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-semibold font-mono"
+                  className="w-full px-3 py-1.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-semibold font-mono"
                 />
               </div>
 
@@ -4327,7 +4327,7 @@ export default function LawyerDashboard() {
                           <select
                             value={processoClients[proc.process_number] || '__auto__'}
                             onChange={(e) => setProcessoClients(prev => ({ ...prev, [proc.process_number]: e.target.value }))}
-                            className="w-full px-2 py-1 rounded bg-white dark:bg-slate-850 border border-slate-250 dark:border-slate-800 text-[10px] outline-none text-slate-900 dark:text-white appearance-none"
+                            className="w-full px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-[10px] outline-none text-slate-900 dark:text-white appearance-none"
                           >
                             <option value="__auto__">✨ Cadastrar automático ({(proc.active_parties || 'Polo Ativo').split(',')[0].slice(0, 18)})</option>
                             {clientsList.map((c) => (
@@ -4355,7 +4355,7 @@ export default function LawyerDashboard() {
                   setSelectedProcessos([]);
                   setProcessoClients({});
                 }}
-                className="px-4 py-2 bg-slate-200 dark:bg-slate-850 hover:bg-slate-350 text-slate-700 dark:text-white font-semibold rounded-lg text-xs transition-all"
+                className="px-4 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 text-slate-700 dark:text-white font-semibold rounded-lg text-xs transition-all"
               >
                 Cancelar
               </button>
@@ -4459,7 +4459,7 @@ export default function LawyerDashboard() {
               {isLoadingDrawerData ? (
                 <div className="flex flex-col items-center justify-center h-64 space-y-2">
                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#b8975a]" />
-                  <p className="text-xs text-slate-550 dark:text-slate-450 font-medium">Buscando dados processuais...</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Buscando dados processuais...</p>
                 </div>
               ) : (
                 <>
@@ -4467,19 +4467,19 @@ export default function LawyerDashboard() {
                   {detailActiveTab === 'resumo' && (
                     <div className="space-y-4 bg-transparent">
                       <div className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Capa do Processo</h5>
+                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Capa do Processo</h5>
                         <div className="grid grid-cols-2 gap-3 text-xs">
                           <div>
                             <span className="block text-[10px] text-slate-400 uppercase font-semibold">Tribunal / Vara</span>
-                            <span className="font-semibold text-slate-850 dark:text-slate-150">{selectedLawsuitForDetail.court}</span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.court}</span>
                           </div>
                           <div>
                             <span className="block text-[10px] text-slate-400 uppercase font-semibold">Comarca / Região</span>
-                            <span className="font-semibold text-slate-850 dark:text-slate-150">{selectedLawsuitForDetail.comarca}</span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.comarca}</span>
                           </div>
                           <div>
                             <span className="block text-[10px] text-slate-400 uppercase font-semibold">Classe Processual</span>
-                            <span className="font-semibold text-slate-850 dark:text-slate-150">{selectedLawsuitForDetail.lawsuit_class}</span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.lawsuit_class}</span>
                           </div>
                           <div>
                             <span className="block text-[10px] text-slate-400 uppercase font-semibold">Status do Processo</span>
@@ -4488,22 +4488,22 @@ export default function LawyerDashboard() {
                           {selectedLawsuitForDetail.value_of_cause && (
                             <div>
                               <span className="block text-[10px] text-slate-400 uppercase font-semibold">Valor da Causa</span>
-                              <span className="font-semibold text-slate-850 dark:text-slate-150">{selectedLawsuitForDetail.value_of_cause}</span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.value_of_cause}</span>
                             </div>
                           )}
                           {selectedLawsuitForDetail.distribution_date && (
                             <div>
                               <span className="block text-[10px] text-slate-400 uppercase font-semibold">Data de Distribuição</span>
-                              <span className="font-semibold text-slate-850 dark:text-slate-150">{new Date(selectedLawsuitForDetail.distribution_date + 'T12:00:00').toLocaleDateString('pt-BR')}</span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-100">{new Date(selectedLawsuitForDetail.distribution_date + 'T12:00:00').toLocaleDateString('pt-BR')}</span>
                             </div>
                           )}
                         </div>
                       </div>
 
                       <div className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Partes e Envolvidos</h5>
+                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Partes e Envolvidos</h5>
                         <div className="space-y-2 text-xs">
-                          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-850 pb-2">
+                          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                             <div>
                               <span className="block text-[10px] text-slate-400 uppercase font-semibold">Polo Ativo (Autor)</span>
                               <span className="font-bold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name}</span>
@@ -4549,7 +4549,7 @@ export default function LawyerDashboard() {
                       {/* Form de adicionar prazo (já sincroniza com Prazos & Audiências) */}
                       <form onSubmit={handleAddDrawerDeadline} className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-2.5">
                         <div className="flex items-center justify-between">
-                          <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Adicionar Novo Prazo</h5>
+                          <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Adicionar Novo Prazo</h5>
                           <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                             ✓ Sincroniza com Prazos & Audiências
                           </span>
@@ -4583,7 +4583,7 @@ export default function LawyerDashboard() {
                                 setNewDrawerDeadlineDate(calc.fatalDateKey);
                               }
                             }}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
+                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
                           >
                             <option value="">Selecionar tipo de prazo padrão (cálculo automático em d.ú.)...</option>
                             {LEGAL_DEADLINE_PRESETS.map((preset) => (
@@ -4612,7 +4612,7 @@ export default function LawyerDashboard() {
                                     setNewDrawerDeadlineDate(calc.fatalDateKey);
                                   }
                                 }}
-                                className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                                className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
                               />
                             </div>
                           )}
@@ -4623,7 +4623,7 @@ export default function LawyerDashboard() {
                             placeholder="Descrição do prazo (ex: RECURSO INOMINADO)"
                             value={newDrawerDeadlineDesc}
                             onChange={e => setNewDrawerDeadlineDesc(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                           />
 
                           <div className="grid grid-cols-3 gap-2">
@@ -4632,14 +4632,14 @@ export default function LawyerDashboard() {
                               required
                               value={newDrawerDeadlineDate}
                               onChange={e => setNewDrawerDeadlineDate(e.target.value)}
-                              className="col-span-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                              className="col-span-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                             />
                             <input
                               type="time"
                               value={newDrawerDeadlineTime}
                               onChange={e => setNewDrawerDeadlineTime(e.target.value)}
                               title="Horário (opcional)"
-                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                             />
                           </div>
 
@@ -4647,7 +4647,7 @@ export default function LawyerDashboard() {
                             <select
                               value={newDrawerDeadlinePriority}
                               onChange={e => setNewDrawerDeadlinePriority(e.target.value as any)}
-                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-semibold"
+                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-semibold"
                             >
                               <option value="high">Alta Prioridade</option>
                               <option value="medium">Média Prioridade</option>
@@ -4657,7 +4657,7 @@ export default function LawyerDashboard() {
                             <select
                               value={newDrawerDeadlineLawyer}
                               onChange={e => setNewDrawerDeadlineLawyer(e.target.value)}
-                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
+                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
                             >
                               <option value="">Responsável (opcional)</option>
                               {lawyers.map((l) => (
@@ -4678,7 +4678,7 @@ export default function LawyerDashboard() {
 
                       {/* Lista unificada de prazos do processo */}
                       <div className="space-y-2 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">
+                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
                           Prazos Agendados ({syncedPrazos.length + unsyncedLegacy.length})
                         </h5>
 
@@ -4694,7 +4694,7 @@ export default function LawyerDashboard() {
                               >
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 flex-wrap">
-                                    <p className="font-semibold text-slate-850 dark:text-slate-150">{pf.titulo}</p>
+                                    <p className="font-semibold text-slate-800 dark:text-slate-100">{pf.titulo}</p>
                                     {pf.status === 'CONCLUIDO' && (
                                       <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
                                         Cumprido
@@ -4722,7 +4722,7 @@ export default function LawyerDashboard() {
                             {unsyncedLegacy.map((dl) => (
                               <div key={dl.id} className="flex items-center justify-between gap-2 p-3 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/15 text-xs">
                                 <div className="min-w-0">
-                                  <p className="font-semibold text-slate-850 dark:text-slate-150">{dl.description}</p>
+                                  <p className="font-semibold text-slate-800 dark:text-slate-100">{dl.description}</p>
                                   <p className="text-[10px] text-slate-500 mt-0.5">
                                     Prazo Fatal: <strong>{parseLocalDate(dl.deadline_date).toLocaleDateString('pt-BR')}</strong> • ainda não está na Agenda geral
                                   </p>
@@ -4769,7 +4769,7 @@ export default function LawyerDashboard() {
                         />
                         <button
                           type="submit"
-                          className="px-4 bg-slate-800 hover:bg-slate-750 text-[#b8975a] border border-[#b8975a]/20 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
+                          className="px-4 bg-slate-800 hover:bg-slate-700 text-[#b8975a] border border-[#b8975a]/20 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
                         >
                           Adicionar
                         </button>
@@ -4777,7 +4777,7 @@ export default function LawyerDashboard() {
 
                       {/* Lista de tarefas */}
                       <div className="space-y-2 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Checklist de Tarefas</h5>
+                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Checklist de Tarefas</h5>
                         {drawerTasks.length === 0 ? (
                           <p className="text-xs text-slate-500 py-4 text-center">Nenhuma tarefa pendente para este processo.</p>
                         ) : (
@@ -4785,7 +4785,7 @@ export default function LawyerDashboard() {
                             <div 
                               key={t.id}
                               onClick={() => handleToggleDrawerTask(t.id, t.status)}
-                              className="flex items-center gap-3 p-3 rounded-lg border border-slate-100 dark:border-slate-850 hover:bg-slate-55 dark:hover:bg-slate-900/30 cursor-pointer select-none text-xs transition-all"
+                              className="flex items-center gap-3 p-3 rounded-lg border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30 cursor-pointer select-none text-xs transition-all"
                             >
                               <input 
                                 type="checkbox"
@@ -4794,7 +4794,7 @@ export default function LawyerDashboard() {
                                 className="h-4 w-4 accent-[#b8975a] cursor-pointer"
                               />
                               <span className={`font-medium ${
-                                t.status === 'Concluído' ? 'line-through text-slate-400 dark:text-slate-650' : 'text-slate-800 dark:text-slate-200'
+                                t.status === 'Concluído' ? 'line-through text-slate-400 dark:text-slate-600' : 'text-slate-800 dark:text-slate-200'
                               }`}>
                                 {t.title}
                               </span>
@@ -4810,7 +4810,7 @@ export default function LawyerDashboard() {
                     <div className="space-y-4 bg-transparent">
                       {/* Form de adicionar andamento manual */}
                       <form onSubmit={handleAddDrawerEvent} className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider">Inserir Andamento Manual</h5>
+                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Inserir Andamento Manual</h5>
                         <div className="space-y-2 bg-transparent">
                           <input
                             type="text"
@@ -4818,7 +4818,7 @@ export default function LawyerDashboard() {
                             placeholder="Título do andamento (ex: Despacho publicado)"
                             value={newDrawerEventTitle}
                             onChange={e => setNewDrawerEventTitle(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                           />
                           <textarea
                             required
@@ -4826,7 +4826,7 @@ export default function LawyerDashboard() {
                             placeholder="Descrição simples/leiga do andamento para o cliente..."
                             value={newDrawerEventDesc}
                             onChange={e => setNewDrawerEventDesc(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
                           />
                           <button
                             type="submit"
@@ -4839,9 +4839,9 @@ export default function LawyerDashboard() {
 
                       {/* Timeline de andamentos */}
                       <div className="relative pl-4 border-l border-slate-200 dark:border-slate-800 space-y-6 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-450 uppercase tracking-wider -ml-4 pl-4 bg-white dark:bg-[#151515] pb-2">Linha do Tempo</h5>
+                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider -ml-4 pl-4 bg-white dark:bg-[#151515] pb-2">Linha do Tempo</h5>
                         {drawerEvents.length === 0 ? (
-                          <p className="text-xs text-slate-550 py-4 text-center -ml-4">Nenhuma movimentação registrada.</p>
+                          <p className="text-xs text-slate-500 py-4 text-center -ml-4">Nenhuma movimentação registrada.</p>
                         ) : (
                           drawerEvents.map(ev => (
                             <div key={ev.id} className="relative space-y-1 bg-transparent">
@@ -4850,7 +4850,7 @@ export default function LawyerDashboard() {
                               
                               <div className="text-xs bg-transparent">
                                 <span className="text-[10px] text-[#b8975a] font-bold block">{ev.event_date}</span>
-                                <h6 className="font-bold text-slate-850 dark:text-slate-150">{ev.title}</h6>
+                                <h6 className="font-bold text-slate-800 dark:text-slate-100">{ev.title}</h6>
                                 <p className="text-slate-500 dark:text-slate-400 mt-0.5">{ev.description_leiga}</p>
                               </div>
                             </div>
@@ -4874,7 +4874,7 @@ export default function LawyerDashboard() {
                 setShowEditProcessModal(false);
                 setEditingProcess(null);
               }}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-655 dark:hover:text-white cursor-pointer"
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
@@ -4890,7 +4890,7 @@ export default function LawyerDashboard() {
                   required
                   value={editNumber}
                   onChange={(e) => setEditNumber(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -4901,7 +4901,7 @@ export default function LawyerDashboard() {
                   required
                   value={editCourt}
                   onChange={(e) => setEditCourt(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -4913,7 +4913,7 @@ export default function LawyerDashboard() {
                     required
                     value={editComarca}
                     onChange={(e) => setEditComarca(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -4923,7 +4923,7 @@ export default function LawyerDashboard() {
                     <select
                       value={editStatus}
                       onChange={(e) => setEditStatus(e.target.value as any)}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none font-semibold"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none font-semibold"
                     >
                       <option value="Ativo">Ativo</option>
                       <option value="Suspenso">Suspenso</option>
@@ -4941,7 +4941,7 @@ export default function LawyerDashboard() {
                   required
                   value={editClass}
                   onChange={(e) => setEditClass(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                 />
               </div>
 
@@ -4953,7 +4953,7 @@ export default function LawyerDashboard() {
                     placeholder="Ex: R$ 50.000,00"
                     value={editValueOfCause}
                     onChange={(e) => setEditValueOfCause(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -4963,7 +4963,7 @@ export default function LawyerDashboard() {
                     type="date" 
                     value={editDistributionDate}
                     onChange={(e) => setEditDistributionDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white font-mono"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white font-mono"
                   />
                 </div>
               </div>
@@ -4974,7 +4974,7 @@ export default function LawyerDashboard() {
                     type="text" 
                     value={editActiveParties}
                     onChange={(e) => setEditActiveParties(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
 
@@ -4984,7 +4984,7 @@ export default function LawyerDashboard() {
                     type="text" 
                     value={editPassiveParties}
                     onChange={(e) => setEditPassiveParties(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
@@ -4995,7 +4995,7 @@ export default function LawyerDashboard() {
                   <select
                     value={editClientId}
                     onChange={(e) => setEditClientId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 text-sm outline-none text-slate-900 dark:text-white appearance-none"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm outline-none text-slate-900 dark:text-white appearance-none"
                     required
                   >
                     <option value="">Selecione o proprietário do processo</option>
@@ -5014,7 +5014,7 @@ export default function LawyerDashboard() {
                     setShowEditProcessModal(false);
                     setEditingProcess(null);
                   }}
-                  className="px-4 py-2 bg-slate-200 dark:bg-slate-850 hover:bg-slate-350 text-slate-700 dark:text-white font-semibold rounded-lg text-sm transition-all cursor-pointer"
+                  className="px-4 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 text-slate-700 dark:text-white font-semibold rounded-lg text-sm transition-all cursor-pointer"
                 >
                   Cancelar
                 </button>

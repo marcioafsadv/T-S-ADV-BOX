@@ -193,7 +193,7 @@ export default function LoginPage() {
         </div>
 
         {/* Centered LGPD Notice */}
-        <div className="flex items-center justify-center gap-2 text-slate-450 text-xs z-10 w-full">
+        <div className="flex items-center justify-center gap-2 text-slate-400 text-xs z-10 w-full">
           <ShieldCheck className="h-4.5 w-4.5 text-[#b8975a] shrink-0" />
           <span>Plataforma 100% adequada à Lei Geral de Proteção de Dados (LGPD).</span>
         </div>
@@ -418,7 +418,7 @@ export default function LoginPage() {
           </form>
 
           {/* Footer mobile */}
-          <div className="lg:hidden flex items-center justify-center gap-2 text-slate-550 text-[11px] pt-6 border-t border-slate-900">
+          <div className="lg:hidden flex items-center justify-center gap-2 text-slate-500 text-[11px] pt-6 border-t border-slate-900">
             <ShieldCheck className="h-4 w-4 text-[#b8975a]" />
             <span>Plataforma adequada à LGPD.</span>
           </div>

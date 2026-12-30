@@ -210,7 +210,7 @@ export default function ClientPortal() {
           </div>
           <button
             onClick={() => router.push('/')}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-350 hover:text-white bg-slate-900/60 hover:bg-slate-900 border border-slate-800 rounded-lg transition-all cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-900/60 hover:bg-slate-900 border border-slate-800 rounded-lg transition-all cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span>Sair</span>
@@ -261,7 +261,7 @@ export default function ClientPortal() {
               </div>
 
               {/* Simple Leiga Timeline */}
-              <div className="relative border-l-2 border-slate-250 dark:border-slate-800 ml-4 pl-6 space-y-8">
+              <div className="relative border-l-2 border-slate-200 dark:border-slate-800 ml-4 pl-6 space-y-8">
                 {timelineEvents.map((event) => (
                   <div key={event.id} className="relative">
                     {/* Marker Indicator */}
@@ -270,7 +270,7 @@ export default function ClientPortal() {
                         ? 'bg-emerald-500 text-white h-5 w-5'
                         : event.status === 'current'
                         ? 'bg-[#b8975a] text-white h-5 w-5 animate-pulse'
-                        : 'bg-slate-300 dark:bg-slate-750 text-slate-400 h-5 w-5'
+                        : 'bg-slate-300 dark:bg-slate-700 text-slate-400 h-5 w-5'
                     }`}>
                       {event.status === 'done' && <CheckCircle2 className="h-3 w-3" />}
                     </span>
@@ -287,7 +287,7 @@ export default function ClientPortal() {
                           {event.eventDate}
                         </span>
                       </div>
-                      <p className="text-sm text-slate-600 dark:text-slate-350 leading-relaxed">
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                         {event.descriptionLeiga}
                       </p>
                     </div>
@@ -300,7 +300,7 @@ export default function ClientPortal() {
             <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">Dúvidas sobre o andamento?</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-350">
+                <p className="text-sm text-slate-600 dark:text-slate-300">
                   Fale diretamente com seu advogado responsável pelo WhatsApp ou agende uma chamada.
                 </p>
               </div>
