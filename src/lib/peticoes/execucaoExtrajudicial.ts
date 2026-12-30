@@ -3,6 +3,7 @@ import type { OfficeSettings } from '../types';
 import {
   calculateCivelExecution,
   formatCentsBRL,
+  formatInterestRegimeLabel,
   formatIsoDateBr,
   type CivelCalculationResult,
 } from '../civel/calculatorEngine';
@@ -11,6 +12,7 @@ import {
   type CivelCapitalization,
   type CivelFormState,
   type CivelIndexMode,
+  type CivelInterestRegime,
 } from '../civel/schema';
 import {
   normalizeVaraComarca,
@@ -138,6 +140,7 @@ export interface ExecucaoPetitionFormState {
   monthlyFallbackRatePct: number;
   interestRatePct: number;
   capitalization: CivelCapitalization;
+  interestRegime?: CivelInterestRegime;
 }
 
 export const COSTA_FONSECA_DEFAULT_EXEQUENTE = {
@@ -189,6 +192,7 @@ export function buildDefaultExecucaoFormState(todayIso?: string): ExecucaoPetiti
     monthlyFallbackRatePct: 0,
     interestRatePct: 1.0,
     capitalization: 'simples',
+    interestRegime: 'simples',
   };
 }
 
@@ -316,6 +320,7 @@ export function buildCivelStateFromExecucao(form: ExecucaoPetitionFormState): {
     monthlyFallbackRatePct: form.monthlyFallbackRatePct,
     interestRatePct: form.interestRatePct,
     capitalization: form.capitalization,
+    interestRegime: form.interestRegime,
     applyArt523Fine: false,
     applyArt523Fees: false,
     contractFeePct: 0,
@@ -327,14 +332,15 @@ export function buildCivelStateFromExecucao(form: ExecucaoPetitionFormState): {
 
 export function computeExecucaoCalculation(
   form: ExecucaoPetitionFormState,
-  bcbRates: Record<string, number> = {}
+  bcbRates: Record<string, number> = {},
+  taxaLegalRates: Record<string, number> = {}
 ): {
   civelState: CivelFormState;
   calcResult: CivelCalculationResult;
   usedMinimumWageFloor: boolean;
 } {
   const { civelState, usedMinimumWageFloor } = buildCivelStateFromExecucao(form);
-  const calcResult = calculateCivelExecution(civelState, bcbRates);
+  const calcResult = calculateCivelExecution(civelState, bcbRates, taxaLegalRates);
   return { civelState, calcResult, usedMinimumWageFloor };
 }
 
@@ -374,6 +380,8 @@ function formatLongDatePtBr(iso?: string | null): string {
 
 function formatIndexLabel(form: ExecucaoPetitionFormState): string {
   switch (form.indexMode) {
+    case 'IPCA':
+      return 'IPCA (IBGE / Série Oficial BCB 433)';
     case 'IPCA-E':
       return 'IPCA-E (Série Oficial BCB)';
     case 'INPC':
@@ -538,7 +546,7 @@ export function buildExecucaoPetitionDocument(params: {
         ? `**Piso mínimo contratual de 01 salário-mínimo (${formatCentsBRL(Math.round(form.salarioMinimoReferencia * 100))})**`
         : `**${form.percentualMultaContratual}%**`
     }`,
-    `**Marco Inicial:** ${dataEventoBr} | **Data-Base da Liquidação:** ${formatIsoDateBr(form.dataLiquidacaoIso)} | **Índice:** ${formatIndexLabel(form)} | **Juros:** ${form.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${form.capitalization})`,
+    `**Marco Inicial:** ${dataEventoBr} | **Data-Base da Liquidação:** ${formatIsoDateBr(form.dataLiquidacaoIso)} | **Índice:** ${formatIndexLabel(form)} | **Juros:** ${formatInterestRegimeLabel(form)}`,
   ];
 
   // Pedidos a) a h) com negrito obrigatório nos rótulos, valores, prazos, dispositivos e sistemas
@@ -941,7 +949,7 @@ export function buildExecucaoCalcDocxBlocks(params: {
             ? `Piso contratual mínimo de 01 salário-mínimo (${formatCentsBRL(Math.round(form.salarioMinimoReferencia * 100))})`
             : `${form.percentualMultaContratual}% sobre o valor da causa`
         }`,
-        `**Marco Inicial (Evento/Audiência):** ${dataEventoBr} | **Índice:** ${formatIndexLabel(form)} | **Juros:** ${form.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${form.capitalization})`,
+        `**Marco Inicial (Evento/Audiência):** ${dataEventoBr} | **Índice:** ${formatIndexLabel(form)} | **Juros:** ${formatInterestRegimeLabel(form)}`,
       ],
       rows: calcRows,
       totalLabel: `TOTAL GERAL ATUALIZADO EM ${dataLiqBr}`,
@@ -988,7 +996,7 @@ export function buildExecucaoCalcDocxBlocks(params: {
     },
     {
       type: 'paragraph',
-      markdown: `O presente demonstrativo foi apurado de forma estritamente determinística em centavos inteiros (reconciliação exata **Δ = ${formatCentsBRL(calcResult.reconciliationDeltaCents)}**), incidindo a cláusula penal de **${form.percentualMultaContratual}%** sobre o valor da causa originária (**${valorCausaOrigStr}**), com termo inicial na data do evento/audiência (**${dataEventoBr}**) até **${dataLiqBr}**, correção monetária pelo índice **${formatIndexLabel(form)}** e juros moratórios de **${form.interestRatePct.toFixed(2).replace('.', ',')}% ao mês (${form.capitalization})**.`,
+      markdown: `O presente demonstrativo foi apurado de forma estritamente determinística em centavos inteiros (reconciliação exata **Δ = ${formatCentsBRL(calcResult.reconciliationDeltaCents)}**), incidindo a cláusula penal de **${form.percentualMultaContratual}%** sobre o valor da causa originária (**${valorCausaOrigStr}**), com termo inicial na data do evento/audiência (**${dataEventoBr}**) até **${dataLiqBr}**, correção monetária pelo índice **${formatIndexLabel(form)}** e juros moratórios sob o regime **${formatInterestRegimeLabel(form)}**.`,
     }
   );
 

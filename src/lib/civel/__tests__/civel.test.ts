@@ -12,6 +12,7 @@ import {
   applyPctCents,
   buildCivelPetitionSummary,
   calculateCivelExecution,
+  computeTaxaLegalMonthlyPct,
   computeTextSha256,
   toCents,
 } from '../calculatorEngine';
@@ -424,4 +425,81 @@ test('Relatório PDF pericial inclui timbre, logo, dados do escritório, tabela 
   assert.ok(pdfTail.includes('%%EOF'), 'Deve encerrar com marcador %%EOF');
   assert.ok(pdfBuf.includes(Buffer.from('/DCTDecode', 'latin1')), 'Deve embutir logo JPEG da Torres & Silva');
   assert.ok(pdfBuf.length > 50000, 'PDF deve conter logo + layout vetorial completo');
+});
+
+// ============================================================================
+// 6. TAXA LEGAL — ART. 406 CC / LEI 14.905/2024 + STJ TEMA 1368 (SELIC − IPCA)
+// ============================================================================
+
+test('Taxa Legal (Res. CMN 5.171/24): aplica fórmula (1+SELIC)/(1+IPCA)-1 com piso 0% quando IPCA > SELIC', () => {
+  // SELIC 1,00% e IPCA 0,40% -> (1.01 / 1.004 - 1) * 100 = 0.597610%
+  const tlPos = computeTaxaLegalMonthlyPct(1.0, 0.4);
+  assert.equal(tlPos, 0.59761);
+
+  // Quando IPCA > SELIC, art. 406 § 3º CC fixa piso em 0,00%
+  const tlZero = computeTaxaLegalMonthlyPct(0.5, 0.9);
+  assert.equal(tlZero, 0);
+});
+
+test('Taxa Legal Art. 406/Lei 14.905/24 + STJ Tema 1368 (SELIC − IPCA) com IPCA BCB 433 e reconciliação exata', () => {
+  const state: CivelFormState = {
+    ...buildEmptyCivelFormState('2025-03-31'),
+    label: 'Execução — Taxa Legal Tema 1368',
+    titleType: 'extrajudicial',
+    baseAmount: 10000,
+    correctionStartDate: '2025-01-01',
+    interestStartDate: '2025-01-01',
+    liquidationDate: '2025-03-31',
+    indexMode: 'IPCA',
+    interestRegime: 'taxa_legal_tema_1368',
+    capitalization: 'simples',
+    interestRatePct: 0,
+  };
+
+  const ipcaRates = { '2025-01': 0.16, '2025-02': 1.31, '2025-03': 0.56 };
+  const taxaLegalRates = {
+    '2025-01': computeTaxaLegalMonthlyPct(1.01, 0.16), // 0.848642%
+    '2025-02': computeTaxaLegalMonthlyPct(0.99, 1.31), // 0% (piso legal!)
+    '2025-03': computeTaxaLegalMonthlyPct(0.96, 0.56), // 0.397772%
+  };
+
+  const res = calculateCivelExecution(state, ipcaRates, taxaLegalRates);
+  assert.equal(res.reconciliationDeltaCents, 0);
+  assert.ok(res.correctedPrincipalCents > 1000000);
+  assert.ok(res.interestAmountCents > 0);
+  // Fevereiro teve IPCA > SELIC (piso 0%), então o acumulado deve ser próximo de Jan + Mar (~1.22% em 90 dias)
+  assert.ok(res.interestPct > 1.1 && res.interestPct < 1.3);
+  assert.ok(
+    res.lines.some((l) => l.label.includes('Taxa Legal') && l.label.includes('Tema 1368'))
+  );
+});
+
+test('Taxa Legal Híbrida (Art. 406 CC): 1% a.m. até 29/08/2024 e SELIC − IPCA a partir de 30/08/2024', () => {
+  const state: CivelFormState = {
+    ...buildEmptyCivelFormState('2024-09-30'),
+    label: 'Transição Lei 14.905/24',
+    titleType: 'judicial',
+    baseAmount: 10000,
+    correctionStartDate: '2024-08-01',
+    interestStartDate: '2024-08-01',
+    liquidationDate: '2024-09-30',
+    indexMode: 'IPCA',
+    interestRegime: 'taxa_legal_transicao',
+    capitalization: 'simples',
+    interestRatePct: 1.0,
+  };
+
+  const ipcaRates = { '2024-08': -0.02, '2024-09': 0.44 };
+  const taxaLegalRates = {
+    '2024-08': computeTaxaLegalMonthlyPct(0.87, -0.02), // 0.890178%
+    '2024-09': computeTaxaLegalMonthlyPct(0.84, 0.44),  // 0.398248%
+  };
+
+  const res = calculateCivelExecution(state, ipcaRates, taxaLegalRates);
+  assert.equal(res.reconciliationDeltaCents, 0);
+  // Ago/24 (28 dias a 1% + 2 dias a 0.89% sobre 31 dias ≈ 0.96%) + Set/24 (0.398%) ≈ 1.36%
+  assert.ok(res.interestPct > 1.3 && res.interestPct < 1.45);
+  assert.ok(
+    res.lines.some((l) => l.label.includes('30/08/24'))
+  );
 });

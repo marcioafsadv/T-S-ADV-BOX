@@ -108,10 +108,11 @@ SCHEMA JSON EXATO:
     "confidence": number (0 a 1)
   } | null,
   "indexAndInterest": {
-    "indexMode": "IPCA-E" | "INPC" | "IGP-M" | "SELIC" | "manual" | null,
+    "indexMode": "IPCA" | "IPCA-E" | "INPC" | "IGP-M" | "SELIC" | "manual" | null,
     "monthlyFallbackRatePct": number | null,
     "interestRatePct": number | null,
     "capitalization": "simples" | "composta" | null,
+    "interestRegime": "taxa_legal_tema_1368" | "taxa_legal_transicao" | "simples" | "composta" | null,
     "sourceQuote": "string | null",
     "fileName": "string | null",
     "page": "string | null",

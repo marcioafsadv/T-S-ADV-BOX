@@ -3,11 +3,13 @@ import {
   buildEmptyCivelFormState,
   type CivelFormState,
   type CivelIndexMode,
+  type CivelInterestRegime,
   type CivelTitleType,
 } from '../civel/schema';
 import {
   calculateCivelExecution,
   formatCentsBRL,
+  formatInterestRegimeLabel,
   formatIsoDateBr,
   type CivelCalculationResult,
 } from '../civel/calculatorEngine';
@@ -92,9 +94,13 @@ export const CumprimentoCalcPlanSchema = z.object({
   correctionStartDate: z.string().nullable().optional(),
   interestStartDate: z.string().nullable().optional(),
   liquidationDate: z.string().nullable().optional(),
-  indexMode: z.enum(['IPCA-E', 'INPC', 'IGP-M', 'SELIC', 'manual']).nullable().optional(),
+  indexMode: z.enum(['IPCA', 'IPCA-E', 'INPC', 'IGP-M', 'SELIC', 'manual']).nullable().optional(),
   monthlyFallbackRatePct: z.number().nonnegative().nullable().optional(),
   interestRatePct: z.number().nonnegative().nullable().optional(),
+  interestRegime: z
+    .enum(['taxa_legal_tema_1368', 'taxa_legal_transicao', 'simples', 'composta'])
+    .nullable()
+    .optional(),
   contractualPenaltyPct: z.number().nonnegative().nullable().optional(),
   penaltySubstitutesPrincipal: z.boolean().nullable().optional(),
   moratoryPenaltyPct: z.number().nonnegative().nullable().optional(),
@@ -280,13 +286,23 @@ export function buildCivelStateFromCalcPlan(
     };
   }
 
-  const validIndexModes: CivelIndexMode[] = ['IPCA-E', 'INPC', 'IGP-M', 'SELIC', 'manual'];
+  const validIndexModes: CivelIndexMode[] = ['IPCA', 'IPCA-E', 'INPC', 'IGP-M', 'SELIC', 'manual'];
   const validTitleTypes: CivelTitleType[] = ['judicial', 'extrajudicial', 'contrato_honorarios'];
+  const validRegimes: CivelInterestRegime[] = [
+    'taxa_legal_tema_1368',
+    'taxa_legal_transicao',
+    'simples',
+    'composta',
+  ];
 
   const indexMode: CivelIndexMode =
-    plan.indexMode && validIndexModes.includes(plan.indexMode) ? plan.indexMode : 'IPCA-E';
+    plan.indexMode && validIndexModes.includes(plan.indexMode) ? plan.indexMode : 'IPCA';
   const titleType: CivelTitleType =
     plan.titleType && validTitleTypes.includes(plan.titleType) ? plan.titleType : 'extrajudicial';
+  const interestRegime: CivelInterestRegime =
+    plan.interestRegime && validRegimes.includes(plan.interestRegime)
+      ? plan.interestRegime
+      : 'taxa_legal_tema_1368';
 
   const startCorr = isValidIsoDate(plan.correctionStartDate)
     ? plan.correctionStartDate.trim()
@@ -332,7 +348,8 @@ export function buildCivelStateFromCalcPlan(
         : indexMode === 'SELIC'
           ? 0
           : 1.0,
-    capitalization: 'simples',
+    capitalization: interestRegime === 'composta' ? 'composta' : 'simples',
+    interestRegime,
     payments: Array.isArray(plan.payments)
       ? plan.payments
           .filter((p) => isValidIsoDate(p.date) && p.amount > 0)
@@ -399,11 +416,7 @@ export function buildCalcTableBlock(params: {
   }));
 
   const subtitleLines: string[] = [
-    `Índice de Atualização: **${calcState.indexMode}** | Juros Moratórios: **${
-      calcState.indexMode === 'SELIC'
-        ? 'Embutidos na SELIC (Súmula STJ / EC 113)'
-        : `${calcState.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${calcState.capitalization})`
-    }**`,
+    `Índice de Atualização: **${calcState.indexMode}** | Juros Moratórios: **${formatInterestRegimeLabel(calcState)}**`,
   ];
   if (calcState.correctionStartDate) {
     subtitleLines.push(
@@ -437,6 +450,7 @@ export function buildCumprimentoPetitionDocument(params: {
   includeCalculation: boolean;
   calcState: CivelFormState;
   bcbRates?: Record<string, number>;
+  taxaLegalRates?: Record<string, number>;
   auditHash?: string | null;
   cityLabel?: string;
 }): {
@@ -449,12 +463,15 @@ export function buildCumprimentoPetitionDocument(params: {
     includeCalculation,
     calcState,
     bcbRates = {},
+    taxaLegalRates = {},
     auditHash,
     cityLabel = 'Itu/SP',
   } = params;
 
   const hasValidCalc = includeCalculation && calcState.baseAmount > 0;
-  const calcResult = hasValidCalc ? calculateCivelExecution(calcState, bcbRates) : null;
+  const calcResult = hasValidCalc
+    ? calculateCivelExecution(calcState, bcbRates, taxaLegalRates)
+    : null;
   const totalFormatted = calcResult ? formatCentsBRL(calcResult.totalDueCents) : '';
 
   const replaceTokens = (txt: string): string => {

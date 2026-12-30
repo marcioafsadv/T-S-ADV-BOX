@@ -25,6 +25,7 @@ export async function POST(request: Request) {
     const body = (await request.json()) as Partial<CivelNativePdfOptions> & {
       title?: string;
       bcbRates?: Record<string, number>;
+      taxaLegalRates?: Record<string, number>;
     };
 
     if (!body?.state) {
@@ -35,7 +36,9 @@ export async function POST(request: Request) {
     }
 
     const state = body.state as CivelFormState;
-    const result = body.result || calculateCivelExecution(state, body.bcbRates || {});
+    const result =
+      body.result ||
+      calculateCivelExecution(state, body.bcbRates || {}, body.taxaLegalRates || {});
     const office: OfficeSettings = {
       ...TORRES_SILVA_FULL_CONFIG,
       ...(body.office || {}),

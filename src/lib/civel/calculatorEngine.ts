@@ -1,7 +1,49 @@
 import { parseLocalDate } from '../businessDays';
-import type { CivelFormState } from './schema';
+import type { CivelFormState, CivelInterestRegime } from './schema';
 
 export type Cents = number;
+
+/**
+ * Fórmula oficial da Taxa Legal mensal (Art. 406 CC / Lei nº 14.905/2024 / Res. CMN nº 5.171/2024 / STJ Tema 1368):
+ * Taxa Legal = max(0, ((1 + SELIC_m) / (1 + IPCA_m) - 1) * 100)
+ */
+export function computeTaxaLegalMonthlyPct(selicPct: number, ipcaPct: number): number {
+  if (!Number.isFinite(selicPct) || !Number.isFinite(ipcaPct)) return 0;
+  const factor = (1 + selicPct / 100) / (1 + ipcaPct / 100) - 1;
+  return Math.max(0, Number((factor * 100).toFixed(6)));
+}
+
+export function resolveInterestRegime(
+  state: Pick<CivelFormState, 'interestRegime' | 'capitalization'>
+): CivelInterestRegime {
+  if (state.interestRegime) return state.interestRegime;
+  return state.capitalization === 'composta' ? 'composta' : 'simples';
+}
+
+export function isTaxaLegalRegime(
+  state: Pick<CivelFormState, 'interestRegime' | 'capitalization'>
+): boolean {
+  const regime = resolveInterestRegime(state);
+  return regime === 'taxa_legal_tema_1368' || regime === 'taxa_legal_transicao';
+}
+
+export function formatInterestRegimeLabel(
+  state: Pick<CivelFormState, 'indexMode' | 'interestRegime' | 'capitalization' | 'interestRatePct'>
+): string {
+  if (state.indexMode === 'SELIC') {
+    return 'Embutidos na SELIC (Súmula STJ / EC 113)';
+  }
+  const regime = resolveInterestRegime(state);
+  if (regime === 'taxa_legal_tema_1368') {
+    return 'Taxa Legal — Art. 406 CC / Lei 14.905/24 + STJ Tema 1368 (SELIC − IPCA)';
+  }
+  if (regime === 'taxa_legal_transicao') {
+    return 'Taxa Legal/Art. 406 CC (desde 30/08/2024: SELIC − IPCA; antes 12% ou 6% a.a.)';
+  }
+  return `${state.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${
+    regime === 'composta' ? 'Capitalização Composta' : 'Capitalização Simples'
+  })`;
+}
 
 export function toCents(amount: number): Cents {
   if (!Number.isFinite(amount)) return 0;
@@ -101,6 +143,135 @@ const MONTH_SHORT = [
   'dez',
 ];
 
+function getMonthActiveDaySpan(
+  year: number,
+  monthIndex: number,
+  intStart: Date,
+  refEnd: Date
+): { startDayExclusive: number; endDayInclusive: number; daysInMonth: number } {
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const mStart = new Date(year, monthIndex, 1);
+  const mEnd = new Date(year, monthIndex, daysInMonth);
+
+  if (refEnd <= mStart && (refEnd.getFullYear() < year || refEnd.getMonth() < monthIndex)) {
+    return { startDayExclusive: 0, endDayInclusive: 0, daysInMonth };
+  }
+  if (intStart > mEnd) {
+    return { startDayExclusive: daysInMonth, endDayInclusive: daysInMonth, daysInMonth };
+  }
+
+  const startDayExclusive =
+    intStart.getFullYear() === year && intStart.getMonth() === monthIndex
+      ? intStart.getDate()
+      : intStart < mStart
+        ? 0
+        : daysInMonth;
+
+  const endDayInclusive =
+    refEnd.getFullYear() === year && refEnd.getMonth() === monthIndex
+      ? refEnd.getDate()
+      : refEnd > mEnd
+        ? daysInMonth
+        : 0;
+
+  return { startDayExclusive, endDayInclusive, daysInMonth };
+}
+
+function lookupTaxaLegalPct(
+  key: string,
+  taxaLegalRates: Record<string, number>,
+  sortedKeys: string[]
+): number {
+  if (typeof taxaLegalRates[key] === 'number' && Number.isFinite(taxaLegalRates[key])) {
+    return Math.max(0, taxaLegalRates[key]);
+  }
+  // Para mês corrente ainda não divulgado pelo BCB, usa o último mês oficial publicado disponível
+  for (let i = sortedKeys.length - 1; i >= 0; i--) {
+    if (sortedKeys[i] <= key) {
+      return Math.max(0, taxaLegalRates[sortedKeys[i]] || 0);
+    }
+  }
+  return 0;
+}
+
+/**
+ * Calcula o percentual acumulado de juros moratórios (regime simples, conforme Res. CMN 5.171/2024)
+ * entre intStart e refEnd para os regimes da Taxa Legal:
+ * - taxa_legal_tema_1368: SELIC − IPCA (piso 0% a.m.) em todo o período (STJ Tema 1368 + Lei 14.905/24)
+ * - taxa_legal_transicao: 0,5% a.m. antes de 12/01/2003 (CC/1916); 1,0% a.m. de 12/01/2003 a 29/08/2024 (CC/2002);
+ *   Taxa Legal (SELIC − IPCA) a partir de 30/08/2024 (inclusive, Lei 14.905/2024)
+ */
+function computeTaxaLegalAccumulatedPct(params: {
+  intStart: Date;
+  refEnd: Date;
+  regime: 'taxa_legal_tema_1368' | 'taxa_legal_transicao';
+  taxaLegalRates: Record<string, number>;
+  sortedTaxaLegalKeys: string[];
+}): number {
+  const { intStart, refEnd, regime, taxaLegalRates, sortedTaxaLegalKeys } = params;
+  if (refEnd <= intStart) return 0;
+
+  let totalPct = 0;
+  let y = intStart.getFullYear();
+  let m = intStart.getMonth();
+  const endY = refEnd.getFullYear();
+  const endM = refEnd.getMonth();
+  let guard = 0;
+
+  while ((y < endY || (y === endY && m <= endM)) && guard < 1200) {
+    guard++;
+    const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+    const { startDayExclusive, endDayInclusive, daysInMonth } = getMonthActiveDaySpan(
+      y,
+      m,
+      intStart,
+      refEnd
+    );
+    const activeDays = Math.max(0, endDayInclusive - startDayExclusive);
+
+    if (activeDays > 0 && daysInMonth > 0) {
+      const taxaLegalMes = lookupTaxaLegalPct(key, taxaLegalRates, sortedTaxaLegalKeys);
+
+      if (regime === 'taxa_legal_tema_1368') {
+        totalPct += (taxaLegalMes * activeDays) / daysInMonth;
+      } else {
+        // Regime de transição legal (Dr.Calc / Lei 14.905/24):
+        // - Antes de 12/01/2003: 0,5% a.m. (6% a.a. — CC/1916)
+        // - 12/01/2003 a 29/08/2024: 1,0% a.m. (12% a.a. — CC/2002 + CTN)
+        // - A partir de 30/08/2024 (inclusive): Taxa Legal BCB (SELIC − IPCA)
+        const firstActiveDay = startDayExclusive + 1;
+        const lastActiveDay = endDayInclusive;
+
+        if (y < 2003) {
+          totalPct += (0.5 * activeDays) / daysInMonth;
+        } else if (y === 2003 && m === 0) {
+          // Janeiro/2003: dias 1..11 a 0,5% a.m., dias 12..31 a 1,0% a.m.
+          const oldDays = Math.max(0, Math.min(lastActiveDay, 11) - firstActiveDay + 1);
+          const newDays = Math.max(0, lastActiveDay - Math.max(firstActiveDay, 12) + 1);
+          totalPct += (0.5 * oldDays + 1.0 * newDays) / daysInMonth;
+        } else if (y < 2024 || (y === 2024 && m < 7)) {
+          totalPct += (1.0 * activeDays) / daysInMonth;
+        } else if (y === 2024 && m === 7) {
+          // Agosto/2024: dias 1..29 a 1,0% a.m., dias 30..31 (vigência Lei 14.905/24) à Taxa Legal
+          const preDays = Math.max(0, Math.min(lastActiveDay, 29) - firstActiveDay + 1);
+          const legalDays = Math.max(0, lastActiveDay - Math.max(firstActiveDay, 30) + 1);
+          totalPct += (1.0 * preDays + taxaLegalMes * legalDays) / daysInMonth;
+        } else {
+          totalPct += (taxaLegalMes * activeDays) / daysInMonth;
+        }
+      }
+    }
+
+    m++;
+    if (m > 11) {
+      m = 0;
+      y++;
+    }
+  }
+
+  return totalPct;
+}
+
 function computeCorrectionChain(params: {
   principalCents: Cents;
   startIso: string;
@@ -110,7 +281,9 @@ function computeCorrectionChain(params: {
   monthlyFallbackRatePct: number;
   interestRatePct: number;
   capitalization: CivelFormState['capitalization'];
+  interestRegime: CivelInterestRegime;
   bcbRates: Record<string, number>;
+  taxaLegalRates: Record<string, number>;
 }): {
   factor: number;
   correctedPrincipalCents: Cents;
@@ -128,8 +301,12 @@ function computeCorrectionChain(params: {
     monthlyFallbackRatePct,
     interestRatePct,
     capitalization,
+    interestRegime,
     bcbRates,
+    taxaLegalRates,
   } = params;
+
+  const sortedTaxaLegalKeys = Object.keys(taxaLegalRates).sort();
 
   if (!startIso || !endIso || principalCents <= 0) {
     return {
@@ -165,6 +342,26 @@ function computeCorrectionChain(params: {
   const endMonth = end.getMonth();
   let guard = 0;
 
+  const computeIntPctAt = (refDate: Date): number => {
+    if (indexMode === 'SELIC') return 0;
+    if (interestRegime === 'taxa_legal_tema_1368' || interestRegime === 'taxa_legal_transicao') {
+      return computeTaxaLegalAccumulatedPct({
+        intStart,
+        refEnd: refDate,
+        regime: interestRegime,
+        taxaLegalRates,
+        sortedTaxaLegalKeys,
+      });
+    }
+    const daysInt = Math.max(0, Math.round((refDate.getTime() - intStart.getTime()) / msPerDay));
+    const monthsInt = daysInt / 30;
+    const effectiveRate = Math.max(0, Number(interestRatePct) || 0);
+    const useCompound = interestRegime === 'composta' || capitalization === 'composta';
+    return useCompound && effectiveRate > 0
+      ? (Math.pow(1 + effectiveRate / 100, monthsInt) - 1) * 100
+      : monthsInt * effectiveRate;
+  };
+
   while ((curYear < endYear || (curYear === endYear && curMonth <= endMonth)) && guard < 600) {
     guard++;
     const key = `${curYear}-${String(curMonth + 1).padStart(2, '0')}`;
@@ -192,13 +389,7 @@ function computeCorrectionChain(params: {
     }
 
     const refDate = isLast ? end : new Date(curYear, curMonth + 1, 0);
-    const daysInt = Math.max(0, Math.round((refDate.getTime() - intStart.getTime()) / msPerDay));
-    const monthsInt = daysInt / 30;
-    const effectiveRate = indexMode === 'SELIC' ? 0 : Math.max(0, Number(interestRatePct) || 0);
-    const intPctAccum =
-      capitalization === 'composta' && effectiveRate > 0
-        ? (Math.pow(1 + effectiveRate / 100, monthsInt) - 1) * 100
-        : monthsInt * effectiveRate;
+    const intPctAccum = computeIntPctAt(refDate);
 
     const correctedCents = Math.round(principalCents * factor);
     const intValCents = Math.round((correctedCents * intPctAccum) / 100);
@@ -225,12 +416,7 @@ function computeCorrectionChain(params: {
   const correctedPrincipalCents = Math.round(principalCents * factor);
   const totalDaysInt = Math.max(0, Math.round((end.getTime() - intStart.getTime()) / msPerDay));
   const interestMonths = totalDaysInt / 30;
-  const effectiveInterestRate =
-    indexMode === 'SELIC' ? 0 : Math.max(0, Number(interestRatePct) || 0);
-  const interestPct =
-    capitalization === 'composta' && effectiveInterestRate > 0
-      ? (Math.pow(1 + effectiveInterestRate / 100, interestMonths) - 1) * 100
-      : interestMonths * effectiveInterestRate;
+  const interestPct = computeIntPctAt(end);
   const interestAmountCents = Math.round((correctedPrincipalCents * interestPct) / 100);
 
   return {
@@ -248,7 +434,8 @@ function computeCorrectionChain(params: {
  */
 export function calculateCivelExecution(
   state: CivelFormState,
-  bcbRates: Record<string, number> = {}
+  bcbRates: Record<string, number> = {},
+  taxaLegalRates: Record<string, number> = {}
 ): CivelCalculationResult {
   const baseCents = Math.max(0, toCents(state.baseAmount));
   const subItemsCents = (state.subItems || []).reduce(
@@ -312,6 +499,7 @@ export function calculateCivelExecution(
   }
 
   // 2. Correção monetária e juros sobre o principal efetivo
+  const effectiveInterestRegime = resolveInterestRegime(state);
   const chain = computeCorrectionChain({
     principalCents: effectivePrincipalCents,
     startIso: state.correctionStartDate,
@@ -321,7 +509,9 @@ export function calculateCivelExecution(
     monthlyFallbackRatePct: state.monthlyFallbackRatePct,
     interestRatePct: state.interestRatePct,
     capitalization: state.capitalization,
+    interestRegime: effectiveInterestRegime,
     bcbRates,
+    taxaLegalRates,
   });
 
   const correctionAmountCents = Math.max(0, chain.correctedPrincipalCents - effectivePrincipalCents);
@@ -341,10 +531,16 @@ export function calculateCivelExecution(
   }
 
   if (chain.interestAmountCents > 0) {
+    const jurosLabel =
+      effectiveInterestRegime === 'taxa_legal_tema_1368'
+        ? 'Juros Moratórios — Taxa Legal (Art. 406/Lei 14.905/24 + STJ Tema 1368: SELIC − IPCA)'
+        : effectiveInterestRegime === 'taxa_legal_transicao'
+          ? 'Juros Moratórios — Taxa Legal/Art. 406 CC (desde 30/08/24; antes 12%/6% a.a.)'
+          : `Juros de Mora (${effectiveInterestRegime === 'composta' ? 'Compostos' : 'Simples'} ${state.interestRatePct}% a.m.)`;
     lines.push({
       id: 'juros-mora',
-      label: `Juros de Mora (${state.capitalization === 'composta' ? 'Compostos' : 'Simples'} ${state.interestRatePct}% a.m.)`,
-      formula: `${formatCentsBRL(chain.correctedPrincipalCents)} × ${chain.interestPct.toFixed(2).replace('.', ',')}% (${chain.interestMonths.toFixed(2).replace('.', ',')} meses)`,
+      label: jurosLabel,
+      formula: `${formatCentsBRL(chain.correctedPrincipalCents)} × ${chain.interestPct.toFixed(4).replace('.', ',')}% (${chain.interestMonths.toFixed(2).replace('.', ',')} meses)`,
       referenceDate: `${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} → ${formatIsoDateBr(state.liquidationDate)}`,
       baseCents: chain.correctedPrincipalCents,
       deductionCents: 0,

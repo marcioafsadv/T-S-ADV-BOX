@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 
 const SERIES_MAP: Record<string, number> = {
-  // Índices de correção monetária (% a.m.)
+  // Índices oficiais de correção monetária (% a.m.)
+  IPCA: 433,       // IPCA (IBGE) variação mensal (%) — Art. 389, parágrafo único, CC (Lei 14.905/2024)
   'IPCA-E': 10764, // IPCA-15 / IPCA-E variação mensal (%)
   INPC: 188,       // INPC variação mensal (%)
   'IGP-M': 189,    // IGP-M variação mensal (%)
@@ -23,49 +24,87 @@ function formatBcbDate(isoDate: string): string {
   return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
+async function fetchBcbSeriesMonthly(
+  seriesId: number,
+  dataInicial: string,
+  dataFinal: string
+): Promise<Record<string, number>> {
+  const url = `https://api.bcb.gov.br/dados/serie/bcdata.sgs.${seriesId}/dados?formato=json&dataInicial=${dataInicial}&dataFinal=${dataFinal}`;
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    throw new Error(`API do Banco Central (série ${seriesId}) retornou status ${res.status}.`);
+  }
+  const raw = (await res.json()) as { data: string; valor: string }[];
+  const rates: Record<string, number> = {};
+  (raw || []).forEach((row) => {
+    const parts = String(row.data || '').split('/');
+    if (parts.length === 3) {
+      const key = `${parts[2]}-${parts[1]}`; // YYYY-MM
+      const num = Number(String(row.valor).replace(',', '.'));
+      if (!Number.isNaN(num)) {
+        rates[key] = num;
+      }
+    }
+  });
+  return rates;
+}
+
+/**
+ * Fórmula oficial da Taxa Legal (Art. 406 CC / Lei nº 14.905/2024 / Res. CMN nº 5.171/2024 / STJ Tema 1368):
+ * Taxa Legal mensal = max(0, ((1 + SELIC_m) / (1 + IPCA_m) - 1) * 100)
+ */
+function computeTaxaLegalPct(selicPct: number, ipcaPct: number): number {
+  const factor = (1 + selicPct / 100) / (1 + ipcaPct / 100) - 1;
+  return Math.max(0, Number((factor * 100).toFixed(6)));
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const index = searchParams.get('index') || 'IPCA-E';
-    const start = searchParams.get('start') || '';
-    const end = searchParams.get('end') || '';
+    const start = searchParams.get('start') || searchParams.get('startDate') || '';
+    const end = searchParams.get('end') || searchParams.get('endDate') || '';
+
+    const dataInicial = formatBcbDate(start);
+    const dataFinal = formatBcbDate(end);
+
+    // Série composta oficial: Taxa Legal (Art. 406 CC / Lei 14.905/24 + STJ Tema 1368 = SELIC − IPCA)
+    if (index === 'TAXA_LEGAL') {
+      const [selicRates, ipcaRates] = await Promise.all([
+        fetchBcbSeriesMonthly(SERIES_MAP.SELIC, dataInicial, dataFinal),
+        fetchBcbSeriesMonthly(SERIES_MAP.IPCA, dataInicial, dataFinal),
+      ]);
+
+      const allMonths = Array.from(
+        new Set([...Object.keys(selicRates), ...Object.keys(ipcaRates)])
+      ).sort();
+      const rates: Record<string, number> = {};
+
+      for (const monthKey of allMonths) {
+        if (typeof selicRates[monthKey] === 'number' && typeof ipcaRates[monthKey] === 'number') {
+          rates[monthKey] = computeTaxaLegalPct(selicRates[monthKey], ipcaRates[monthKey]);
+        }
+      }
+
+      return NextResponse.json({
+        index: 'TAXA_LEGAL',
+        seriesId: '4390-433',
+        rates,
+        ipcaRates,
+        selicRates,
+        count: Object.keys(rates).length,
+      });
+    }
 
     const seriesId = SERIES_MAP[index];
     if (!seriesId) {
       return NextResponse.json({ error: 'Índice não suportado.' }, { status: 400 });
     }
 
-    const dataInicial = formatBcbDate(start);
-    const dataFinal = formatBcbDate(end);
-    const url = `https://api.bcb.gov.br/dados/serie/bcdata.sgs.${seriesId}/dados?formato=json&dataInicial=${dataInicial}&dataFinal=${dataFinal}`;
-
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(12000),
-    });
-
-    if (!res.ok) {
-      return NextResponse.json(
-        { error: `API do Banco Central retornou status ${res.status}.` },
-        { status: 502 }
-      );
-    }
-
-    const raw = (await res.json()) as { data: string; valor: string }[];
-    const rates: Record<string, number> = {};
-
-    (raw || []).forEach((row) => {
-      // formato dd/mm/yyyy
-      const parts = String(row.data || '').split('/');
-      if (parts.length === 3) {
-        const key = `${parts[2]}-${parts[1]}`; // YYYY-MM
-        const num = Number(String(row.valor).replace(',', '.'));
-        if (!Number.isNaN(num)) {
-          rates[key] = num;
-        }
-      }
-    });
-
+    const rates = await fetchBcbSeriesMonthly(seriesId, dataInicial, dataFinal);
     return NextResponse.json({ index, seriesId, rates, count: Object.keys(rates).length });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

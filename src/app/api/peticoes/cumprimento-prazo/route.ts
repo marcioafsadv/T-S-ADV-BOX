@@ -181,8 +181,9 @@ REGRAS ABSOLUTAS:
      * \`correctionStartDate\`: data ISO \`YYYY-MM-DD\` do marco inicial de correção (ex.: data do último cálculo nos autos, data da inicial ou data do inadimplemento).
      * \`interestStartDate\`: data ISO \`YYYY-MM-DD\` do marco inicial de juros (se igual à correção, repita).
      * \`liquidationDate\`: data ISO de hoje (informada no contexto).
-     * \`indexMode\`: \`"IPCA-E"\` (ou \`"INPC"\`, \`"IGP-M"\`, \`"SELIC"\`, \`"manual"\` conforme tabela do TJSP/contrato/instrução).
-     * \`interestRatePct\`: taxa mensal de juros (padrão \`1.0\`% a.m., ou \`0\` quando \`SELIC\`).
+     * \`indexMode\`: \`"IPCA"\` (padrão Lei 14.905/2024 — art. 389 CC) ou \`"IPCA-E"\`, \`"INPC"\`, \`"IGP-M"\`, \`"SELIC"\`, \`"manual"\`.
+     * \`interestRegime\`: \`"taxa_legal_tema_1368"\` (Taxa Legal Art. 406/Lei 14.905/24 + STJ Tema 1368: SELIC − IPCA — padrão atual), \`"taxa_legal_transicao"\` (desde 30/08/24; antes 12%/6% a.a.), \`"simples"\` ou \`"composta"\`.
+     * \`interestRatePct\`: taxa mensal de juros (padrão \`1.0\`% a.m. quando fixo; ignorado na Taxa Legal/SELIC).
      * \`applyArt523Fine\` e \`applyArt523Fees\`: \`true\` apenas em cumprimento de sentença art. 523 § 1º CPC.
      * \`courtCosts\`: custas/despesas comprovadas ou taxa SISBAJUD/diligência a incluir no cálculo (0 se não informada).
      * \`payments\`: pagamentos/bloqueios parciais comprovados nos autos (\`[{ date: "YYYY-MM-DD", amount: 500, description: "..." }]\`).
@@ -216,9 +217,10 @@ SCHEMA JSON EXATO:
     "correctionStartDate": "YYYY-MM-DD | null",
     "interestStartDate": "YYYY-MM-DD | null",
     "liquidationDate": "YYYY-MM-DD | null",
-    "indexMode": "IPCA-E" | "INPC" | "IGP-M" | "SELIC" | "manual",
+    "indexMode": "IPCA" | "IPCA-E" | "INPC" | "IGP-M" | "SELIC" | "manual",
     "monthlyFallbackRatePct": number,
     "interestRatePct": number,
+    "interestRegime": "taxa_legal_tema_1368" | "taxa_legal_transicao" | "simples" | "composta",
     "contractualPenaltyPct": number,
     "penaltySubstitutesPrincipal": boolean,
     "moratoryPenaltyPct": number,

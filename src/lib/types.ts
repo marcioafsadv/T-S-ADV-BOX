@@ -320,7 +320,7 @@ export interface CalculationParams {
   principal: number;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
-  indexMode: 'manual' | 'IPCA-E' | 'INPC' | 'IGP-M' | 'SELIC';
+  indexMode: 'manual' | 'IPCA' | 'IPCA-E' | 'INPC' | 'IGP-M' | 'SELIC';
   monthlyRatePct: number;
   interestRatePct: number;
   interestStartDate: string; // YYYY-MM-DD

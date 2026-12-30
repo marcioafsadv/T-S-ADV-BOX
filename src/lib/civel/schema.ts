@@ -1,8 +1,13 @@
 import { z } from 'zod';
 
 export type CivelTitleType = 'judicial' | 'extrajudicial' | 'contrato_honorarios';
-export type CivelIndexMode = 'IPCA-E' | 'INPC' | 'IGP-M' | 'SELIC' | 'manual';
+export type CivelIndexMode = 'IPCA' | 'IPCA-E' | 'INPC' | 'IGP-M' | 'SELIC' | 'manual';
 export type CivelCapitalization = 'simples' | 'composta';
+export type CivelInterestRegime =
+  | 'taxa_legal_tema_1368'
+  | 'taxa_legal_transicao'
+  | 'simples'
+  | 'composta';
 export type CivelPenaltyBaseMode =
   | 'valor_base_causa'
   | 'principal_corrigido'
@@ -48,6 +53,8 @@ export interface CivelFormState {
   monthlyFallbackRatePct: number;
   interestRatePct: number;
   capitalization: CivelCapitalization;
+  /** Regime de juros moratórios (compatível com Dr.Calc): Taxa Legal Art. 406/Lei 14.905/24 + STJ Tema 1368 (SELIC − IPCA), Transição 30/08/2024 ou fixos simples/compostos */
+  interestRegime?: CivelInterestRegime;
 
   // Seção D — Abatimentos e Pagamentos
   payments: CivelPartialPayment[];
@@ -83,6 +90,7 @@ export function buildEmptyCivelFormState(todayIso?: string): CivelFormState {
     monthlyFallbackRatePct: 0,
     interestRatePct: 1.0,
     capitalization: 'simples',
+    interestRegime: 'simples',
 
     payments: [],
 
@@ -166,10 +174,14 @@ export const CivelCopilotPlanSchema = z.object({
     .nullable()
     .optional(),
   indexAndInterest: CitationMetaSchema.extend({
-    indexMode: z.enum(['IPCA-E', 'INPC', 'IGP-M', 'SELIC', 'manual']).nullable().optional(),
+    indexMode: z.enum(['IPCA', 'IPCA-E', 'INPC', 'IGP-M', 'SELIC', 'manual']).nullable().optional(),
     monthlyFallbackRatePct: z.number().min(0).max(50).nullable().optional(),
     interestRatePct: z.number().min(0).max(50).nullable().optional(),
     capitalization: z.enum(['simples', 'composta']).nullable().optional(),
+    interestRegime: z
+      .enum(['taxa_legal_tema_1368', 'taxa_legal_transicao', 'simples', 'composta'])
+      .nullable()
+      .optional(),
   })
     .nullable()
     .optional(),
@@ -322,7 +334,22 @@ export function applyCopilotPlanToCivelState(
     }
     if (plan.indexAndInterest.capitalization) {
       nextState.capitalization = plan.indexAndInterest.capitalization;
+      if (!plan.indexAndInterest.interestRegime) {
+        nextState.interestRegime = plan.indexAndInterest.capitalization;
+      }
       mark('capitalization', c);
+    }
+    if (plan.indexAndInterest.interestRegime) {
+      nextState.interestRegime = plan.indexAndInterest.interestRegime;
+      if (
+        plan.indexAndInterest.interestRegime === 'simples' ||
+        plan.indexAndInterest.interestRegime === 'composta'
+      ) {
+        nextState.capitalization = plan.indexAndInterest.interestRegime;
+      } else {
+        nextState.capitalization = 'simples';
+      }
+      mark('interestRegime', c);
     }
   }
 

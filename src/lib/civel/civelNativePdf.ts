@@ -4,7 +4,9 @@ import type { OfficeSettings } from '../types';
 import type { CivelFormState } from './schema';
 import {
   formatCentsBRL,
+  formatInterestRegimeLabel,
   formatIsoDateBr,
+  resolveInterestRegime,
   type CivelCalculationResult,
 } from './calculatorEngine';
 
@@ -255,6 +257,8 @@ function getTitleTypeMeta(titleType: CivelFormState['titleType']): {
 
 function getIndexDescription(state: CivelFormState): string {
   switch (state.indexMode) {
+    case 'IPCA':
+      return 'IPCA (IBGE / Série Oficial BCB nº 433 — Art. 389 CC / Lei 14.905/24)';
     case 'IPCA-E':
       return 'IPCA-E (IBGE / Série Oficial BCB nº 10764)';
     case 'INPC':
@@ -826,7 +830,7 @@ export function generateCivelNativePdfBuffer(options: CivelNativePdfOptions): Bu
     y,
     pColW,
     'Juros de Mora / Regime',
-    `${state.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${state.capitalization === 'composta' ? 'Compostos' : 'Simples'})`
+    formatInterestRegimeLabel(state)
   );
   y += pBoxH + 14;
 
@@ -1102,12 +1106,22 @@ export function generateCivelNativePdfBuffer(options: CivelNativePdfOptions): Bu
     'Critérios Jurídicos, Premissas e Rastreabilidade Pericial'
   );
 
+  const effRegime = resolveInterestRegime(state);
+  const nativeInterestCriterion =
+    state.indexMode === 'SELIC'
+      ? 'Juros moratórios: já englobados pela Taxa SELIC.'
+      : effRegime === 'taxa_legal_tema_1368'
+        ? `Juros moratórios: Taxa Legal — Art. 406 CC / Lei 14.905/24 + STJ Tema 1368 (SELIC - IPCA, Res. CMN 5.171/24), de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses -> ${result.interestPct.toFixed(4).replace('.', ',')}%).`
+        : effRegime === 'taxa_legal_transicao'
+          ? `Juros moratórios: Taxa Legal Híbrida (Art. 406 CC / Lei 14.905/24: 6% a.a. antes de 12/01/03; 12% a.a. até 29/08/24; SELIC - IPCA desde 30/08/24), de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses -> ${result.interestPct.toFixed(4).replace('.', ',')}%).`
+          : state.interestRatePct > 0
+            ? `Juros moratórios: ${state.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${state.capitalization === 'composta' ? 'compostos' : 'simples — art. 406 CC'}), de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses -> ${result.interestPct.toFixed(2).replace('.', ',')}%).`
+            : 'Juros moratórios: 0,00% a.m.';
+
   const criteriaItems: string[] = [
     `Critério aritmético determinístico em centavos inteiros, sem resíduo de arredondamento (Delta de reconciliação = ${formatCentsBRL(result.reconciliationDeltaCents)}).`,
     `Atualização monetária: ${indexDesc}, de ${formatIsoDateBr(state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (fator ${result.correctionFactor.toFixed(6).replace('.', ',')} | variação ${result.correctionPct >= 0 ? '+' : ''}${result.correctionPct.toFixed(2).replace('.', ',')}%).`,
-    state.interestRatePct > 0
-      ? `Juros moratórios: ${state.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${state.capitalization === 'composta' ? 'compostos' : 'simples — art. 406 CC'}), de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses -> ${result.interestPct.toFixed(2).replace('.', ',')}%).`
-      : 'Juros moratórios: 0,00% a.m. (ou já englobados pela Taxa SELIC).',
+    nativeInterestCriterion,
   ];
   for (const a of assumptions) {
     if (a?.trim()) criteriaItems.push(a.trim());

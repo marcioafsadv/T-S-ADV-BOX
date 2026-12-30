@@ -39,6 +39,7 @@ import {
   type CivelFieldOrigin,
   type CivelFormState,
   type CivelIndexMode,
+  type CivelInterestRegime,
   type CivelPenaltyBaseMode,
   type CivelTitleType,
 } from '@/lib/civel/schema';
@@ -48,6 +49,8 @@ import {
   computeTextSha256,
   formatCentsBRL,
   formatIsoDateBr,
+  isTaxaLegalRegime,
+  resolveInterestRegime,
 } from '@/lib/civel/calculatorEngine';
 import type { CalculationParams, CalculationRecord } from '@/lib/types';
 
@@ -131,6 +134,7 @@ export default function CalculadoraAtualizacao({
 
   // BCB
   const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
+  const [taxaLegalRates, setTaxaLegalRates] = useState<Record<string, number>>({});
   const [loadingBcb, setLoadingBcb] = useState(false);
   const [bcbStatusMsg, setBcbStatusMsg] = useState('');
 
@@ -167,6 +171,7 @@ export default function CalculadoraAtualizacao({
     setState(buildEmptyCivelFormState());
     setFieldOrigins({});
     setBcbRates({});
+    setTaxaLegalRates({});
     setBcbStatusMsg('');
     setChatMessages([]);
     setAssumptions([]);
@@ -235,6 +240,46 @@ export default function CalculadoraAtualizacao({
     };
   }, [initialCalculoId]);
 
+  const handleFetchTaxaLegal = async (
+    startOverride?: string,
+    endOverride?: string,
+    alsoPopulateIpca = false
+  ) => {
+    const startDate = startOverride ?? state.interestStartDate ?? state.correctionStartDate;
+    const endDate = endOverride ?? state.liquidationDate;
+    if (!startDate || !endDate) {
+      setBcbStatusMsg(
+        'Informe a data inicial de juros e a data de liquidação para consultar a Taxa Legal (SELIC − IPCA) no Banco Central.'
+      );
+      return;
+    }
+    setLoadingBcb(true);
+    try {
+      const res = await fetch(
+        `/api/bcb/indices?index=TAXA_LEGAL&start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}`
+      );
+      const data = (await res.json()) as {
+        rates?: Record<string, number>;
+        ipcaRates?: Record<string, number>;
+        count?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Erro ao buscar Taxa Legal no BCB.');
+      setTaxaLegalRates(data.rates || {});
+      if (alsoPopulateIpca && data.ipcaRates) {
+        setBcbRates(data.ipcaRates);
+      }
+      setBcbStatusMsg(
+        `Taxa Legal BCB (SELIC − IPCA · Res. CMN 5.171/24) carregada (${data.count || 0} competências).`
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBcbStatusMsg(`Aviso BCB (Taxa Legal): ${msg}`);
+    } finally {
+      setLoadingBcb(false);
+    }
+  };
+
   const handleFetchBcb = async (
     indexName: CivelIndexMode,
     startOverride?: string,
@@ -242,9 +287,14 @@ export default function CalculadoraAtualizacao({
   ) => {
     const startDate = startOverride ?? state.correctionStartDate;
     const endDate = endOverride ?? state.liquidationDate;
+    const needsTaxaLegal = isTaxaLegalRegime(state);
     if (indexName === 'manual') {
       setBcbRates({});
-      setBcbStatusMsg('');
+      if (needsTaxaLegal && startDate && endDate) {
+        await handleFetchTaxaLegal(state.interestStartDate || startDate, endDate, false);
+      } else {
+        setBcbStatusMsg('');
+      }
       return;
     }
     if (!startDate || !endDate) {
@@ -254,15 +304,39 @@ export default function CalculadoraAtualizacao({
     setLoadingBcb(true);
     setBcbStatusMsg('');
     try {
-      const res = await fetch(
-        `/api/bcb/indices?index=${encodeURIComponent(indexName)}&start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}`
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao buscar índices.');
-      setBcbRates(data.rates || {});
-      setBcbStatusMsg(
-        `${data.count || 0} competências oficiais de ${indexName} carregadas do Banco Central.`
-      );
+      if (needsTaxaLegal && indexName === 'IPCA') {
+        const res = await fetch(
+          `/api/bcb/indices?index=TAXA_LEGAL&start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}`
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Erro ao buscar IPCA + Taxa Legal.');
+        setBcbRates(data.ipcaRates || {});
+        setTaxaLegalRates(data.rates || {});
+        setBcbStatusMsg(
+          `IPCA (BCB 433) + Taxa Legal (SELIC − IPCA) carregados (${data.count || 0} competências).`
+        );
+      } else {
+        const res = await fetch(
+          `/api/bcb/indices?index=${encodeURIComponent(indexName)}&start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}`
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Erro ao buscar índices.');
+        setBcbRates(data.rates || {});
+        if (needsTaxaLegal) {
+          const tlRes = await fetch(
+            `/api/bcb/indices?index=TAXA_LEGAL&start=${encodeURIComponent(state.interestStartDate || startDate)}&end=${encodeURIComponent(endDate)}`
+          );
+          const tlData = await tlRes.json().catch(() => ({}));
+          if (tlRes.ok && tlData.rates) setTaxaLegalRates(tlData.rates);
+          setBcbStatusMsg(
+            `${data.count || 0} competências de ${indexName} + Taxa Legal (SELIC − IPCA) carregadas do BCB.`
+          );
+        } else {
+          setBcbStatusMsg(
+            `${data.count || 0} competências oficiais de ${indexName} carregadas do Banco Central.`
+          );
+        }
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setBcbStatusMsg(`Aviso BCB: ${msg} — mantendo taxa fallback.`);
@@ -272,7 +346,10 @@ export default function CalculadoraAtualizacao({
   };
 
   // Motor determinístico (centavos inteiros)
-  const result = useMemo(() => calculateCivelExecution(state, bcbRates), [state, bcbRates]);
+  const result = useMemo(
+    () => calculateCivelExecution(state, bcbRates, taxaLegalRates),
+    [state, bcbRates, taxaLegalRates]
+  );
 
   const chatInstructionsLog = useMemo(
     () => chatMessages.filter((m) => m.role === 'user').map((m) => m.text),
@@ -931,18 +1008,19 @@ export default function CalculadoraAtualizacao({
                       className="flex-1 px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                     >
                       <option value="manual">Manual (% fixa a.m.)</option>
+                      <option value="IPCA">IPCA (IBGE / BCB 433 — Lei 14.905/24)</option>
                       <option value="IPCA-E">IPCA-E (Série Oficial BCB)</option>
                       <option value="INPC">INPC (Série Oficial BCB)</option>
                       <option value="IGP-M">IGP-M (Série Oficial BCB)</option>
                       <option value="SELIC">SELIC (BCB — engloba juros)</option>
                     </select>
-                    {state.indexMode !== 'manual' && (
+                    {(state.indexMode !== 'manual' || isTaxaLegalRegime(state)) && (
                       <button
                         type="button"
                         disabled={loadingBcb}
                         onClick={() => void handleFetchBcb(state.indexMode)}
                         className="px-2.5 py-2 rounded-lg bg-slate-900 text-[#e2c690] text-xs font-bold cursor-pointer disabled:opacity-50"
-                        title="Atualizar série oficial do Banco Central"
+                        title="Atualizar séries oficiais do Banco Central"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${loadingBcb ? 'animate-spin' : ''}`} />
                       </button>
@@ -951,10 +1029,111 @@ export default function CalculadoraAtualizacao({
                   {bcbStatusMsg && <p className="text-[10px] text-slate-500 mt-1">{bcbStatusMsg}</p>}
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                {/* Tipo dos Juros Moratórios (Padrão Dr.Calc / Lei 14.905/24 / STJ Tema 1368) */}
+                <div className="space-y-2 p-3 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      Tipo dos Juros Moratórios
+                    </label>
+                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]">
+                      Lei 14.905/24 · Tema 1368
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {(
+                      [
+                        {
+                          id: 'taxa_legal_tema_1368' as CivelInterestRegime,
+                          label: 'Taxa Legal — Art. 406/Lei 14.905/24 + STJ Tema 1368 (SELIC − IPCA)',
+                          hint: 'Aplica a Taxa Legal BCB (SELIC deduzida do IPCA, piso 0% a.m., regime simples) em todo o período.',
+                        },
+                        {
+                          id: 'taxa_legal_transicao' as CivelInterestRegime,
+                          label: 'Taxa Legal/Art. 406 CC: a partir de 30/08/24; antes 12% ou 6% a.a.',
+                          hint: '6% a.a. antes de 12/01/2003 (CC/1916); 12% a.a. até 29/08/2024 (CC/2002); SELIC − IPCA desde 30/08/2024.',
+                        },
+                        {
+                          id: 'simples' as CivelInterestRegime,
+                          label: 'Capitalização simples (% fixa a.m.)',
+                          hint: 'Taxa fixa mensal informada abaixo (ex.: 1,00% a.m.) em juros simples.',
+                        },
+                        {
+                          id: 'composta' as CivelInterestRegime,
+                          label: 'Capitalização composta (% fixa a.m.)',
+                          hint: 'Taxa fixa mensal capitalizada mês a mês.',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const activeRegime = resolveInterestRegime(state);
+                      const checked = activeRegime === opt.id;
+                      const isTl =
+                        opt.id === 'taxa_legal_tema_1368' || opt.id === 'taxa_legal_transicao';
+                      return (
+                        <label
+                          key={opt.id}
+                          className={`flex items-start gap-2 p-2 rounded-lg border text-xs cursor-pointer transition-all ${
+                            checked
+                              ? 'bg-[#0f172a] text-white border-[#b8975a] shadow-xs'
+                              : 'bg-white dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#b8975a]/60'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="civel-interest-regime"
+                            checked={checked}
+                            onChange={() => {
+                              const nextCap = opt.id === 'composta' ? 'composta' : 'simples';
+                              const shouldSwitchToIpca =
+                                isTl && (state.indexMode === 'SELIC' || state.indexMode === 'manual');
+                              const nextIndexMode: CivelIndexMode = shouldSwitchToIpca
+                                ? 'IPCA'
+                                : state.indexMode;
+                              setState((prev) => ({
+                                ...prev,
+                                interestRegime: opt.id,
+                                capitalization: nextCap,
+                                indexMode: nextIndexMode,
+                              }));
+                              setFieldOrigins((prev) => ({
+                                ...prev,
+                                interestRegime: 'manual',
+                                ...(shouldSwitchToIpca ? { indexMode: 'manual' } : {}),
+                              }));
+                              if (isTl) {
+                                const sDate =
+                                  state.interestStartDate || state.correctionStartDate;
+                                if (sDate && state.liquidationDate) {
+                                  void handleFetchTaxaLegal(
+                                    sDate,
+                                    state.liquidationDate,
+                                    nextIndexMode === 'IPCA'
+                                  );
+                                }
+                              }
+                            }}
+                            className="mt-0.5 accent-[#b8975a]"
+                          />
+                          <div className="min-w-0">
+                            <span className="block font-bold leading-snug">{opt.label}</span>
+                            <span
+                              className={`block text-[10px] mt-0.5 ${
+                                checked ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {opt.hint}
+                            </span>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                      Taxa Fallback (% a.m.)
+                      Taxa Fallback Correção (% a.m.)
                     </label>
                     <input
                       type="number"
@@ -968,33 +1147,26 @@ export default function CalculadoraAtualizacao({
                   </div>
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-[10px] font-semibold text-slate-500">Juros (% a.m.)</label>
+                      <label className="text-[10px] font-semibold text-slate-500">
+                        {isTaxaLegalRegime(state)
+                          ? 'Juros (Automático BCB)'
+                          : 'Juros Fixos (% a.m.)'}
+                      </label>
                       <OriginBadge origin={fieldOrigins.interestRatePct} />
                     </div>
                     <input
                       type="number"
                       step="0.05"
                       min="0"
-                      disabled={state.indexMode === 'SELIC'}
-                      value={state.indexMode === 'SELIC' ? 0 : state.interestRatePct}
+                      disabled={state.indexMode === 'SELIC' || isTaxaLegalRegime(state)}
+                      value={
+                        state.indexMode === 'SELIC' || isTaxaLegalRegime(state)
+                          ? 0
+                          : state.interestRatePct
+                      }
                       onChange={(e) => patchField('interestRatePct', Number(e.target.value) || 0)}
                       className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 disabled:opacity-50"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                      Capitalização
-                    </label>
-                    <select
-                      value={state.capitalization}
-                      onChange={(e) =>
-                        patchField('capitalization', e.target.value as 'simples' | 'composta')
-                      }
-                      className="w-full px-2 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                    >
-                      <option value="simples">Simples</option>
-                      <option value="composta">Composta</option>
-                    </select>
                   </div>
                 </div>
               </div>

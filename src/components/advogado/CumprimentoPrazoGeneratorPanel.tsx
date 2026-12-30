@@ -45,11 +45,14 @@ import {
   buildEmptyCivelFormState,
   type CivelFormState,
   type CivelIndexMode,
+  type CivelInterestRegime,
 } from '@/lib/civel/schema';
 import {
   computeTextSha256,
   formatCentsBRL,
   formatIsoDateBr,
+  isTaxaLegalRegime,
+  resolveInterestRegime,
 } from '@/lib/civel/calculatorEngine';
 import { openCivelPdfReport } from '@/lib/civel/civelPdfReport';
 import { parseInlineMarkdown, type PetitionDocBlock } from '@/lib/peticoes/documentAst';
@@ -203,6 +206,7 @@ export default function CumprimentoPrazoGeneratorPanel({
   const [includeCalculation, setIncludeCalculation] = useState(false);
   const [calcState, setCalcState] = useState<CivelFormState>(() => buildEmptyCivelFormState());
   const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
+  const [taxaLegalRates, setTaxaLegalRates] = useState<Record<string, number>>({});
   const [loadingBcb, setLoadingBcb] = useState(false);
   const [newPayDate, setNewPayDate] = useState('');
   const [newPayAmount, setNewPayAmount] = useState('');
@@ -383,20 +387,50 @@ export default function CumprimentoPrazoGeneratorPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDeadline?.id, selectedGedBundle.files.length]);
 
-  // Busca índices oficiais do Banco Central (BCB) quando o cálculo está habilitado e há data inicial
-  const fetchBcbRates = async (indexMode: CivelIndexMode, startDate: string, endDate: string) => {
-    if (indexMode === 'manual' || !startDate || !endDate) return;
+  // Busca índices oficiais do Banco Central (BCB) — incluindo IPCA (433) e Taxa Legal (SELIC − IPCA)
+  const fetchBcbRates = async (
+    indexMode: CivelIndexMode,
+    startDate: string,
+    endDate: string,
+    regimeOverride?: CivelInterestRegime
+  ) => {
+    const effRegime = regimeOverride ?? resolveInterestRegime(calcState);
+    const wantsTaxaLegal =
+      effRegime === 'taxa_legal_tema_1368' || effRegime === 'taxa_legal_transicao';
+    if ((indexMode === 'manual' && !wantsTaxaLegal) || !startDate || !endDate) return;
     setLoadingBcb(true);
     try {
-      const qs = new URLSearchParams({
-        index: indexMode,
-        startDate,
-        endDate,
-      });
-      const res = await fetch(`/api/bcb/indices?${qs.toString()}`);
-      if (!res.ok) return;
-      const json = (await res.json()) as { rates?: Record<string, number> };
-      if (json.rates) setBcbRates(json.rates);
+      if (wantsTaxaLegal && indexMode === 'IPCA') {
+        const qs = new URLSearchParams({ index: 'TAXA_LEGAL', start: startDate, end: endDate });
+        const res = await fetch(`/api/bcb/indices?${qs.toString()}`);
+        if (res.ok) {
+          const json = (await res.json()) as {
+            rates?: Record<string, number>;
+            ipcaRates?: Record<string, number>;
+          };
+          if (json.rates) setTaxaLegalRates(json.rates);
+          if (json.ipcaRates) setBcbRates(json.ipcaRates);
+        }
+        return;
+      }
+
+      if (indexMode !== 'manual') {
+        const qs = new URLSearchParams({ index: indexMode, start: startDate, end: endDate });
+        const res = await fetch(`/api/bcb/indices?${qs.toString()}`);
+        if (res.ok) {
+          const json = (await res.json()) as { rates?: Record<string, number> };
+          if (json.rates) setBcbRates(json.rates);
+        }
+      }
+
+      if (wantsTaxaLegal) {
+        const qsTl = new URLSearchParams({ index: 'TAXA_LEGAL', start: startDate, end: endDate });
+        const resTl = await fetch(`/api/bcb/indices?${qsTl.toString()}`);
+        if (resTl.ok) {
+          const jsonTl = (await resTl.json()) as { rates?: Record<string, number> };
+          if (jsonTl.rates) setTaxaLegalRates(jsonTl.rates);
+        }
+      }
     } catch {
       // mantém fallback manual se BCB indisponível
     } finally {
@@ -405,10 +439,12 @@ export default function CumprimentoPrazoGeneratorPanel({
   };
 
   useEffect(() => {
+    const wantsTl = isTaxaLegalRegime(calcState);
+    const startRef = calcState.correctionStartDate || calcState.interestStartDate;
     if (
       !includeCalculation ||
-      calcState.indexMode === 'manual' ||
-      !calcState.correctionStartDate ||
+      (calcState.indexMode === 'manual' && !wantsTl) ||
+      !startRef ||
       !calcState.liquidationDate
     ) {
       return;
@@ -416,15 +452,19 @@ export default function CumprimentoPrazoGeneratorPanel({
     const timer = setTimeout(() => {
       void fetchBcbRates(
         calcState.indexMode,
-        calcState.correctionStartDate,
-        calcState.liquidationDate
+        startRef,
+        calcState.liquidationDate,
+        resolveInterestRegime(calcState)
       );
     }, 0);
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     includeCalculation,
     calcState.indexMode,
+    calcState.interestRegime,
     calcState.correctionStartDate,
+    calcState.interestStartDate,
     calcState.liquidationDate,
   ]);
 
@@ -439,6 +479,7 @@ export default function CumprimentoPrazoGeneratorPanel({
       includeCalculation,
       calcState,
       bcbRates,
+      taxaLegalRates,
       auditHash,
     });
   }, [
@@ -448,6 +489,7 @@ export default function CumprimentoPrazoGeneratorPanel({
     includeCalculation,
     calcState,
     bcbRates,
+    taxaLegalRates,
     auditHash,
   ]);
 
@@ -757,6 +799,7 @@ export default function CumprimentoPrazoGeneratorPanel({
         state: calcState,
         result: builtPetition.calcResult,
         bcbRates,
+        taxaLegalRates,
         office,
         assumptions: [
           ...assumptions,
@@ -1975,19 +2018,20 @@ export default function CumprimentoPrazoGeneratorPanel({
                             }}
                             className="flex-1 px-3 py-2 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white outline-none focus:border-[#b8975a]"
                           >
+                            <option value="IPCA">IPCA (BCB 433 — Lei 14.905/24)</option>
                             <option value="IPCA-E">IPCA-E (BCB)</option>
                             <option value="INPC">INPC (BCB)</option>
                             <option value="IGP-M">IGP-M (BCB)</option>
                             <option value="SELIC">SELIC (BCB)</option>
                             <option value="manual">Taxa Mensal Manual</option>
                           </select>
-                          {calcState.indexMode !== 'manual' && (
+                          {(calcState.indexMode !== 'manual' || isTaxaLegalRegime(calcState)) && (
                             <button
                               type="button"
                               onClick={() =>
                                 void fetchBcbRates(
                                   calcState.indexMode,
-                                  calcState.correctionStartDate,
+                                  calcState.correctionStartDate || calcState.interestStartDate,
                                   calcState.liquidationDate
                                 )
                               }
@@ -2004,15 +2048,55 @@ export default function CumprimentoPrazoGeneratorPanel({
                         </div>
                       </div>
 
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                          Tipo dos Juros Moratórios (Lei 14.905/24 · STJ Tema 1368)
+                        </label>
+                        <select
+                          value={resolveInterestRegime(calcState)}
+                          onChange={(e) => {
+                            const nextReg = e.target.value as CivelInterestRegime;
+                            const isTl =
+                              nextReg === 'taxa_legal_tema_1368' ||
+                              nextReg === 'taxa_legal_transicao';
+                            setCalcState((prev) => ({
+                              ...prev,
+                              interestRegime: nextReg,
+                              capitalization: nextReg === 'composta' ? 'composta' : 'simples',
+                              indexMode:
+                                isTl && (prev.indexMode === 'SELIC' || prev.indexMode === 'manual')
+                                  ? 'IPCA'
+                                  : prev.indexMode,
+                            }));
+                          }}
+                          className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white outline-none focus:border-[#b8975a]"
+                        >
+                          <option value="taxa_legal_tema_1368">
+                            Taxa Legal — Art. 406/Lei 14.905/24 + STJ Tema 1368 (SELIC − IPCA)
+                          </option>
+                          <option value="taxa_legal_transicao">
+                            Taxa Legal/Art. 406 CC: a partir de 30/08/24; antes 12% ou 6% a.a.
+                          </option>
+                          <option value="simples">Capitalização simples (% fixa a.m.)</option>
+                          <option value="composta">Capitalização composta (% fixa a.m.)</option>
+                        </select>
+                      </div>
+
                       <div>
                         <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                          Juros Moratórios (% a.m.)
+                          {isTaxaLegalRegime(calcState)
+                            ? 'Juros (Automático BCB)'
+                            : 'Juros Moratórios (% a.m.)'}
                         </label>
                         <input
                           type="number"
                           step="0.1"
-                          disabled={calcState.indexMode === 'SELIC'}
-                          value={calcState.interestRatePct}
+                          disabled={calcState.indexMode === 'SELIC' || isTaxaLegalRegime(calcState)}
+                          value={
+                            calcState.indexMode === 'SELIC' || isTaxaLegalRegime(calcState)
+                              ? 0
+                              : calcState.interestRatePct
+                          }
                           onChange={(e) =>
                             setCalcState((prev) => ({
                               ...prev,

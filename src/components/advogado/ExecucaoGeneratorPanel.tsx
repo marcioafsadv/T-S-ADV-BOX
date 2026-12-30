@@ -31,8 +31,14 @@ import type {
   PreLawsuitAttachment,
   PreLawsuitCaseData,
 } from '@/lib/types';
-import type { CivelIndexMode } from '@/lib/civel/schema';
-import { computeTextSha256, formatCentsBRL, formatIsoDateBr } from '@/lib/civel/calculatorEngine';
+import type { CivelIndexMode, CivelInterestRegime } from '@/lib/civel/schema';
+import {
+  computeTextSha256,
+  formatCentsBRL,
+  formatIsoDateBr,
+  isTaxaLegalRegime,
+  resolveInterestRegime,
+} from '@/lib/civel/calculatorEngine';
 import { openCivelPdfReport } from '@/lib/civel/civelPdfReport';
 import {
   parseInlineMarkdown,
@@ -138,6 +144,7 @@ export default function ExecucaoGeneratorPanel() {
 
   // Índices oficiais BCB
   const [bcbRates, setBcbRates] = useState<Record<string, number>>({});
+  const [taxaLegalRates, setTaxaLegalRates] = useState<Record<string, number>>({});
   const [loadingBcb, setLoadingBcb] = useState(false);
   const [bcbStatus, setBcbStatus] = useState<string | null>(null);
 
@@ -306,26 +313,72 @@ export default function ExecucaoGeneratorPanel() {
     );
   };
 
-  const fetchBcbSeries = async (mode: CivelIndexMode, startIso: string, endIso: string) => {
-    if (mode === 'manual' || !startIso || !endIso) return;
+  const fetchBcbSeries = async (
+    mode: CivelIndexMode,
+    startIso: string,
+    endIso: string,
+    regimeOverride?: CivelInterestRegime
+  ) => {
+    const effRegime = regimeOverride ?? resolveInterestRegime(form);
+    const wantsTaxaLegal =
+      effRegime === 'taxa_legal_tema_1368' || effRegime === 'taxa_legal_transicao';
+    if ((mode === 'manual' && !wantsTaxaLegal) || !startIso || !endIso) return;
     setLoadingBcb(true);
     setBcbStatus(null);
     try {
-      const res = await fetch(
-        `/api/bcb/indices?index=${encodeURIComponent(mode)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`
-      );
-      const json = (await res.json()) as {
-        rates?: Record<string, number>;
-        count?: number;
-        error?: string;
-      };
-      if (res.ok && json.rates) {
-        setBcbRates(json.rates);
-        setBcbStatus(
-          `${mode} BCB sincronizado (${Object.keys(json.rates).length} competência${Object.keys(json.rates).length === 1 ? '' : 's'})`
+      if (wantsTaxaLegal && mode === 'IPCA') {
+        const res = await fetch(
+          `/api/bcb/indices?index=TAXA_LEGAL&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`
         );
-      } else {
-        setBcbStatus(json.error || `Série ${mode} ainda sem divulgação para o período selecionado.`);
+        const json = (await res.json()) as {
+          rates?: Record<string, number>;
+          ipcaRates?: Record<string, number>;
+          error?: string;
+        };
+        if (res.ok && json.rates) {
+          setTaxaLegalRates(json.rates);
+          if (json.ipcaRates) setBcbRates(json.ipcaRates);
+          setBcbStatus(
+            `IPCA + Taxa Legal (SELIC − IPCA) BCB sincronizados (${Object.keys(json.rates).length} competências)`
+          );
+        } else {
+          setBcbStatus(json.error || 'Série Taxa Legal BCB indisponível para o período.');
+        }
+        return;
+      }
+
+      if (mode !== 'manual') {
+        const res = await fetch(
+          `/api/bcb/indices?index=${encodeURIComponent(mode)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`
+        );
+        const json = (await res.json()) as {
+          rates?: Record<string, number>;
+          count?: number;
+          error?: string;
+        };
+        if (res.ok && json.rates) {
+          setBcbRates(json.rates);
+          setBcbStatus(
+            `${mode} BCB sincronizado (${Object.keys(json.rates).length} competência${Object.keys(json.rates).length === 1 ? '' : 's'})`
+          );
+        } else {
+          setBcbStatus(json.error || `Série ${mode} ainda sem divulgação para o período selecionado.`);
+        }
+      }
+
+      if (wantsTaxaLegal) {
+        const tlRes = await fetch(
+          `/api/bcb/indices?index=TAXA_LEGAL&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`
+        );
+        const tlJson = (await tlRes.json().catch(() => ({}))) as {
+          rates?: Record<string, number>;
+        };
+        if (tlRes.ok && tlJson.rates) {
+          setTaxaLegalRates(tlJson.rates);
+          setBcbStatus(
+            `Taxa Legal BCB (SELIC − IPCA) sincronizada (${Object.keys(tlJson.rates).length} competências)`
+          );
+        }
       }
     } catch {
       setBcbStatus('Não foi possível consultar a série oficial do BCB agora.');
@@ -336,8 +389,8 @@ export default function ExecucaoGeneratorPanel() {
 
   // Cálculo determinístico em tempo real
   const { civelState, calcResult, usedMinimumWageFloor } = useMemo(
-    () => computeExecucaoCalculation(form, bcbRates),
-    [form, bcbRates]
+    () => computeExecucaoCalculation(form, bcbRates, taxaLegalRates),
+    [form, bcbRates, taxaLegalRates]
   );
 
   // Petição estruturada (AST único que alimenta Prévia, DOCX OOXML e Impressão/PDF)
@@ -531,6 +584,8 @@ export default function ExecucaoGeneratorPanel() {
         title,
         state: civelState,
         result: calcResult,
+        bcbRates,
+        taxaLegalRates,
         office,
         assumptions: [
           `Cláusula penal contratual de ${form.percentualMultaContratual}% sobre o valor da causa originária (${formatCentsBRL(Math.round(form.valorCausaOriginal * 100))}) nos termos do contrato de honorários.`,
@@ -1907,6 +1962,7 @@ export default function ExecucaoGeneratorPanel() {
                   }}
                   className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                 >
+                  <option value="IPCA">IPCA (IBGE / BCB 433 — Lei 14.905/24)</option>
                   <option value="IPCA-E">IPCA-E (Oficial BCB)</option>
                   <option value="INPC">INPC (Oficial BCB)</option>
                   <option value="IGP-M">IGP-M (Oficial BCB)</option>
@@ -1917,7 +1973,11 @@ export default function ExecucaoGeneratorPanel() {
               <div className="col-span-5 flex items-end">
                 <button
                   type="button"
-                  disabled={loadingBcb || form.indexMode === 'manual' || !form.dataEventoIso}
+                  disabled={
+                    loadingBcb ||
+                    (form.indexMode === 'manual' && !isTaxaLegalRegime(form)) ||
+                    !form.dataEventoIso
+                  }
                   onClick={() =>
                     void fetchBcbSeries(form.indexMode, form.dataEventoIso, form.dataLiquidacaoIso)
                   }
@@ -1926,6 +1986,43 @@ export default function ExecucaoGeneratorPanel() {
                   <RefreshCw className={`h-3 w-3 ${loadingBcb ? 'animate-spin' : ''}`} />
                   <span>Puxar BCB</span>
                 </button>
+              </div>
+
+              <div className="col-span-12">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Tipo dos Juros Moratórios (Lei 14.905/24 · STJ Tema 1368)
+                </label>
+                <select
+                  value={resolveInterestRegime(form)}
+                  onChange={(e) => {
+                    const nextReg = e.target.value as CivelInterestRegime;
+                    const isTl =
+                      nextReg === 'taxa_legal_tema_1368' || nextReg === 'taxa_legal_transicao';
+                    const nextIdx: CivelIndexMode =
+                      isTl && (form.indexMode === 'SELIC' || form.indexMode === 'manual')
+                        ? 'IPCA'
+                        : form.indexMode;
+                    setForm((prev) => ({
+                      ...prev,
+                      interestRegime: nextReg,
+                      capitalization: nextReg === 'composta' ? 'composta' : 'simples',
+                      indexMode: nextIdx,
+                    }));
+                    if (isTl && form.dataEventoIso) {
+                      void fetchBcbSeries(nextIdx, form.dataEventoIso, form.dataLiquidacaoIso, nextReg);
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                >
+                  <option value="taxa_legal_tema_1368">
+                    Taxa Legal — Art. 406/Lei 14.905/24 + STJ Tema 1368 (SELIC − IPCA)
+                  </option>
+                  <option value="taxa_legal_transicao">
+                    Taxa Legal/Art. 406 CC: desde 30/08/24; antes 12% ou 6% a.a.
+                  </option>
+                  <option value="simples">Capitalização simples ({form.interestRatePct}% a.m.)</option>
+                  <option value="composta">Capitalização composta ({form.interestRatePct}% a.m.)</option>
+                </select>
               </div>
             </div>
 

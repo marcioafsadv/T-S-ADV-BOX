@@ -2,7 +2,9 @@ import type { OfficeSettings } from '../types';
 import type { CivelFormState } from './schema';
 import {
   formatCentsBRL,
+  formatInterestRegimeLabel,
   formatIsoDateBr,
+  resolveInterestRegime,
   type CivelCalculationResult,
 } from './calculatorEngine';
 
@@ -97,6 +99,8 @@ function getTitleTypeMeta(titleType: CivelFormState['titleType']): {
 
 function getIndexDescription(state: CivelFormState): string {
   switch (state.indexMode) {
+    case 'IPCA':
+      return 'IPCA (IBGE / Série Oficial BCB nº 433 — Art. 389 CC / Lei 14.905/24)';
     case 'IPCA-E':
       return 'IPCA-E (IBGE / Série Oficial BCB nº 10764)';
     case 'INPC':
@@ -237,13 +241,23 @@ export function buildCivelReportHtml(options: CivelPdfReportOptions): string {
     )
     .join('');
 
+  const effRegime = resolveInterestRegime(state);
+  const interestSummary =
+    state.indexMode === 'SELIC'
+      ? 'Juros moratórios: já englobados pela Taxa SELIC conforme critério selecionado.'
+      : effRegime === 'taxa_legal_tema_1368'
+        ? `Juros moratórios: Taxa Legal — Art. 406 do CC / Lei nº 14.905/2024 + STJ Tema 1368 (SELIC − IPCA, Res. CMN nº 5.171/2024, regime simples com piso 0% a.m.), apurados de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses → ${result.interestPct.toFixed(4).replace('.', ',')}%).`
+        : effRegime === 'taxa_legal_transicao'
+          ? `Juros moratórios: Taxa Legal Híbrida (Art. 406 CC / Lei nº 14.905/2024: 6% a.a. antes de 12/01/2003; 12% a.a. até 29/08/2024; SELIC − IPCA a partir de 30/08/2024), apurados de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses → ${result.interestPct.toFixed(4).replace('.', ',')}%).`
+          : state.interestRatePct > 0
+            ? `Juros moratórios: ${state.interestRatePct.toFixed(2).replace('.', ',')}% ao mês (${state.capitalization === 'composta' ? 'capitalização composta' : 'capitalização simples — art. 406 CC / art. 161 § 1º CTN'}), apurados de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses → ${result.interestPct.toFixed(2).replace('.', ',')}%).`
+            : 'Juros moratórios: 0,00% a.m.';
+
   // Critérios & Premissas consolidados
   const criteriaItems: string[] = [
     `Critério aritmético determinístico em centavos inteiros, sem resíduo de arredondamento (Δ de reconciliação = ${formatCentsBRL(result.reconciliationDeltaCents)}).`,
     `Atualização monetária: ${indexDesc}, aplicada de ${formatIsoDateBr(state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (fator acumulado ${result.correctionFactor.toFixed(6).replace('.', ',')} | variação ${result.correctionPct >= 0 ? '+' : ''}${result.correctionPct.toFixed(2).replace('.', ',')}%).`,
-    state.interestRatePct > 0
-      ? `Juros moratórios: ${state.interestRatePct.toFixed(2).replace('.', ',')}% ao mês (${state.capitalization === 'composta' ? 'capitalização composta' : 'capitalização simples — art. 406 CC / art. 161 § 1º CTN'}), apurados de ${formatIsoDateBr(state.interestStartDate || state.correctionStartDate)} até ${formatIsoDateBr(state.liquidationDate)} (${result.interestMonths.toFixed(2).replace('.', ',')} meses → ${result.interestPct.toFixed(2).replace('.', ',')}%).`
-      : 'Juros moratórios: 0,00% a.m. (ou já englobados pela Taxa SELIC conforme critério selecionado).',
+    interestSummary,
   ];
 
   if (state.contractualPenaltyPct > 0) {
@@ -1069,7 +1083,7 @@ export function buildCivelReportHtml(options: CivelPdfReportOptions): string {
           </div>
           <div class="param-cell">
             <div class="param-k">Juros de Mora / Regime</div>
-            <div class="param-v">${state.interestRatePct.toFixed(2).replace('.', ',')}% a.m. (${state.capitalization === 'composta' ? 'Compostos' : 'Simples'})</div>
+            <div class="param-v">${escapeHtml(formatInterestRegimeLabel(state))}</div>
           </div>
         </div>
       </section>
