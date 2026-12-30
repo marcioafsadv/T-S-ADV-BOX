@@ -71,9 +71,11 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       },
       {
         label: 'Processos Ativos',
-        href: '/dashboard/advogado?tab=processos',
+        href: '/dashboard/advogado/processos',
         icon: Scale,
-        match: (p, tab) => p === '/dashboard/advogado' && tab === 'processos',
+        match: (p, tab) =>
+          p.startsWith('/dashboard/advogado/processos') ||
+          (p === '/dashboard/advogado' && tab === 'processos'),
       },
       {
         label: 'Clientes & Pastas',
@@ -165,6 +167,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 ];
 
 function getBreadcrumbTitle(pathname: string, tab: string | null): string {
+  if (pathname.startsWith('/dashboard/advogado/processos')) return 'Processos Ativos e Acompanhamento';
   if (pathname.startsWith('/dashboard/advogado/crm')) return 'CRM de Leads & Funil Comercial';
   if (pathname.startsWith('/dashboard/advogado/documentos')) return 'Gerador de Contrato e Procuração';
   if (pathname.startsWith('/dashboard/advogado/assinador')) return 'Assinador Eletrônico Jurídico (MP 2.200-2)';

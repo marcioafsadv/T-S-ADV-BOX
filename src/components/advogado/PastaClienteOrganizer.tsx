@@ -2415,7 +2415,7 @@ export default function PastaClienteOrganizer() {
                           <span>Processos Vinculados ({selectedItem.lawsuits.length})</span>
                         </h3>
                         <Link
-                          href="/dashboard/advogado?tab=processos"
+                          href="/dashboard/advogado/processos"
                           className="text-xs font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline inline-flex items-center gap-1"
                         >
                           <span>Abrir Processos Ativos</span>
