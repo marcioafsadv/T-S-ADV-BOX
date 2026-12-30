@@ -5198,147 +5198,248 @@ export default function LawyerDashboard() {
         </div>
       )}
 
-      {/* DRAWER LATERAL: Detalhes do Processo */}
-      {showDetailDrawer && selectedLawsuitForDetail && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm transition-all duration-300">
+      {/* MODAL CENTRAL EXECUTIVO: Detalhes do Processo */}
+      {showDetailDrawer && selectedLawsuitForDetail && (() => {
+        const cleanProcHeader = selectedLawsuitForDetail.process_number.replace(/\D/g, '');
+        const syncedPrazosCount = deadlines.filter(
+          (p) =>
+            p.processo_numero === selectedLawsuitForDetail.process_number ||
+            (cleanProcHeader.length === 20 && p.processo_numero.replace(/\D/g, '') === cleanProcHeader)
+        ).length;
+        const pendingTasksCount = drawerTasks.filter((t) => t.status !== 'Concluído').length;
+
+        const detailTabs = [
+          { id: 'resumo' as const, label: 'Resumo', icon: Scale, count: null as number | null },
+          { id: 'documentos' as const, label: 'GED / Docs', icon: FolderOpen, count: null as number | null },
+          { id: 'prazos' as const, label: 'Prazos', icon: Calendar, count: syncedPrazosCount > 0 ? syncedPrazosCount : null },
+          { id: 'tarefas' as const, label: 'Tarefas', icon: CheckCircle2, count: pendingTasksCount > 0 ? pendingTasksCount : null },
+          { id: 'historico' as const, label: 'Andamentos', icon: Clock, count: drawerEvents.length > 0 ? drawerEvents.length : null },
+        ];
+
+        return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/65 backdrop-blur-md transition-all duration-300">
           {/* Overlay para fechar ao clicar fora */}
           <div className="absolute inset-0 cursor-default" onClick={() => setShowDetailDrawer(false)} />
-          
-          <div className="relative w-full max-w-xl bg-white dark:bg-[#151515] h-full shadow-2xl border-l border-slate-200 dark:border-slate-800 flex flex-col animate-slide-in z-10">
-            {/* Header do Drawer */}
-            <div className="p-5 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between bg-slate-50 dark:bg-slate-900/40">
-              <div>
-                <span className="text-[10px] uppercase font-bold text-[#b8975a] tracking-wider">Detalhamento da Causa</span>
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  <h4 className="text-base font-mono font-bold text-slate-900 dark:text-white">
-                    {selectedLawsuitForDetail.process_number}
-                  </h4>
-                  <button
-                    type="button"
-                    onClick={(e) =>
-                      handleCopyProcessNumber(e, `drawer-${selectedLawsuitForDetail.id}`, selectedLawsuitForDetail.process_number)
-                    }
-                    title="Copiar número do processo"
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
-                      copiedProcessKey === `drawer-${selectedLawsuitForDetail.id}`
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : 'text-slate-400 hover:text-[#8c6b39] dark:hover:text-[#e2c690] hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {copiedProcessKey === `drawer-${selectedLawsuitForDetail.id}` ? (
-                      <>
-                        <Check className="h-3.5 w-3.5" />
-                        <span>Copiado</span>
-                      </>
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
+
+          <div className="relative w-full max-w-4xl max-h-[90vh] bg-white dark:bg-[#13161e] rounded-3xl shadow-[0_30px_90px_-15px_rgba(15,23,42,0.6)] border border-slate-200/80 dark:border-[#b8975a]/25 flex flex-col overflow-hidden z-10">
+            {/* Header Executivo Escuro + Dourado */}
+            <div className="relative px-6 py-5 bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white border-b border-[#b8975a]/30 shrink-0">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] uppercase font-extrabold text-[#e2c690] tracking-[0.14em]">
+                      <Scale className="h-3.5 w-3.5 text-[#b8975a]" />
+                      Detalhamento da Causa
+                    </span>
+                    {selectedLawsuitForDetail.status && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                        {selectedLawsuitForDetail.status}
+                      </span>
                     )}
+                    {selectedLawsuitForDetail.court && (
+                      <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/10 text-slate-200 border border-white/10 truncate max-w-[260px]">
+                        {selectedLawsuitForDetail.court}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-lg sm:text-xl font-mono font-bold tracking-tight text-white">
+                      {selectedLawsuitForDetail.process_number}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        handleCopyProcessNumber(e, `drawer-${selectedLawsuitForDetail.id}`, selectedLawsuitForDetail.process_number)
+                      }
+                      title="Copiar número do processo"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer border ${
+                        copiedProcessKey === `drawer-${selectedLawsuitForDetail.id}`
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                          : 'bg-white/10 hover:bg-white/15 text-slate-200 hover:text-[#e2c690] border-white/15'
+                      }`}
+                    >
+                      {copiedProcessKey === `drawer-${selectedLawsuitForDetail.id}` ? (
+                        <>
+                          <Check className="h-3 w-3" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span className="hidden sm:inline">Copiar</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-slate-300 truncate max-w-2xl">
+                    <span className="font-semibold text-white">
+                      {selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name}
+                    </span>
+                    {selectedLawsuitForDetail.passive_parties ? (
+                      <>
+                        <span className="text-[#b8975a] mx-1.5 font-bold">×</span>
+                        <span className="text-slate-300">{selectedLawsuitForDetail.passive_parties}</span>
+                      </>
+                    ) : null}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-start">
+                  <button
+                    onClick={handleSyncLawsuit}
+                    disabled={isSyncingLawsuit}
+                    title="Sincronizar com o Tribunal"
+                    className="px-3.5 py-2 rounded-xl bg-[#b8975a]/20 hover:bg-[#b8975a]/30 text-[#e2c690] border border-[#b8975a]/45 text-xs font-bold transition-all disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isSyncingLawsuit ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingLawsuit ? 'Sincronizando...' : 'Sincronizar'}</span>
+                  </button>
+                  <button
+                    onClick={() => setShowDetailDrawer(false)}
+                    title="Fechar"
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white border border-white/10 transition-colors cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleSyncLawsuit}
-                  disabled={isSyncingLawsuit}
-                  title="Sincronizar com o Tribunal"
-                  className="px-3 py-1.5 rounded-lg bg-[#b8975a]/10 hover:bg-[#b8975a]/20 text-[#b8975a] text-xs font-bold transition-all disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isSyncingLawsuit ? 'animate-spin' : ''}`} />
-                  {isSyncingLawsuit ? 'Sincronizando...' : 'Sincronizar'}
-                </button>
-                <button 
-                  onClick={() => setShowDetailDrawer(false)}
-                  className="p-1.5 rounded-lg bg-slate-200/50 hover:bg-slate-300/60 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-pointer"
-                >
-                  <X className="h-5 w-5" />
-                </button>
+            </div>
+
+            {/* Menu de Abas Moderno (Segmented Pills) */}
+            <div className="px-5 py-3 bg-white dark:bg-[#13161e] border-b border-slate-200/80 dark:border-slate-800 shrink-0 overflow-x-auto">
+              <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 min-w-max">
+                {detailTabs.map((tab) => {
+                  const IconComp = tab.icon;
+                  const active = detailActiveTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setDetailActiveTab(tab.id)}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#0f172a] dark:bg-[#b8975a] text-[#e2c690] dark:text-[#111111] shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <IconComp className={`h-3.5 w-3.5 ${active ? 'text-[#e2c690] dark:text-[#111111]' : 'text-slate-400'}`} />
+                      <span>{tab.label}</span>
+                      {tab.count !== null && (
+                        <span
+                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                            active
+                              ? 'bg-white/15 dark:bg-black/15 text-[#e2c690] dark:text-[#111111]'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Menu de Abas (Tabs) do Drawer */}
-            <div className="flex border-b border-slate-200 dark:border-slate-800 px-3 bg-white dark:bg-[#151515]">
-              {(['resumo', 'documentos', 'prazos', 'tarefas', 'historico'] as const).map(tab => (
-                <button
-                  key={tab}
-                  onClick={() => setDetailActiveTab(tab)}
-                  className={`flex-1 py-3 text-xs font-bold border-b-2 transition-all cursor-pointer ${
-                    detailActiveTab === tab
-                      ? 'border-b-2 border-[#b8975a] text-[#b8975a]'
-                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {tab === 'resumo'
-                    ? 'Resumo'
-                    : tab === 'documentos'
-                      ? 'GED / Docs'
-                      : tab === 'prazos'
-                        ? 'Prazos'
-                        : tab === 'tarefas'
-                          ? 'Tarefas'
-                          : 'Andamentos'}
-                </button>
-              ))}
-            </div>
-
-            {/* Conteúdo do Drawer */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-white dark:bg-[#151515] text-slate-800 dark:text-slate-300">
+            {/* Conteúdo Principal com Rolagem Suave */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 bg-slate-50/70 dark:bg-[#0f1218] text-slate-800 dark:text-slate-300">
               {isLoadingDrawerData ? (
-                <div className="flex flex-col items-center justify-center h-64 space-y-2">
-                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#b8975a]" />
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Buscando dados processuais...</p>
+                <div className="flex flex-col items-center justify-center h-64 space-y-3">
+                  <div className="animate-spin rounded-full h-9 w-9 border-2 border-[#b8975a]/30 border-t-[#b8975a]" />
+                  <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Buscando dados processuais...</p>
                 </div>
               ) : (
                 <>
                   {/* TAB 1: RESUMO DO PROCESSO */}
                   {detailActiveTab === 'resumo' && (
-                    <div className="space-y-4 bg-transparent">
-                      <div className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Capa do Processo</h5>
-                        <div className="grid grid-cols-2 gap-3 text-xs">
-                          <div>
-                            <span className="block text-[10px] text-slate-400 uppercase font-semibold">Tribunal / Vara</span>
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.court}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[10px] text-slate-400 uppercase font-semibold">Comarca / Região</span>
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.comarca}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[10px] text-slate-400 uppercase font-semibold">Classe Processual</span>
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.lawsuit_class}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[10px] text-slate-400 uppercase font-semibold">Status do Processo</span>
-                            <span className="font-bold text-emerald-500">{selectedLawsuitForDetail.status}</span>
-                          </div>
-                          {selectedLawsuitForDetail.value_of_cause && (
-                            <div>
-                              <span className="block text-[10px] text-slate-400 uppercase font-semibold">Valor da Causa</span>
-                              <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.value_of_cause}</span>
-                            </div>
-                          )}
-                          {selectedLawsuitForDetail.distribution_date && (
-                            <div>
-                              <span className="block text-[10px] text-slate-400 uppercase font-semibold">Data de Distribuição</span>
-                              <span className="font-semibold text-slate-800 dark:text-slate-100">{new Date(selectedLawsuitForDetail.distribution_date + 'T12:00:00').toLocaleDateString('pt-BR')}</span>
-                            </div>
-                          )}
+                    <div className="space-y-4">
+                      {/* Cards de Destaque Rápido */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                            Status do Processo
+                          </span>
+                          <span className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                            {selectedLawsuitForDetail.status || 'Ativo'}
+                          </span>
+                        </div>
+                        <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                            Valor da Causa
+                          </span>
+                          <span className="mt-1 block text-sm font-bold text-slate-900 dark:text-white">
+                            {selectedLawsuitForDetail.value_of_cause || 'Não informado'}
+                          </span>
+                        </div>
+                        <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                            Data de Distribuição
+                          </span>
+                          <span className="mt-1 block text-sm font-bold text-slate-900 dark:text-white">
+                            {selectedLawsuitForDetail.distribution_date
+                              ? new Date(selectedLawsuitForDetail.distribution_date + 'T12:00:00').toLocaleDateString('pt-BR')
+                              : 'Não informada'}
+                          </span>
                         </div>
                       </div>
 
-                      <div className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Partes e Envolvidos</h5>
-                        <div className="space-y-2 text-xs">
-                          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
+                          <h5 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                            <Scale className="h-3.5 w-3.5" />
+                            Capa do Processo
+                          </h5>
+                          <div className="space-y-3 text-xs">
                             <div>
-                              <span className="block text-[10px] text-slate-400 uppercase font-semibold">Polo Ativo (Autor)</span>
-                              <span className="font-bold text-slate-800 dark:text-slate-100">{selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name}</span>
+                              <span className="block text-[10px] text-slate-400 uppercase font-bold">Tribunal / Vara</span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                                {selectedLawsuitForDetail.court || '—'}
+                              </span>
                             </div>
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 font-bold">Cliente</span>
+                            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                              <div>
+                                <span className="block text-[10px] text-slate-400 uppercase font-bold">Comarca / Região</span>
+                                <span className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                                  {selectedLawsuitForDetail.comarca || '—'}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="block text-[10px] text-slate-400 uppercase font-bold">Classe Processual</span>
+                                <span className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                                  {selectedLawsuitForDetail.lawsuit_class || '—'}
+                                </span>
+                              </div>
+                            </div>
                           </div>
-                          <div>
-                            <span className="block text-[10px] text-slate-400 uppercase font-semibold">Polo Passivo (Réu)</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-200">{selectedLawsuitForDetail.passive_parties || 'Informação não declarada (Disponível nos Autos)'}</span>
+                        </div>
+
+                        <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
+                          <h5 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                            <Users className="h-3.5 w-3.5" />
+                            Partes e Envolvidos
+                          </h5>
+                          <div className="space-y-3 text-xs">
+                            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                              <div className="min-w-0">
+                                <span className="block text-[10px] text-slate-400 uppercase font-bold">Polo Ativo (Autor)</span>
+                                <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                                  {selectedLawsuitForDetail.active_parties || selectedLawsuitForDetail.client_name}
+                                </span>
+                              </div>
+                              <span className="shrink-0 text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 font-bold">
+                                Cliente
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px] text-slate-400 uppercase font-bold">Polo Passivo (Réu)</span>
+                              <span className="font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
+                                {selectedLawsuitForDetail.passive_parties || 'Informação não declarada (Disponível nos Autos)'}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -5371,17 +5472,17 @@ export default function LawyerDashboard() {
                     });
 
                     return (
-                    <div className="space-y-4 bg-transparent">
+                    <div className="space-y-4">
                       {/* Form de adicionar prazo (já sincroniza com Prazos & Audiências) */}
-                      <form onSubmit={handleAddDrawerDeadline} className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Adicionar Novo Prazo</h5>
-                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                            ✓ Sincroniza com Prazos & Audiências
+                      <form onSubmit={handleAddDrawerDeadline} className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h5 className="text-xs font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">Adicionar Novo Prazo</h5>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                            ✓ Sincroniza com Prazos &amp; Audiências
                           </span>
                         </div>
 
-                        <div className="space-y-2">
+                        <div className="space-y-2.5">
                           <select
                             value={newDrawerDeadlinePresetId}
                             onChange={(e) => {
@@ -5409,7 +5510,7 @@ export default function LawyerDashboard() {
                                 setNewDrawerDeadlineDate(calc.fatalDateKey);
                               }
                             }}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white font-medium"
                           >
                             <option value="">Selecionar tipo de prazo padrão (cálculo automático em d.ú.)...</option>
                             {LEGAL_DEADLINE_PRESETS.map((preset) => (
@@ -5438,7 +5539,7 @@ export default function LawyerDashboard() {
                                     setNewDrawerDeadlineDate(calc.fatalDateKey);
                                   }
                                 }}
-                                className="flex-1 px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
+                                className="flex-1 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
                               />
                             </div>
                           )}
@@ -5449,31 +5550,28 @@ export default function LawyerDashboard() {
                             placeholder="Descrição do prazo (ex: RECURSO INOMINADO)"
                             value={newDrawerDeadlineDesc}
                             onChange={e => setNewDrawerDeadlineDesc(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                           />
 
-                          <div className="grid grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                             <input
                               type="date"
                               required
                               value={newDrawerDeadlineDate}
                               onChange={e => setNewDrawerDeadlineDate(e.target.value)}
-                              className="col-span-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                             />
                             <input
                               type="time"
                               value={newDrawerDeadlineTime}
                               onChange={e => setNewDrawerDeadlineTime(e.target.value)}
                               title="Horário (opcional)"
-                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                             />
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2">
                             <select
                               value={newDrawerDeadlinePriority}
                               onChange={e => setNewDrawerDeadlinePriority(e.target.value as any)}
-                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-semibold"
+                              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white font-semibold"
                             >
                               <option value="high">Alta Prioridade</option>
                               <option value="medium">Média Prioridade</option>
@@ -5483,7 +5581,7 @@ export default function LawyerDashboard() {
                             <select
                               value={newDrawerDeadlineLawyer}
                               onChange={e => setNewDrawerDeadlineLawyer(e.target.value)}
-                              className="px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white font-medium"
+                              className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white font-medium"
                             >
                               <option value="">Responsável (opcional)</option>
                               {lawyers.map((l) => (
@@ -5492,48 +5590,52 @@ export default function LawyerDashboard() {
                             </select>
                           </div>
 
-                          <button
-                            type="submit"
-                            disabled={isSavingDrawerDeadline}
-                            className="w-full py-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-xs transition-all cursor-pointer disabled:opacity-50"
-                          >
-                            {isSavingDrawerDeadline ? 'Salvando e sincronizando...' : 'Salvar Prazo na Agenda'}
-                          </button>
+                          <div className="flex justify-end">
+                            <button
+                              type="submit"
+                              disabled={isSavingDrawerDeadline}
+                              className="w-full sm:w-auto px-5 py-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-extrabold rounded-xl text-xs transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              {isSavingDrawerDeadline ? 'Salvando e sincronizando...' : 'Salvar Prazo na Agenda'}
+                            </button>
+                          </div>
                         </div>
                       </form>
 
                       {/* Lista unificada de prazos do processo */}
-                      <div className="space-y-2 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                      <div className="space-y-2.5">
+                        <h5 className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                           Prazos Agendados ({syncedPrazos.length + unsyncedLegacy.length})
                         </h5>
 
                         {syncedPrazos.length === 0 && unsyncedLegacy.length === 0 ? (
-                          <p className="text-xs text-slate-500 py-4 text-center">Nenhum prazo agendado para este processo.</p>
+                          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/30 p-6 text-center text-xs text-slate-400">
+                            Nenhum prazo agendado para este processo.
+                          </div>
                         ) : (
                           <>
                             {syncedPrazos.map((pf) => (
                               <div
                                 key={pf.id}
                                 onClick={() => setSelectedDeadlineForDetail(pf)}
-                                className="flex items-center justify-between gap-2 p-3 rounded-lg border border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/15 hover:shadow-xs text-xs cursor-pointer transition-all"
+                                className="flex items-center justify-between gap-3 p-3.5 rounded-2xl border border-emerald-200/70 dark:border-emerald-900/50 bg-white dark:bg-[#161a24] hover:border-emerald-400/70 shadow-xs text-xs cursor-pointer transition-all"
                               >
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 flex-wrap">
-                                    <p className="font-semibold text-slate-800 dark:text-slate-100">{pf.titulo}</p>
+                                    <p className="font-bold text-slate-900 dark:text-white">{pf.titulo}</p>
                                     {pf.status === 'CONCLUIDO' && (
-                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                                      <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
                                         Cumprido
                                       </span>
                                     )}
                                   </div>
-                                  <p className="text-[10px] text-slate-500 mt-0.5">
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
                                     Prazo Fatal: <strong>{parseLocalDate(pf.data_fatal).toLocaleDateString('pt-BR')}</strong>
                                     {pf.horario ? ` às ${pf.horario}` : ''} •{' '}
-                                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">Na aba Prazos & Audiências</span>
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Na aba Prazos &amp; Audiências</span>
                                   </p>
                                 </div>
-                                <span className={`text-[9px] font-bold px-2 py-0.5 rounded border shrink-0 ${
+                                <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border shrink-0 ${
                                   pf.prioridade === 'ALTA'
                                     ? 'bg-red-500/10 border-red-500/20 text-red-500'
                                     : pf.prioridade === 'MEDIA'
@@ -5546,10 +5648,10 @@ export default function LawyerDashboard() {
                             ))}
 
                             {unsyncedLegacy.map((dl) => (
-                              <div key={dl.id} className="flex items-center justify-between gap-2 p-3 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/15 text-xs">
+                              <div key={dl.id} className="flex items-center justify-between gap-3 p-3.5 rounded-2xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/15 text-xs">
                                 <div className="min-w-0">
-                                  <p className="font-semibold text-slate-800 dark:text-slate-100">{dl.description}</p>
-                                  <p className="text-[10px] text-slate-500 mt-0.5">
+                                  <p className="font-bold text-slate-800 dark:text-slate-100">{dl.description}</p>
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
                                     Prazo Fatal: <strong>{parseLocalDate(dl.deadline_date).toLocaleDateString('pt-BR')}</strong> • ainda não está na Agenda geral
                                   </p>
                                 </div>
@@ -5557,11 +5659,11 @@ export default function LawyerDashboard() {
                                   <button
                                     type="button"
                                     onClick={() => handleSyncLegacyDrawerDeadline(dl)}
-                                    className="px-2 py-1 rounded-md bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-[10px] cursor-pointer transition-colors"
+                                    className="px-2.5 py-1 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold text-[10px] cursor-pointer transition-colors"
                                   >
                                     Enviar p/ Agenda
                                   </button>
-                                  <span className={`text-[9px] font-bold px-2 py-0.5 rounded border ${
+                                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
                                     dl.priority === 'high'
                                       ? 'bg-red-500/10 border-red-500/20 text-red-500'
                                       : dl.priority === 'medium'
@@ -5582,45 +5684,47 @@ export default function LawyerDashboard() {
 
                   {/* TAB 3: TAREFAS & PENDÊNCIAS */}
                   {detailActiveTab === 'tarefas' && (
-                    <div className="space-y-4 bg-transparent">
+                    <div className="space-y-4">
                       {/* Form de adicionar tarefa */}
-                      <form onSubmit={handleAddDrawerTask} className="flex gap-2 bg-transparent">
+                      <form onSubmit={handleAddDrawerTask} className="flex gap-2 bg-white dark:bg-[#161a24] p-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                         <input
                           type="text"
                           required
                           placeholder="Nova tarefa jurídica (ex: Ligar para testemunha)..."
                           value={newDrawerTaskTitle}
                           onChange={e => setNewDrawerTaskTitle(e.target.value)}
-                          className="flex-grow px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                          className="flex-grow px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                         />
                         <button
                           type="submit"
-                          className="px-4 bg-slate-800 hover:bg-slate-700 text-[#b8975a] border border-[#b8975a]/20 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
+                          className="px-4 py-2 bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/40 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0"
                         >
                           Adicionar
                         </button>
                       </form>
 
                       {/* Lista de tarefas */}
-                      <div className="space-y-2 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Checklist de Tarefas</h5>
+                      <div className="space-y-2.5">
+                        <h5 className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Checklist de Tarefas</h5>
                         {drawerTasks.length === 0 ? (
-                          <p className="text-xs text-slate-500 py-4 text-center">Nenhuma tarefa pendente para este processo.</p>
+                          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/30 p-6 text-center text-xs text-slate-400">
+                            Nenhuma tarefa pendente para este processo.
+                          </div>
                         ) : (
                           drawerTasks.map(t => (
-                            <div 
+                            <div
                               key={t.id}
                               onClick={() => handleToggleDrawerTask(t.id, t.status)}
-                              className="flex items-center gap-3 p-3 rounded-lg border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30 cursor-pointer select-none text-xs transition-all"
+                              className="flex items-center gap-3 p-3.5 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 hover:border-[#b8975a]/50 shadow-xs cursor-pointer select-none text-xs transition-all"
                             >
-                              <input 
+                              <input
                                 type="checkbox"
                                 checked={t.status === 'Concluído'}
                                 onChange={() => {}} // Tratado no onClick do container
                                 className="h-4 w-4 accent-[#b8975a] cursor-pointer"
                               />
-                              <span className={`font-medium ${
-                                t.status === 'Concluído' ? 'line-through text-slate-400 dark:text-slate-600' : 'text-slate-800 dark:text-slate-200'
+                              <span className={`font-semibold ${
+                                t.status === 'Concluído' ? 'line-through text-slate-400 dark:text-slate-600' : 'text-slate-800 dark:text-slate-100'
                               }`}>
                                 {t.title}
                               </span>
@@ -5633,18 +5737,18 @@ export default function LawyerDashboard() {
 
                   {/* TAB 4: HISTÓRICO / LINHA DO TEMPO */}
                   {detailActiveTab === 'historico' && (
-                    <div className="space-y-4 bg-transparent">
+                    <div className="space-y-5">
                       {/* Form de adicionar andamento manual */}
-                      <form onSubmit={handleAddDrawerEvent} className="bg-slate-50 dark:bg-slate-900/40 p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/80 space-y-3">
-                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Inserir Andamento Manual</h5>
-                        <div className="space-y-2 bg-transparent">
+                      <form onSubmit={handleAddDrawerEvent} className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+                        <h5 className="text-xs font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">Inserir Andamento Manual</h5>
+                        <div className="space-y-2.5">
                           <input
                             type="text"
                             required
                             placeholder="Título do andamento (ex: Despacho publicado)"
                             value={newDrawerEventTitle}
                             onChange={e => setNewDrawerEventTitle(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                           />
                           <textarea
                             required
@@ -5652,35 +5756,45 @@ export default function LawyerDashboard() {
                             placeholder="Descrição simples/leiga do andamento para o cliente..."
                             value={newDrawerEventDesc}
                             onChange={e => setNewDrawerEventDesc(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                            className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
                           />
-                          <button
-                            type="submit"
-                            className="w-full py-1.5 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-bold rounded-lg text-xs transition-all cursor-pointer"
-                          >
-                            Registrar Movimentação
-                          </button>
+                          <div className="flex justify-end">
+                            <button
+                              type="submit"
+                              className="w-full sm:w-auto px-5 py-2 bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-extrabold rounded-xl text-xs transition-all cursor-pointer"
+                            >
+                              Registrar Movimentação
+                            </button>
+                          </div>
                         </div>
                       </form>
 
                       {/* Timeline de andamentos */}
-                      <div className="relative pl-4 border-l border-slate-200 dark:border-slate-800 space-y-6 bg-transparent">
-                        <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider -ml-4 pl-4 bg-white dark:bg-[#151515] pb-2">Linha do Tempo</h5>
+                      <div className="space-y-3">
+                        <h5 className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                          Linha do Tempo ({drawerEvents.length})
+                        </h5>
                         {drawerEvents.length === 0 ? (
-                          <p className="text-xs text-slate-500 py-4 text-center -ml-4">Nenhuma movimentação registrada.</p>
+                          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/30 p-6 text-center text-xs text-slate-400">
+                            Nenhuma movimentação registrada.
+                          </div>
                         ) : (
-                          drawerEvents.map(ev => (
-                            <div key={ev.id} className="relative space-y-1 bg-transparent">
-                              {/* Bolinha da timeline */}
-                              <div className="absolute -left-[21px] top-1 h-3.5 w-3.5 rounded-full border-2 border-[#b8975a] bg-white dark:bg-[#151515]" />
-                              
-                              <div className="text-xs bg-transparent">
-                                <span className="text-[10px] text-[#b8975a] font-bold block">{ev.event_date}</span>
-                                <h6 className="font-bold text-slate-800 dark:text-slate-100">{ev.title}</h6>
-                                <p className="text-slate-500 dark:text-slate-400 mt-0.5">{ev.description_leiga}</p>
+                          <div className="relative pl-5 border-l-2 border-[#b8975a]/30 space-y-3.5 ml-2">
+                            {drawerEvents.map(ev => (
+                              <div key={ev.id} className="relative">
+                                {/* Bolinha da timeline */}
+                                <div className="absolute -left-[27px] top-4 h-3 w-3 rounded-full border-2 border-[#b8975a] bg-white dark:bg-[#13161e]" />
+
+                                <div className="p-3.5 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs text-xs">
+                                  <span className="text-[10px] text-[#b8975a] font-extrabold uppercase tracking-wider block">
+                                    {ev.event_date}
+                                  </span>
+                                  <h6 className="font-bold text-slate-900 dark:text-white mt-0.5">{ev.title}</h6>
+                                  <p className="text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">{ev.description_leiga}</p>
+                                </div>
                               </div>
-                            </div>
-                          ))
+                            ))}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -5690,7 +5804,8 @@ export default function LawyerDashboard() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
       {/* Modal: Editar Processo */}
       {showEditProcessModal && editingProcess && (
         <div

@@ -13,7 +13,6 @@ import {
   Sparkles,
   Download,
   CheckCircle2,
-  Link2,
   BookOpen,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
@@ -381,17 +380,6 @@ export default function LawsuitDocumentsPanel({
     await persistFolderFiles(folder, nextFiles);
   };
 
-  const handleLinkGeneralFileToLawsuit = async (item: FolderFileItem) => {
-    if (!folder) return;
-    const nextFiles = (folder.files || []).map((f) =>
-      f.id === item.id
-        ? { ...f, lawsuitId: lawsuit.id, lawsuitNumber: lawsuit.process_number }
-        : f
-    );
-    await persistFolderFiles(folder, nextFiles);
-    setStatusFeedback(`"${item.standardName}" vinculado ao processo ${lawsuit.process_number}.`);
-  };
-
   const handleRemoveFile = async (fileId: string) => {
     if (!folder) return;
     if (!confirm('Remover este documento da pasta do processo?')) return;
@@ -413,11 +401,6 @@ export default function LawsuitDocumentsPanel({
     [allDocs, lawsuit.id, lawsuit.process_number]
   );
 
-  const generalClientFiles = useMemo(
-    () => allDocs.filter((f) => !f.lawsuitId && !f.lawsuitNumber),
-    [allDocs]
-  );
-
   const processDriveFolderUrl = useMemo(
     () => processFiles.find((f) => f.driveFolderUrl)?.driveFolderUrl || null,
     [processFiles]
@@ -425,31 +408,38 @@ export default function LawsuitDocumentsPanel({
 
   if (loading) {
     return (
-      <div className="py-10 flex flex-col items-center justify-center gap-2 text-slate-400">
-        <Loader2 className="h-5 w-5 animate-spin text-[#b8975a]" />
+      <div className="py-12 flex flex-col items-center justify-center gap-2.5 text-slate-400">
+        <Loader2 className="h-6 w-6 animate-spin text-[#b8975a]" />
         <span className="text-xs font-medium">Carregando GED do processo...</span>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Cabeçalho interligado GED + Google Drive */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="h-8 w-8 rounded-xl bg-[#b8975a]/15 border border-[#b8975a]/30 flex items-center justify-center">
             <FolderOpen className="h-4 w-4 text-[#b8975a]" />
-            <span>GED do Processo</span>
-          </span>
+          </div>
+          <div>
+            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 block">
+              GED do Processo
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Documentos exclusivos vinculados a esta ação
+            </span>
+          </div>
           {driveConnected ? (
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
               <HardDrive className="h-3 w-3" />
               Google Drive ativo
             </span>
           ) : (
             <Link
               href="/dashboard/advogado/configuracoes?tab=conectores"
-              className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35"
+              className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35 transition-colors"
             >
               <HardDrive className="h-3 w-3" />
               Conectar Google Drive
@@ -457,24 +447,24 @@ export default function LawsuitDocumentsPanel({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {processDriveFolderUrl && (
             <a
               href={processDriveFolderUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/25"
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/25 transition-colors"
             >
-              <HardDrive className="h-3 w-3" />
+              <HardDrive className="h-3.5 w-3.5" />
               <span>Pasta no Drive</span>
               <ExternalLink className="h-3 w-3" />
             </a>
           )}
           <Link
             href="/dashboard/advogado/ged"
-            className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+            className="inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800/90 hover:border-[#b8975a]/60 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-xs transition-all"
           >
-            <BookOpen className="h-3 w-3 text-[#b8975a]" />
+            <BookOpen className="h-3.5 w-3.5 text-[#b8975a]" />
             <span>Modelos GED</span>
           </Link>
         </div>
@@ -493,21 +483,21 @@ export default function LawsuitDocumentsPanel({
           const dropped = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
           if (dropped.length > 0) void handleUploadFiles(dropped);
         }}
-        className={`rounded-xl border-2 border-dashed p-3.5 transition-all space-y-2.5 ${
+        className={`rounded-2xl border-2 border-dashed p-4 sm:p-5 transition-all space-y-3 ${
           isDragOver
-            ? 'border-[#b8975a] bg-[#b8975a]/10'
-            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40'
+            ? 'border-[#b8975a] bg-[#b8975a]/10 shadow-inner'
+            : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/50 hover:border-[#b8975a]/50'
         }`}
       >
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
           <div className="flex-1">
-            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
               Tipo / Categoria do Documento (para organização e leitura IA)
             </label>
             <select
               value={selectedTag}
               onChange={(e) => setSelectedTag(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+              className="w-full px-3 py-2 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a] transition-colors"
             >
               {LAWSUIT_DOC_TAGS.map((tag) => (
                 <option key={tag} value={tag}>
@@ -516,12 +506,12 @@ export default function LawsuitDocumentsPanel({
               ))}
             </select>
           </div>
-          <div className="sm:pt-4">
+          <div>
             <button
               type="button"
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/40 text-xs font-bold cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/45 shadow-sm text-xs font-bold cursor-pointer transition-all disabled:opacity-50"
             >
               {uploading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -544,7 +534,7 @@ export default function LawsuitDocumentsPanel({
           </div>
         </div>
 
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
           Arraste PDFs, contratos, boletos, procurações ou planilhas aqui — salvamos direto na subpasta{' '}
           <strong className="text-slate-700 dark:text-slate-200">
             {clientName} / {buildProcessSubfolderName(lawsuit)}
@@ -554,20 +544,20 @@ export default function LawsuitDocumentsPanel({
       </div>
 
       {statusFeedback && (
-        <div className="rounded-lg px-3 py-2 text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 flex items-center gap-2">
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+        <div className="rounded-xl px-3.5 py-2.5 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
           <span>{statusFeedback}</span>
         </div>
       )}
 
-      {/* Lista 1: Documentos vinculados a ESTE processo */}
-      <div className="space-y-2">
+      {/* Documentos exclusivos deste processo */}
+      <div className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <h6 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+          <h6 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Documentos deste Processo ({processFiles.length})
           </h6>
           {processFiles.length > 0 && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#8c6b39] dark:text-[#e2c690]">
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#b8975a]/10 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/25">
               <Sparkles className="h-3 w-3" />
               Prontos para leitura IA
             </span>
@@ -575,27 +565,40 @@ export default function LawsuitDocumentsPanel({
         </div>
 
         {processFiles.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-5 text-center text-xs text-slate-400">
-            Nenhum documento anexado especificamente a este processo ainda. Envie acima o contrato, título executivo, comprovantes ou procuração.
+          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/30 p-8 text-center space-y-2">
+            <div className="h-10 w-10 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 mx-auto flex items-center justify-center">
+              <FileText className="h-5 w-5 text-slate-400" />
+            </div>
+            <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Nenhum documento vinculado a este processo ainda
+            </p>
+            <p className="text-[11px] text-slate-400 max-w-md mx-auto">
+              Envie acima contratos, títulos executivos, petições, comprovantes ou procurações específicas desta ação.
+            </p>
           </div>
         ) : (
           <div className="space-y-2">
             {processFiles.map((item) => (
               <div
                 key={item.id}
-                className={`p-3 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex ${
-                  compact ? 'flex-col sm:flex-row sm:items-center' : 'flex-col gap-2'
-                } justify-between gap-2`}
+                className={`${
+                  compact ? 'p-3' : 'p-3.5'
+                } rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-[#b8975a]/50 shadow-xs transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
               >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="h-9 w-9 rounded-xl bg-[#b8975a]/10 border border-[#b8975a]/25 flex items-center justify-center shrink-0">
+                    <FileText className="h-4 w-4 text-[#b8975a]" />
+                  </div>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[260px]" title={item.standardName}>
+                      <span
+                        className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[320px]"
+                        title={item.standardName}
+                      >
                         {item.standardName}
                       </span>
                       {item.driveWebViewLink && (
-                        <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
+                        <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
                           <HardDrive className="h-2.5 w-2.5" />
                           Drive
                         </span>
@@ -611,7 +614,7 @@ export default function LawsuitDocumentsPanel({
                   <select
                     value={item.docTag || LAWSUIT_DOC_TAGS[6]}
                     onChange={(e) => void handleChangeDocTag(item.id, e.target.value)}
-                    className="max-w-[165px] px-2 py-1 text-[10px] font-semibold rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                    className="max-w-[175px] px-2.5 py-1.5 text-[10px] font-semibold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-[#b8975a]"
                   >
                     {LAWSUIT_DOC_TAGS.map((tag) => (
                       <option key={tag} value={tag}>
@@ -624,7 +627,7 @@ export default function LawsuitDocumentsPanel({
                     type="button"
                     onClick={() => handleOpenOrDownload(item)}
                     title={item.driveWebViewLink ? 'Abrir no Google Drive' : 'Baixar arquivo'}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
                   >
                     {item.driveWebViewLink ? (
                       <>
@@ -643,7 +646,7 @@ export default function LawsuitDocumentsPanel({
                     type="button"
                     onClick={() => void handleRemoveFile(item.id)}
                     title="Remover anexo"
-                    className="p-1.5 rounded-lg hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer"
+                    className="p-1.5 rounded-xl hover:bg-red-500/10 text-slate-400 hover:text-red-500 cursor-pointer transition-colors"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -654,72 +657,22 @@ export default function LawsuitDocumentsPanel({
         )}
       </div>
 
-      {/* Lista 2: Documentos Gerais da Pasta do Cliente (reutilizáveis em todos os processos) */}
-      {generalClientFiles.length > 0 && (
-        <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center justify-between">
-            <h6 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Documentos Gerais do Cliente ({generalClientFiles.length})
-            </h6>
-            <span className="text-[10px] text-slate-400">Reaproveitados automaticamente</span>
-          </div>
-          <div className="space-y-1.5">
-            {generalClientFiles.map((item) => (
-              <div
-                key={item.id}
-                className="px-3 py-2 rounded-lg bg-slate-50/80 dark:bg-slate-900/40 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0 flex items-center gap-2">
-                  <FileText className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                  <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-                    {item.standardName}
-                  </span>
-                  {item.driveWebViewLink && (
-                    <span className="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                      Drive
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleLinkGeneralFileToLawsuit(item)}
-                    title="Vincular diretamente a este processo"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold bg-[#b8975a]/15 hover:bg-[#b8975a]/25 text-[#8c6b39] dark:text-[#e2c690] cursor-pointer"
-                  >
-                    <Link2 className="h-3 w-3" />
-                    <span>Vincular</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenOrDownload(item)}
-                    className="p-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
-                    title="Abrir documento"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Rodapé pronto para Automação de Petição + Cálculo com IA */}
-      <div className="rounded-xl bg-gradient-to-r from-slate-900 to-slate-800 text-white p-3.5 border border-[#b8975a]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div className="rounded-2xl bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white p-4 border border-[#b8975a]/35 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-1.5 text-xs font-bold text-[#e2c690]">
             <Sparkles className="h-3.5 w-3.5" />
             <span>Base pronta para Petição + Cálculo Automático com IA</span>
           </div>
           <p className="text-[11px] text-slate-300 leading-relaxed">
-            Todos os anexos deste processo ({processFiles.length}) e documentos cadastrais de{' '}
-            <strong>{clientName}</strong> ({generalClientFiles.length}) ficam indexados no Google Drive prontos para gerar peças de execução e cálculos.
+            {processFiles.length > 0
+              ? `${processFiles.length} documento(s) anexado(s) especificamente a este processo indexado(s) e pronto(s) para uso na geração de peças e cálculos.`
+              : `Os documentos anexados a este processo de ${clientName} ficam organizados exclusivamente nesta pasta para peças e cálculos.`}
           </p>
         </div>
         <Link
           href="/dashboard/advogado/pastas"
-          className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold"
+          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-extrabold transition-colors"
         >
           <span>Pasta 360º</span>
           <ExternalLink className="h-3 w-3" />
