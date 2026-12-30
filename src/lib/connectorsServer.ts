@@ -40,6 +40,16 @@ export interface WhatsappStoredConfig {
   enabled: boolean;
 }
 
+export interface AutoRemindersConfig {
+  enabled: boolean;
+  agreementDaysBefore: number[];
+  hearingDaysBefore: number[];
+  copyOfficeEmail?: string;
+  lastRunAt?: string;
+  lastRunSummary?: string;
+  lastRunSentCount?: number;
+}
+
 export interface EmailSmtpStoredConfig {
   enabled: boolean;
   providerPreset: 'uol_host' | 'gmail' | 'outlook' | 'custom';
@@ -54,6 +64,7 @@ export interface EmailSmtpStoredConfig {
   lastTestedAt?: string;
   lastTestOk?: boolean;
   lastTestError?: string;
+  autoReminders?: AutoRemindersConfig;
 }
 
 export interface StoredConnectorsVault {
@@ -98,6 +109,12 @@ export const DEFAULT_CONNECTORS_VAULT: StoredConnectorsVault = {
     fromName: 'Torres & Silva Advogados Associados',
     fromEmail: 'contato@torresesilvaadvocacia.com.br',
     replyTo: 'contato@torresesilvaadvocacia.com.br',
+    autoReminders: {
+      enabled: false,
+      agreementDaysBefore: [3, 0],
+      hearingDaysBefore: [2, 0],
+      copyOfficeEmail: 'contato@torresesilvaadvocacia.com.br',
+    },
   },
 };
 
@@ -252,6 +269,10 @@ function mergeVaultDefaults(partial?: Partial<StoredConnectorsVault> | null): St
     emailSmtp: {
       ...DEFAULT_CONNECTORS_VAULT.emailSmtp,
       ...(partial?.emailSmtp || {}),
+      autoReminders: {
+        ...DEFAULT_CONNECTORS_VAULT.emailSmtp.autoReminders!,
+        ...(partial?.emailSmtp?.autoReminders || {}),
+      },
     },
   };
 }

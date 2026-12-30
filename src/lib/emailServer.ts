@@ -1,5 +1,25 @@
+import fs from 'fs';
+import path from 'path';
 import nodemailer from 'nodemailer';
 import type { EmailSmtpStoredConfig } from '@/lib/connectorsServer';
+
+const OFFICE_LOGO_CID = 'ts-office-logo';
+let cachedLogoBuffer: Buffer | null | undefined;
+
+function getOfficeLogoBuffer(): Buffer | null {
+  if (cachedLogoBuffer !== undefined) return cachedLogoBuffer;
+  try {
+    const logoPath = path.join(process.cwd(), 'public', 'logo-torres-silva.jpg');
+    if (fs.existsSync(logoPath)) {
+      cachedLogoBuffer = fs.readFileSync(logoPath);
+      return cachedLogoBuffer;
+    }
+  } catch {
+    // fallback sem imagem se indisponível
+  }
+  cachedLogoBuffer = null;
+  return null;
+}
 
 export type ClientNotificationCategory =
   | 'movimentacao'
@@ -147,18 +167,33 @@ export function buildClientNotificationEmailHtml(payload: ClientEmailPayload): s
     <tr>
       <td align="center">
         <table role="presentation" width="620" cellspacing="0" cellpadding="0" style="max-width:620px;width:100%;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #dbe2ec;box-shadow:0 4px 16px rgba(15,23,42,0.08);">
-          <!-- Cabeçalho Timbrado -->
+          <!-- Cabeçalho Timbrado com Logo Oficial -->
           <tr>
-            <td style="background:#0f172a;padding:22px 26px;border-bottom:3px solid #b8975a;">
-              <div style="font-size:11px;font-weight:700;letter-spacing:1.4px;color:#e2c690;text-transform:uppercase;">
-                ${escapeHtml(meta.badge)}
-              </div>
-              <div style="font-family:Georgia,'Times New Roman',serif;font-size:21px;font-weight:700;color:#ffffff;margin-top:6px;">
-                ${escapeHtml(officeName)}
-              </div>
-              <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
-                ${escapeHtml(meta.heading)}
-              </div>
+            <td style="background:#0f172a;padding:20px 24px;border-bottom:3px solid #b8975a;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td width="64" valign="middle" style="padding-right:14px;">
+                    <img
+                      src="cid:${OFFICE_LOGO_CID}"
+                      alt="Torres &amp; Silva"
+                      width="56"
+                      height="56"
+                      style="display:block;width:56px;height:56px;object-fit:cover;border-radius:10px;border:1.5px solid #b8975a;"
+                    />
+                  </td>
+                  <td valign="middle">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:1.4px;color:#e2c690;text-transform:uppercase;">
+                      ${escapeHtml(meta.badge)}
+                    </div>
+                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:20px;font-weight:700;color:#ffffff;margin-top:4px;line-height:1.2;">
+                      ${escapeHtml(officeName)}
+                    </div>
+                    <div style="font-size:12px;color:#cbd5e1;margin-top:3px;">
+                      ${escapeHtml(meta.heading)}
+                    </div>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
 
@@ -239,6 +274,7 @@ export async function sendSmtpEmail(params: {
   const fromEmail = (smtp.fromEmail || user).trim();
   const fromName = (smtp.fromName || 'Torres & Silva Advogados Associados').trim();
   const effectiveReplyTo = (replyTo || smtp.replyTo || fromEmail).trim();
+  const logoBuffer = html.includes(`cid:${OFFICE_LOGO_CID}`) ? getOfficeLogoBuffer() : null;
 
   const info = await transporter.sendMail({
     from: `"${fromName.replace(/"/g, '')}" <${fromEmail}>`,
@@ -248,6 +284,19 @@ export async function sendSmtpEmail(params: {
     subject: subject.trim(),
     text,
     html,
+    ...(logoBuffer
+      ? {
+          attachments: [
+            {
+              filename: 'logo-torres-silva.jpg',
+              content: logoBuffer,
+              contentType: 'image/jpeg',
+              cid: OFFICE_LOGO_CID,
+              contentDisposition: 'inline',
+            },
+          ],
+        }
+      : {}),
   });
 
   return {

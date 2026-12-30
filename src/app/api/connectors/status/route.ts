@@ -112,6 +112,22 @@ export async function GET(request: Request) {
         lastTestedAt: vault.emailSmtp.lastTestedAt || null,
         lastTestOk: vault.emailSmtp.lastTestOk ?? null,
         lastTestError: vault.emailSmtp.lastTestError || null,
+        autoReminders: {
+          enabled: Boolean(vault.emailSmtp.autoReminders?.enabled),
+          agreementDaysBefore: Array.isArray(vault.emailSmtp.autoReminders?.agreementDaysBefore)
+            ? vault.emailSmtp.autoReminders.agreementDaysBefore
+            : [3, 0],
+          hearingDaysBefore: Array.isArray(vault.emailSmtp.autoReminders?.hearingDaysBefore)
+            ? vault.emailSmtp.autoReminders.hearingDaysBefore
+            : [2, 0],
+          copyOfficeEmail:
+            vault.emailSmtp.autoReminders?.copyOfficeEmail ??
+            vault.emailSmtp.fromEmail ??
+            'contato@torresesilvaadvocacia.com.br',
+          lastRunAt: vault.emailSmtp.autoReminders?.lastRunAt || null,
+          lastRunSummary: vault.emailSmtp.autoReminders?.lastRunSummary || null,
+          lastRunSentCount: vault.emailSmtp.autoReminders?.lastRunSentCount ?? 0,
+        },
       },
     });
   } catch (err: unknown) {
@@ -162,6 +178,12 @@ export async function PATCH(request: Request) {
         fromName?: string;
         fromEmail?: string;
         replyTo?: string;
+        autoReminders?: {
+          enabled?: boolean;
+          agreementDaysBefore?: number[];
+          hearingDaysBefore?: number[];
+          copyOfficeEmail?: string;
+        };
       };
     };
 
@@ -272,6 +294,37 @@ export async function PATCH(request: Request) {
           Boolean(nextSmtp.host?.trim() && nextSmtp.user?.trim() && nextSmtp.password?.trim());
       } else if (nextSmtp.host?.trim() && nextSmtp.user?.trim() && nextSmtp.password?.trim()) {
         nextSmtp.enabled = true;
+      }
+      if (body.emailSmtp.autoReminders) {
+        const ar = body.emailSmtp.autoReminders;
+        const sanitizeDays = (arr?: number[], fallback: number[] = [3, 0]) =>
+          Array.isArray(arr)
+            ? Array.from(
+                new Set(
+                  arr
+                    .map((n) => Math.round(Number(n)))
+                    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 30)
+                )
+              ).sort((a, b) => b - a)
+            : fallback;
+        nextSmtp.autoReminders = {
+          ...(current.emailSmtp.autoReminders || {
+            enabled: false,
+            agreementDaysBefore: [3, 0],
+            hearingDaysBefore: [2, 0],
+            copyOfficeEmail: nextSmtp.fromEmail || 'contato@torresesilvaadvocacia.com.br',
+          }),
+          ...(typeof ar.enabled === 'boolean' ? { enabled: ar.enabled } : {}),
+          ...(Array.isArray(ar.agreementDaysBefore)
+            ? { agreementDaysBefore: sanitizeDays(ar.agreementDaysBefore, [3, 0]) }
+            : {}),
+          ...(Array.isArray(ar.hearingDaysBefore)
+            ? { hearingDaysBefore: sanitizeDays(ar.hearingDaysBefore, [2, 0]) }
+            : {}),
+          ...(typeof ar.copyOfficeEmail === 'string'
+            ? { copyOfficeEmail: ar.copyOfficeEmail.trim().slice(0, 180) }
+            : {}),
+        };
       }
       next.emailSmtp = nextSmtp;
     }

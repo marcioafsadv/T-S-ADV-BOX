@@ -25,6 +25,9 @@ import {
   ChevronUp,
   Mail,
   Send,
+  Clock,
+  Play,
+  Eye,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 
@@ -91,6 +94,15 @@ interface ConnectorStatusResponse {
     lastTestedAt: string | null;
     lastTestOk: boolean | null;
     lastTestError: string | null;
+    autoReminders?: {
+      enabled: boolean;
+      agreementDaysBefore: number[];
+      hearingDaysBefore: number[];
+      copyOfficeEmail: string;
+      lastRunAt: string | null;
+      lastRunSummary: string | null;
+      lastRunSentCount: number;
+    };
   };
 }
 
@@ -176,6 +188,30 @@ export default function ConectoresTab() {
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [smtpTestResult, setSmtpTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Automação Diária (08h Brasília — Vercel Cron)
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoAgreementDays, setAutoAgreementDays] = useState<number[]>([3, 0]);
+  const [autoHearingDays, setAutoHearingDays] = useState<number[]>([2, 0]);
+  const [autoCopyOffice, setAutoCopyOffice] = useState('contato@torresesilvaadvocacia.com.br');
+  const [savingAuto, setSavingAuto] = useState(false);
+  const [runningAuto, setRunningAuto] = useState<'dry' | 'live' | null>(null);
+  const [autoRunReport, setAutoRunReport] = useState<{
+    ok: boolean;
+    dryRun?: boolean;
+    summary: string;
+    items: Array<{
+      deadlineId: string;
+      category: 'acordo' | 'audiencia';
+      daysUntilDue: number;
+      dueDateBr: string;
+      processNumber: string;
+      clientName: string;
+      clientEmail: string | null;
+      status: string;
+      detail?: string;
+    }>;
+  } | null>(null);
+
   const getToken = async (): Promise<string | null> => {
     const { data } = await supabase.auth.getSession();
     return data.session?.access_token || null;
@@ -196,6 +232,16 @@ export default function ConectoresTab() {
       setSmtpUser(data.emailSmtp.user || 'contato@torresesilvaadvocacia.com.br');
       setSmtpFromName(data.emailSmtp.fromName || 'Torres & Silva Advogados Associados');
       setSmtpReplyTo(data.emailSmtp.replyTo || data.emailSmtp.fromEmail || 'contato@torresesilvaadvocacia.com.br');
+      if (data.emailSmtp.autoReminders) {
+        setAutoEnabled(Boolean(data.emailSmtp.autoReminders.enabled));
+        setAutoAgreementDays(data.emailSmtp.autoReminders.agreementDaysBefore || [3, 0]);
+        setAutoHearingDays(data.emailSmtp.autoReminders.hearingDaysBefore || [2, 0]);
+        setAutoCopyOffice(
+          data.emailSmtp.autoReminders.copyOfficeEmail ||
+            data.emailSmtp.fromEmail ||
+            'contato@torresesilvaadvocacia.com.br'
+        );
+      }
     }
     if (!data.googleDrive.configuredOnServer && !data.googleDrive.connected) {
       setShowGoogleGuide(true);
@@ -454,6 +500,73 @@ export default function ConectoresTab() {
       });
     } finally {
       setTestingSmtp(false);
+    }
+  };
+
+  const toggleReminderDay = (list: number[], day: number, setter: (v: number[]) => void) => {
+    if (list.includes(day)) {
+      setter(list.filter((d) => d !== day));
+    } else {
+      setter([...list, day].sort((a, b) => b - a));
+    }
+  };
+
+  const handleRunDailyRemindersNow = async (dryRun: boolean) => {
+    setRunningAuto(dryRun ? 'dry' : 'live');
+    setAutoRunReport(null);
+    try {
+      const token = await getToken();
+      if (!token) return;
+      const res = await fetch('/api/cron/daily-reminders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ dryRun }),
+      });
+      const json = (await res.json()) as {
+        success?: boolean;
+        dryRun?: boolean;
+        summary?: string;
+        error?: string;
+        items?: Array<{
+          deadlineId: string;
+          category: 'acordo' | 'audiencia';
+          daysUntilDue: number;
+          dueDateBr: string;
+          processNumber: string;
+          clientName: string;
+          clientEmail: string | null;
+          status: string;
+          detail?: string;
+        }>;
+      };
+      if (res.ok && json.success) {
+        setAutoRunReport({
+          ok: true,
+          dryRun: json.dryRun,
+          summary: json.summary || 'Varredura concluída.',
+          items: json.items || [],
+        });
+        if (!dryRun) await fetchStatus();
+      } else {
+        setAutoRunReport({
+          ok: false,
+          dryRun,
+          summary: json.error || 'Erro ao executar a rotina de lembretes.',
+          items: [],
+        });
+      }
+    } catch (err: unknown) {
+      setAutoRunReport({
+        ok: false,
+        dryRun,
+        summary: err instanceof Error ? err.message : 'Erro de rede ao executar varredura.',
+        items: [],
+      });
+    } finally {
+      setRunningAuto(null);
     }
   };
 
@@ -1441,6 +1554,208 @@ export default function ConectoresTab() {
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>{savingSmtp ? 'Salvando...' : 'Salvar SMTP'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* SUB-PAINEL ETAPA 2: ROBÔ DIÁRIO DE LEMBRETES AUTOMÁTICOS (08H BRASÍLIA) */}
+          <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                  <Clock className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                </div>
+                <div>
+                  <h5 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+                    Robô Diário de Lembretes Automáticos (todo dia às 08h00 · Brasília)
+                  </h5>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Dispara sozinho os e-mails timbrados com logo oficial para <strong>Pagamentos de Acordo</strong> e <strong>Audiências</strong> (com proteção contra envio duplicado).
+                  </p>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoEnabled}
+                  onChange={(e) => setAutoEnabled(e.target.checked)}
+                  className="accent-emerald-600 h-4 w-4"
+                />
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  {autoEnabled ? 'Robô Ativado (08h)' : 'Ativar Robô Diário'}
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  Pagamentos de Acordo
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { d: 5, label: '5 dias antes' },
+                    { d: 3, label: '3 dias antes' },
+                    { d: 1, label: '1 dia antes' },
+                    { d: 0, label: 'No dia' },
+                  ].map((opt) => {
+                    const active = autoAgreementDays.includes(opt.d);
+                    return (
+                      <button
+                        key={opt.d}
+                        type="button"
+                        onClick={() => toggleReminderDay(autoAgreementDays, opt.d, setAutoAgreementDays)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-[#14171f] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                  Audiências Agendadas
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { d: 3, label: '3 dias antes' },
+                    { d: 2, label: '48h antes' },
+                    { d: 1, label: 'Véspera' },
+                    { d: 0, label: 'No dia' },
+                  ].map((opt) => {
+                    const active = autoHearingDays.includes(opt.d);
+                    return (
+                      <button
+                        key={opt.d}
+                        type="button"
+                        onClick={() => toggleReminderDay(autoHearingDays, opt.d, setAutoHearingDays)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-white dark:bg-[#14171f] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Cópia (CC) p/ Controle no Outlook
+                </label>
+                <input
+                  type="email"
+                  value={autoCopyOffice}
+                  onChange={(e) => setAutoCopyOffice(e.target.value)}
+                  placeholder="contato@torresesilvaadvocacia.com.br"
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#14171f] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+            </div>
+
+            {smtpCfg?.autoReminders?.lastRunSummary && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                <strong>Última rotina:</strong> {smtpCfg.autoReminders.lastRunSummary}
+              </p>
+            )}
+
+            {autoRunReport && (
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-2 ${
+                  autoRunReport.ok
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                }`}
+              >
+                <p className="font-bold">{autoRunReport.summary}</p>
+                {autoRunReport.items.length > 0 && (
+                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                    {autoRunReport.items.map((it) => (
+                      <div
+                        key={`${it.deadlineId}-${it.status}`}
+                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800 text-[11px]"
+                      >
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          [{it.category === 'acordo' ? 'ACORDO' : 'AUDIÊNCIA'}] {it.clientName} ({it.dueDateBr}) →{' '}
+                          <span className="font-mono">{it.clientEmail || 'SEM E-MAIL'}</span>
+                        </span>
+                        <span className="text-[10px] font-bold uppercase text-slate-500">
+                          {it.detail || it.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={runningAuto !== null}
+                  onClick={() => void handleRunDailyRemindersNow(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {runningAuto === 'dry' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5 text-[#b8975a]" />
+                  )}
+                  <span>Simular Hoje (sem enviar)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={runningAuto !== null || !smtpCfg?.configured}
+                  onClick={() => void handleRunDailyRemindersNow(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {runningAuto === 'live' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  <span>Disparar Lembretes de Hoje Agora</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingAuto}
+                onClick={async () => {
+                  setSavingAuto(true);
+                  await patchConnectors(
+                    {
+                      emailSmtp: {
+                        autoReminders: {
+                          enabled: autoEnabled,
+                          agreementDaysBefore: autoAgreementDays,
+                          hearingDaysBefore: autoHearingDays,
+                          copyOfficeEmail: autoCopyOffice.trim(),
+                        },
+                      },
+                    },
+                    autoEnabled
+                      ? 'Robô diário das 08h ativado e regras salvas!'
+                      : 'Regras do robô diário salvas (atualmente pausado).'
+                  );
+                  setSavingAuto(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/50 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{savingAuto ? 'Salvando...' : 'Salvar Regras do Robô'}</span>
               </button>
             </div>
           </div>
