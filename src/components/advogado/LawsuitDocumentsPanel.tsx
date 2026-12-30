@@ -20,12 +20,23 @@ import { normalizeClientName } from '@/lib/unifiedClientDirectory';
 import type { ClientFolder, FolderFileItem, ProcessoAtivo } from '@/lib/types';
 
 export const LAWSUIT_DOC_TAGS = [
-  'Título Executivo / Contrato',
-  'Comprovante / Boleto / Fatura',
-  'Procuração / Docs Pessoais',
-  'Planilha / Cálculo',
+  'Cópia Integral',
+  'Petição Inicial',
+  'Contestação / Defesa / Impugnação',
+  'Réplica / Manifestação',
+  'Recurso / Contrarrazões / Contraminuta',
   'Petição / Peça Processual',
+  'Ata de Audiência / Termo de Acordo',
   'Sentença / Decisão / Acórdão',
+  'Despacho / Intimação / Publicação',
+  'Título Executivo / Contrato',
+  'Planilha / Cálculo',
+  'Alvará / Mandado / Ofício / RPV',
+  'Guia / Custas / Preparo',
+  'Comprovante / Boleto / Fatura',
+  'Certidão / Trânsito em Julgado',
+  'Laudo Pericial / Quesitos',
+  'Procuração / Docs Pessoais',
   'Prova / Anexo Geral',
 ] as const;
 
