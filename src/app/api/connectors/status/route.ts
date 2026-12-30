@@ -125,8 +125,11 @@ export async function GET(request: Request) {
             vault.emailSmtp.fromEmail ??
             'contato@torresesilvaadvocacia.com.br',
           lastRunAt: vault.emailSmtp.autoReminders?.lastRunAt || null,
+          lastRunSource: vault.emailSmtp.autoReminders?.lastRunSource || null,
           lastRunSummary: vault.emailSmtp.autoReminders?.lastRunSummary || null,
           lastRunSentCount: vault.emailSmtp.autoReminders?.lastRunSentCount ?? 0,
+          lastAutoRunAt: vault.emailSmtp.autoReminders?.lastAutoRunAt || null,
+          lastAutoRunSummary: vault.emailSmtp.autoReminders?.lastAutoRunSummary || null,
         },
       },
     });

@@ -46,8 +46,11 @@ export interface AutoRemindersConfig {
   hearingDaysBefore: number[];
   copyOfficeEmail?: string;
   lastRunAt?: string;
+  lastRunSource?: 'vercel_cron' | 'manual_lawyer';
   lastRunSummary?: string;
   lastRunSentCount?: number;
+  lastAutoRunAt?: string;
+  lastAutoRunSummary?: string;
 }
 
 export interface EmailSmtpStoredConfig {

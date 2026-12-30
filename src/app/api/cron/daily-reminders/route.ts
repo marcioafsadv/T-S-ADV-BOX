@@ -17,6 +17,7 @@ import { buildClientNotificationEmailHtml, sendSmtpEmail } from '@/lib/emailServ
 import type { ClientFolder, PrazoFatal } from '@/lib/types';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 interface ReminderPreviewItem {
   deadlineId: string;
@@ -91,6 +92,21 @@ async function runDailyReminders(options: {
   };
 
   if (!options.forceRunWhenDisabled && !autoCfg.enabled) {
+    const skippedSummary = `Cron 08h (${getSaoPauloDateKey()}): acionado pela Vercel, mas o robô está desativado em Conectores.`;
+    if (options.triggerSource === 'vercel_cron') {
+      const nextVault = {
+        ...vault,
+        emailSmtp: {
+          ...vault.emailSmtp,
+          autoReminders: {
+            ...autoCfg,
+            lastAutoRunAt: new Date().toISOString(),
+            lastAutoRunSummary: skippedSummary,
+          },
+        },
+      };
+      await writeConnectorsVault(adminClient, serviceKey, nextVault).catch(() => {});
+    }
     return {
       success: true,
       skipped: true,
@@ -423,15 +439,23 @@ async function runDailyReminders(options: {
     : `Execução (${todayKey}): ${sentCount} e-mail(s) enviado(s), ${results.filter((r) => r.status === 'skipped_already_sent').length} já avisado(s), ${results.filter((r) => r.status === 'skipped_no_email').length} sem e-mail.`;
 
   if (!options.dryRun) {
+    const nowIso = new Date().toISOString();
     const nextVault = {
       ...vault,
       emailSmtp: {
         ...vault.emailSmtp,
         autoReminders: {
           ...autoCfg,
-          lastRunAt: new Date().toISOString(),
+          lastRunAt: nowIso,
+          lastRunSource: options.triggerSource,
           lastRunSummary: summaryText,
           lastRunSentCount: sentCount,
+          ...(options.triggerSource === 'vercel_cron'
+            ? {
+                lastAutoRunAt: nowIso,
+                lastAutoRunSummary: summaryText,
+              }
+            : {}),
         },
       },
     };
@@ -455,7 +479,11 @@ async function runDailyReminders(options: {
 export async function GET(request: Request) {
   const cronSecret = (process.env.CRON_SECRET || '').trim();
   const authHeader = request.headers.get('authorization') || '';
-  const isVercelCronHeader = request.headers.get('x-vercel-cron') === '1';
+  const userAgent = (request.headers.get('user-agent') || '').toLowerCase();
+  const isVercelCronHeader =
+    request.headers.get('x-vercel-cron') === '1' ||
+    Boolean(request.headers.get('x-vercel-cron-schedule')) ||
+    userAgent.startsWith('vercel-cron/');
 
   let authorized = false;
   if (cronSecret) {

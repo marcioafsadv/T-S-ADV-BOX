@@ -100,8 +100,11 @@ interface ConnectorStatusResponse {
       hearingDaysBefore: number[];
       copyOfficeEmail: string;
       lastRunAt: string | null;
+      lastRunSource: 'vercel_cron' | 'manual_lawyer' | null;
       lastRunSummary: string | null;
       lastRunSentCount: number;
+      lastAutoRunAt: string | null;
+      lastAutoRunSummary: string | null;
     };
   };
 }
@@ -114,6 +117,20 @@ function formatBytesHuman(bytes: number | null | undefined): string {
   if (gb >= 1) return `${gb.toFixed(1).replace('.', ',')} GB`;
   const mb = bytes / 1024 ** 2;
   return `${mb.toFixed(0)} MB`;
+}
+
+function formatDateTimeBrasilia(iso?: string | null): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(dt);
 }
 
 export default function ConectoresTab() {
@@ -1663,11 +1680,67 @@ export default function ConectoresTab() {
               </div>
             </div>
 
-            {smtpCfg?.autoReminders?.lastRunSummary && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                <strong>Última rotina:</strong> {smtpCfg.autoReminders.lastRunSummary}
-              </p>
-            )}
+            {/* Painel de Confirmação de Execução Automática vs Manual */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full border ${
+                      smtpCfg?.autoReminders?.enabled
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                    }`}
+                  >
+                    {smtpCfg?.autoReminders?.enabled
+                      ? 'Automação Salva e Ativa (08h Brasília)'
+                      : 'Automação Pausada (marque acima e clique em Salvar)'}
+                  </span>
+                  {autoEnabled !== Boolean(smtpCfg?.autoReminders?.enabled) && (
+                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                      • Alteração pendente: clique em &quot;Salvar Regras do Robô&quot;
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] text-slate-400">
+                  Contagem em dias corridos • Cron diário 08h00 (Vercel)
+                </span>
+              </div>
+
+              <div className="text-slate-600 dark:text-slate-300">
+                <strong>Último disparo automático (Robô 08h):</strong>{' '}
+                {smtpCfg?.autoReminders?.lastAutoRunAt ? (
+                  <span>
+                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                      {formatDateTimeBrasilia(smtpCfg.autoReminders.lastAutoRunAt)}
+                    </span>{' '}
+                    — {smtpCfg.autoReminders.lastAutoRunSummary || 'Executado com sucesso.'}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">
+                    Ainda não executou no automático (próxima janela: 08h00 de Brasília após ativar e salvar).
+                  </span>
+                )}
+              </div>
+
+              {smtpCfg?.autoReminders?.lastRunAt &&
+                smtpCfg.autoReminders.lastRunSource === 'manual_lawyer' && (
+                  <div className="text-slate-500 dark:text-slate-400">
+                    <strong>Último disparo manual:</strong>{' '}
+                    <span className="font-mono">
+                      {formatDateTimeBrasilia(smtpCfg.autoReminders.lastRunAt)}
+                    </span>{' '}
+                    — {smtpCfg.autoReminders.lastRunSummary}
+                  </div>
+                )}
+
+              {smtpCfg?.autoReminders?.lastRunSummary &&
+                !smtpCfg.autoReminders.lastAutoRunAt &&
+                !smtpCfg.autoReminders.lastRunSource && (
+                  <div className="text-slate-500 dark:text-slate-400">
+                    <strong>Última rotina registrada:</strong> {smtpCfg.autoReminders.lastRunSummary}
+                  </div>
+                )}
+            </div>
 
             {autoRunReport && (
               <div
