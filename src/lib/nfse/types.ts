@@ -76,6 +76,8 @@ export interface NfseTomadorInput {
 
 export interface NfseEmitRequestInput {
   entryId?: string;
+  clientFolderId?: string;
+  lawsuitNumber?: string;
   competenceDate: string; // YYYY-MM-DD
   serviceAmount: number;
   description: string;

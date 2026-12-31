@@ -22,6 +22,7 @@ import {
   type IssuedNfseRecord,
   type NfseEmitRequestInput,
 } from '@/lib/nfse/types';
+import type { FolderFileItem } from '@/lib/types';
 import {
   ensureOfficeDriveHierarchy,
   findOrCreateDriveFolder,
@@ -237,6 +238,8 @@ export async function POST(request: Request) {
 
     // 7. Salva XML oficial (+ DANFSe PDF ou HTML) automaticamente na Pasta do Cliente no Google Drive
     let driveWarning: string | null = null;
+    let uploadedDanfseFileId: string | undefined;
+    let uploadedDanfseSizeKb = 12;
     if (body.saveToDrive && vault.googleDrive.connected) {
       try {
         const { accessToken } = await refreshGoogleAccessTokenIfNeeded(
@@ -285,22 +288,142 @@ export async function POST(request: Request) {
             buffer: officialPdfBuf,
           });
           record.drivePdfUrl = pdfUp.webViewLink;
+          uploadedDanfseFileId = pdfUp.id;
+          uploadedDanfseSizeKb = Math.max(1, Math.round(officialPdfBuf.length / 1024));
         } else {
           const htmlDoc = buildDanfseHtmlDocument(record);
+          const htmlBuf = Buffer.from(htmlDoc, 'utf8');
           const htmlUp = await uploadBufferToGoogleDrive({
             accessToken,
             parentFolderId: nfFolder.id,
             fileName: `${baseFileName}_DANFSe.html`,
             mimeType: 'text/html',
-            buffer: Buffer.from(htmlDoc, 'utf8'),
+            buffer: htmlBuf,
           });
           record.drivePdfUrl = htmlUp.webViewLink;
+          uploadedDanfseFileId = htmlUp.id;
+          uploadedDanfseSizeKb = Math.max(1, Math.round(htmlBuf.length / 1024));
         }
       } catch (drvErr: unknown) {
         driveWarning =
           drvErr instanceof Error
             ? `NFS-e emitida, mas falhou ao salvar no Google Drive: ${drvErr.message}`
             : 'NFS-e emitida, mas não foi possível salvar no Google Drive.';
+      }
+    }
+
+    // 7.5. Governança Jurídica: arquiva automaticamente a NFS-e oficial (Produção) na Pasta do Cliente (client_folders)
+    // já marcada com `clientVisible: true` para futura Área do Cliente com acesso exclusivo.
+    let archivedInFolder = false;
+    if (record.environment === 'producao') {
+      try {
+        const normName = (s: string) =>
+          s
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const targetNameNorm = normName(record.tomadorName);
+        const targetDocDigits = onlyDigits(record.tomadorCpfCnpj);
+
+        let targetRow: { id: string; client_name: string; files: FolderFileItem[] | null } | null =
+          null;
+
+        if (body.clientFolderId) {
+          const { data } = await auth.adminClient
+            .from('client_folders')
+            .select('id, client_name, files')
+            .eq('id', body.clientFolderId)
+            .maybeSingle();
+          if (data) {
+            targetRow = data as { id: string; client_name: string; files: FolderFileItem[] | null };
+          }
+        }
+
+        if (!targetRow) {
+          const { data: allFolders } = await auth.adminClient
+            .from('client_folders')
+            .select('id, client_name, notes, files')
+            .order('updated_at', { ascending: false })
+            .limit(300);
+
+          if (Array.isArray(allFolders)) {
+            const matched = allFolders.find((row: Record<string, unknown>) => {
+              const fn = normName(String(row.client_name || ''));
+              if (fn && targetNameNorm && (fn === targetNameNorm || fn.includes(targetNameNorm) || targetNameNorm.includes(fn))) {
+                return true;
+              }
+              if (targetDocDigits.length >= 11) {
+                const notesDigits = onlyDigits(String(row.notes || ''));
+                if (notesDigits.includes(targetDocDigits)) return true;
+              }
+              return false;
+            });
+            if (matched) {
+              targetRow = matched as {
+                id: string;
+                client_name: string;
+                files: FolderFileItem[] | null;
+              };
+            }
+          }
+        }
+
+        const compParts = record.competenceDate.match(/^(\d{4})-(\d{2})/);
+        const compLabel = compParts ? `${compParts[2]}/${compParts[1]}` : record.competenceDate;
+        const moneyLabel = record.amount.toLocaleString('pt-BR', {
+          style: 'currency',
+          currency: 'BRL',
+        });
+        const nowIso = new Date().toISOString();
+
+        const nfseFileItem: FolderFileItem = {
+          id: `nfse-${record.chaveAcesso.slice(-16)}`,
+          kind: 'nfse_invoice',
+          checklistItemId: null,
+          docTag: 'Nota Fiscal (NFS-e)',
+          originalName: `NFSe_${numeroNfse}_${record.competenceDate}.${officialPdfBuf ? 'pdf' : 'html'}`,
+          standardName: `NFS-e nº ${numeroNfse} (${compLabel}) — ${moneyLabel}`,
+          sizeKb: uploadedDanfseSizeKb,
+          uploadedAt: nowIso,
+          driveFileId: uploadedDanfseFileId,
+          driveWebViewLink: record.drivePdfUrl || record.driveXmlUrl,
+          driveFolderUrl: record.driveFolderUrl,
+          storageProvider: record.drivePdfUrl ? 'google_drive' : 'local',
+          lawsuitNumber: body.lawsuitNumber || null,
+          clientVisible: true,
+          nfseSnapshot: record as unknown as Record<string, unknown>,
+        };
+
+        if (targetRow) {
+          const existingFiles = Array.isArray(targetRow.files) ? targetRow.files : [];
+          const alreadyExists = existingFiles.some((f) => f.id === nfseFileItem.id);
+          const nextFiles = alreadyExists
+            ? existingFiles.map((f) => (f.id === nfseFileItem.id ? nfseFileItem : f))
+            : [nfseFileItem, ...existingFiles];
+
+          await auth.adminClient
+            .from('client_folders')
+            .update({ files: nextFiles, updated_at: nowIso })
+            .eq('id', targetRow.id);
+          archivedInFolder = true;
+        } else {
+          await auth.adminClient.from('client_folders').insert({
+            client_name: record.tomadorName,
+            client_whatsapp: body.tomador.phone || '',
+            case_type: targetDocDigits.length === 14 ? 'Empresarial / Pessoa Jurídica' : 'Cível Geral',
+            checklist: [],
+            notes: `Pasta criada automaticamente pela Governança Fiscal (NFS-e nº ${numeroNfse}).`,
+            files: [nfseFileItem],
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+          archivedInFolder = true;
+        }
+      } catch {
+        // arquivamento best-effort — não bloqueia retorno da NF autorizada
       }
     }
 
@@ -363,6 +486,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       nfse: record,
+      archivedInFolder,
       xmlContent: nfseXml,
       danfsePdfBase64: officialPdfBuf ? officialPdfBuf.toString('base64') : null,
       driveWarning,

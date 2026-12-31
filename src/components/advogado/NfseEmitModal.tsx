@@ -264,6 +264,8 @@ export default function NfseEmitModal({
         },
         body: JSON.stringify({
           entryId: entry.id,
+          clientFolderId: matchedClient?.folderId || undefined,
+          lawsuitNumber: entry.process_number || undefined,
           competenceDate,
           serviceAmount: amt,
           description: description.trim(),

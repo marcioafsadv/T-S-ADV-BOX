@@ -35,6 +35,7 @@ import {
   Clock,
   HardDrive,
   Loader2,
+  Receipt,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate } from '@/lib/businessDays';
@@ -58,6 +59,8 @@ import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import ClientContractsPanel from '@/components/advogado/ClientContractsPanel';
 import PreLawsuitsPanel from '@/components/advogado/PreLawsuitsPanel';
+import { parseEntryNfse, type IssuedNfseRecord } from '@/lib/nfse/types';
+import { openDanfsePrintWindow } from '@/lib/nfse/danfseReport';
 import type {
   ClientFolder,
   ClienteCadastrado,
@@ -1378,9 +1381,71 @@ export default function PastaClienteOrganizer() {
   const folderDocumentFiles = useMemo(() => {
     if (!selectedFolder) return [];
     return (selectedFolder.files || []).filter(
-      (f) => !f.kind || f.kind === 'document'
+      (f) => !f.kind || f.kind === 'document' || f.kind === 'nfse_invoice'
     );
   }, [selectedFolder]);
+
+  const clientIssuedNfses = useMemo(() => {
+    const map = new Map<
+      string,
+      { nfse: IssuedNfseRecord; inFolder: boolean; fileId?: string }
+    >();
+
+    if (selectedFolder) {
+      for (const f of selectedFolder.files || []) {
+        if (f.kind === 'nfse_invoice' && f.nfseSnapshot) {
+          const snap = f.nfseSnapshot as unknown as IssuedNfseRecord;
+          if (snap?.chaveAcesso) {
+            map.set(snap.chaveAcesso, { nfse: snap, inFolder: true, fileId: f.id });
+          }
+        }
+      }
+    }
+
+    if (selectedItem) {
+      for (const fe of selectedItem.financials || []) {
+        const { nfse } = parseEntryNfse(fe.notes);
+        if (nfse && nfse.chaveAcesso && !map.has(nfse.chaveAcesso)) {
+          map.set(nfse.chaveAcesso, { nfse, inFolder: false });
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.nfse.issuedAt || '').localeCompare(String(a.nfse.issuedAt || ''))
+    );
+  }, [selectedFolder, selectedItem]);
+
+  const handleArchiveNfseToFolder = async (nfse: IssuedNfseRecord) => {
+    if (!selectedFolder) return;
+    const compParts = nfse.competenceDate.match(/^(\d{4})-(\d{2})/);
+    const compLabel = compParts ? `${compParts[2]}/${compParts[1]}` : nfse.competenceDate;
+    const moneyLabel = formatMoneyBRL(nfse.amount);
+    const nowIso = new Date().toISOString();
+    const itemId = `nfse-${nfse.chaveAcesso.slice(-16)}`;
+    const newItem: FolderFileItem = {
+      id: itemId,
+      kind: 'nfse_invoice',
+      checklistItemId: null,
+      docTag: 'Nota Fiscal (NFS-e)',
+      originalName: `NFSe_${nfse.numeroNfse}_${nfse.competenceDate}.pdf`,
+      standardName: `NFS-e nº ${nfse.numeroNfse} (${compLabel}) — ${moneyLabel}`,
+      sizeKb: 12,
+      uploadedAt: nowIso,
+      driveWebViewLink: nfse.drivePdfUrl || nfse.driveXmlUrl,
+      driveFolderUrl: nfse.driveFolderUrl,
+      storageProvider: nfse.drivePdfUrl ? 'google_drive' : 'local',
+      clientVisible: true,
+      nfseSnapshot: nfse as unknown as Record<string, unknown>,
+    };
+    const existingFiles = selectedFolder.files || [];
+    if (existingFiles.some((f) => f.id === itemId)) return;
+    await persistFolderUpdate({
+      ...selectedFolder,
+      files: [newItem, ...existingFiles],
+      updated_at: nowIso,
+    });
+  };
 
   const preLawsuitsBadgeCount = useMemo(() => {
     if (!selectedFolder) return 0;
@@ -1399,7 +1464,13 @@ export default function PastaClienteOrganizer() {
   }, [selectedFolder]);
 
   const effectiveFileLawsuitFilter = useMemo(() => {
-    if (fileLawsuitFilter === 'all' || fileLawsuitFilter === 'general') return fileLawsuitFilter;
+    if (
+      fileLawsuitFilter === 'all' ||
+      fileLawsuitFilter === 'general' ||
+      fileLawsuitFilter === 'nfse'
+    ) {
+      return fileLawsuitFilter;
+    }
     const belongsToCurrent = selectedItem?.lawsuits.some(
       (ls) => ls.id === fileLawsuitFilter || ls.process_number === fileLawsuitFilter
     );
@@ -1408,8 +1479,13 @@ export default function PastaClienteOrganizer() {
 
   const filteredFolderDocumentFiles = useMemo(() => {
     if (effectiveFileLawsuitFilter === 'all') return folderDocumentFiles;
+    if (effectiveFileLawsuitFilter === 'nfse') {
+      return folderDocumentFiles.filter((f) => f.kind === 'nfse_invoice');
+    }
     if (effectiveFileLawsuitFilter === 'general') {
-      return folderDocumentFiles.filter((f) => !f.lawsuitId && !f.lawsuitNumber);
+      return folderDocumentFiles.filter(
+        (f) => f.kind !== 'nfse_invoice' && !f.lawsuitId && !f.lawsuitNumber
+      );
     }
     return folderDocumentFiles.filter(
       (f) => f.lawsuitId === effectiveFileLawsuitFilter || f.lawsuitNumber === effectiveFileLawsuitFilter
@@ -2835,10 +2911,10 @@ export default function PastaClienteOrganizer() {
                               </div>
                             </div>
 
-                            {selectedItem.lawsuits.length > 0 && folderDocumentFiles.length > 0 && (
+                            {folderDocumentFiles.length > 0 && (
                               <div className="flex flex-wrap items-center gap-2 pt-1">
                                 <span className="text-[10px] font-bold uppercase text-slate-400">
-                                  Filtrar por processo:
+                                  Filtrar arquivos:
                                 </span>
                                 <select
                                   value={effectiveFileLawsuitFilter}
@@ -2848,8 +2924,11 @@ export default function PastaClienteOrganizer() {
                                   <option value="all">
                                     Todos os arquivos ({folderDocumentFiles.length})
                                   </option>
+                                  <option value="nfse">
+                                    Notas Fiscais / NFS-e ({folderDocumentFiles.filter((f) => f.kind === 'nfse_invoice').length})
+                                  </option>
                                   <option value="general">
-                                    Gerais do cliente ({folderDocumentFiles.filter((f) => !f.lawsuitId && !f.lawsuitNumber).length})
+                                    Gerais do cliente ({folderDocumentFiles.filter((f) => f.kind !== 'nfse_invoice' && !f.lawsuitId && !f.lawsuitNumber).length})
                                   </option>
                                   {selectedItem.lawsuits.map((ls) => {
                                     const cnt = folderDocumentFiles.filter(
@@ -2880,64 +2959,109 @@ export default function PastaClienteOrganizer() {
                               </div>
                             ) : (
                               <div className="space-y-2">
-                                {filteredFolderDocumentFiles.map((fileItem) => (
+                                {filteredFolderDocumentFiles.map((fileItem) => {
+                                  const isNfseFile = fileItem.kind === 'nfse_invoice';
+                                  const nfseSnap = isNfseFile
+                                    ? (fileItem.nfseSnapshot as unknown as IssuedNfseRecord | undefined)
+                                    : undefined;
+
+                                  return (
                                   <div
                                     key={fileItem.id}
-                                    className="p-3 rounded-xl bg-white dark:bg-[#1a1a1a] border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                                    className={`p-3 rounded-xl bg-white dark:bg-[#1a1a1a] border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                                      isNfseFile
+                                        ? 'border-emerald-300/80 dark:border-emerald-800/70'
+                                        : 'border-slate-200 dark:border-slate-800'
+                                    }`}
                                   >
                                     <div className="flex items-start gap-2.5 min-w-0">
-                                      <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
+                                      {isNfseFile ? (
+                                        <Receipt className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                      ) : (
+                                        <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
+                                      )}
                                       <div className="min-w-0">
                                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                           <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
                                             {fileItem.standardName}
                                           </span>
+                                          {isNfseFile && (
+                                            <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                              NFS-e Oficial
+                                            </span>
+                                          )}
+                                          {fileItem.clientVisible && (
+                                            <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20">
+                                              <ShieldCheck className="h-2.5 w-2.5" />
+                                              Área do Cliente
+                                            </span>
+                                          )}
                                           {fileItem.driveWebViewLink && (
-                                            <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
+                                            <a
+                                              href={fileItem.driveWebViewLink}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25 hover:bg-blue-500/25"
+                                            >
                                               <HardDrive className="h-2.5 w-2.5" />
                                               Drive
-                                            </span>
+                                            </a>
                                           )}
                                           {fileItem.lawsuitNumber && (
                                             <span className="shrink-0 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
                                               Proc. {fileItem.lawsuitNumber}
                                             </span>
                                           )}
-                                          {fileItem.docTag && (
+                                          {fileItem.docTag && !isNfseFile && (
                                             <span className="shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                                               {fileItem.docTag}
                                             </span>
                                           )}
                                         </div>
                                         <span className="block text-[10px] text-slate-400 truncate">
-                                          Original: {fileItem.originalName} • {fileItem.sizeKb} KB
+                                          {isNfseFile && nfseSnap?.chaveAcesso
+                                            ? `Chave: ${nfseSnap.chaveAcesso}`
+                                            : `Original: ${fileItem.originalName} • ${fileItem.sizeKb} KB`}
                                         </span>
                                       </div>
                                     </div>
 
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                      <select
-                                        value={fileItem.checklistItemId || ''}
-                                        onChange={(e) =>
-                                          handleMapFileToChecklist(fileItem.id, e.target.value)
-                                        }
-                                        className="max-w-[155px] px-2 py-1 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                                      >
-                                        <option value="">— classificar —</option>
-                                        {selectedFolder.checklist.map((c) => (
-                                          <option key={c.id} value={c.id}>
-                                            {c.label}
-                                          </option>
-                                        ))}
-                                      </select>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDownloadRenamed(fileItem)}
-                                        title="Baixar com nome padronizado"
-                                        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-[#b8975a] cursor-pointer"
-                                      >
-                                        <Download className="h-3.5 w-3.5" />
-                                      </button>
+                                      {isNfseFile && nfseSnap ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => openDanfsePrintWindow(nfseSnap)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer"
+                                        >
+                                          <Printer className="h-3 w-3" />
+                                          <span>DANFSe</span>
+                                        </button>
+                                      ) : (
+                                        <>
+                                          <select
+                                            value={fileItem.checklistItemId || ''}
+                                            onChange={(e) =>
+                                              handleMapFileToChecklist(fileItem.id, e.target.value)
+                                            }
+                                            className="max-w-[155px] px-2 py-1 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                                          >
+                                            <option value="">— classificar —</option>
+                                            {selectedFolder.checklist.map((c) => (
+                                              <option key={c.id} value={c.id}>
+                                                {c.label}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDownloadRenamed(fileItem)}
+                                            title="Baixar com nome padronizado"
+                                            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-[#b8975a] cursor-pointer"
+                                          >
+                                            <Download className="h-3.5 w-3.5" />
+                                          </button>
+                                        </>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => handleRemoveFile(fileItem.id)}
@@ -2948,7 +3072,8 @@ export default function PastaClienteOrganizer() {
                                       </button>
                                     </div>
                                   </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -3091,6 +3216,117 @@ export default function PastaClienteOrganizer() {
                       )}
                     </div>
 
+                    {/* Notas Fiscais Emitidas (NFS-e Nacional Gov.br — Governança Fiscal) */}
+                    <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Receipt className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                          <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                            Notas Fiscais Emitidas (NFS-e)
+                          </h3>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                            {clientIssuedNfses.length} emitida(s)
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          Guarda automática • Pronta para Área do Cliente
+                        </span>
+                      </div>
+
+                      {clientIssuedNfses.length === 0 ? (
+                        <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                          Nenhuma NFS-e emitida para este cliente ainda. Ao emitir no{' '}
+                          <strong>Controle de Honorários</strong>, o PDF/XML fica guardado automaticamente aqui e na Pasta do Cliente.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {clientIssuedNfses.map(({ nfse, inFolder }) => {
+                            const portalUrl =
+                              nfse.environment === 'homologacao'
+                                ? `https://www.producaorestrita.nfse.gov.br/ConsultaPublica/?tpc=2&chave=${encodeURIComponent(nfse.chaveAcesso)}`
+                                : `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${encodeURIComponent(nfse.chaveAcesso)}`;
+                            return (
+                              <div
+                                key={nfse.chaveAcesso}
+                                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-bold text-slate-900 dark:text-white">
+                                      NFS-e nº {nfse.numeroNfse}
+                                    </span>
+                                    <span
+                                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
+                                        nfse.environment === 'homologacao'
+                                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      }`}
+                                    >
+                                      {nfse.environment === 'homologacao' ? 'Homologação' : 'Produção'}
+                                    </span>
+                                    {inFolder && (
+                                      <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-300">
+                                        Arquivada na Pasta
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 truncate max-w-md">
+                                    Comp.: {nfse.competenceDate.split('-').reverse().join('/')} •{' '}
+                                    {formatMoneyBRL(nfse.amount)} • {nfse.description}
+                                  </p>
+                                  <p className="text-[10px] font-mono text-slate-400 truncate max-w-md">
+                                    Chave: {nfse.chaveAcesso}
+                                  </p>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openDanfsePrintWindow(nfse)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                    <span>DANFSe v2.0</span>
+                                  </button>
+                                  {nfse.driveFolderUrl && (
+                                    <a
+                                      href={nfse.driveFolderUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-blue-700 dark:text-blue-300 text-[11px] font-bold"
+                                    >
+                                      <HardDrive className="h-3.5 w-3.5" />
+                                      <span>Drive</span>
+                                    </a>
+                                  )}
+                                  <a
+                                    href={portalUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-semibold"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    <span>Gov.br</span>
+                                  </a>
+                                  {!inFolder && selectedFolder && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleArchiveNfseToFolder(nfse)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                    >
+                                      <FolderCheck className="h-3.5 w-3.5" />
+                                      <span>Arquivar na Pasta</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
                     {/* Honorários & Lançamentos */}
                     <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3143,36 +3379,49 @@ export default function PastaClienteOrganizer() {
                           </div>
 
                           <div className="space-y-2">
-                            {selectedItem.financials.map((fe) => (
-                              <div
-                                key={fe.id}
-                                className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <p className="font-bold text-slate-900 dark:text-white truncate">
-                                    {fe.description}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500">
-                                    Venc.: {fe.due_date ? parseLocalDate(fe.due_date).toLocaleDateString('pt-BR') : '—'}
-                                    {fe.process_number ? ` • ${fe.process_number}` : ''}
-                                  </p>
+                            {selectedItem.financials.map((fe) => {
+                              const { nfse: feNfse } = parseEntryNfse(fe.notes);
+                              return (
+                                <div
+                                  key={fe.id}
+                                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900 dark:text-white truncate">
+                                      {fe.description}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500">
+                                      Venc.: {fe.due_date ? parseLocalDate(fe.due_date).toLocaleDateString('pt-BR') : '—'}
+                                      {fe.process_number ? ` • ${fe.process_number}` : ''}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {feNfse && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openDanfsePrintWindow(feNfse)}
+                                        className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+                                      >
+                                        <Receipt className="h-3 w-3" />
+                                        <span>NF #{feNfse.numeroNfse}</span>
+                                      </button>
+                                    )}
+                                    <span className="font-mono font-bold text-slate-900 dark:text-white">
+                                      {formatMoneyBRL(fe.amount)}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                        fe.status === 'pago'
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      {fe.status === 'pago' ? 'Pago' : 'Pendente'}
+                                    </span>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <span className="font-mono font-bold text-slate-900 dark:text-white">
-                                    {formatMoneyBRL(fe.amount)}
-                                  </span>
-                                  <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                      fe.status === 'pago'
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                                    }`}
-                                  >
-                                    {fe.status === 'pago' ? 'Pago' : 'Pendente'}
-                                  </span>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </>
                       )}

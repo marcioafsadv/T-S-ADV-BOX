@@ -265,8 +265,11 @@ export interface FolderFileItem {
     | 'clt_calculation'
     | 'contract_advisory'
     | 'contract_deadline'
-    | 'pre_lawsuit_case';
+    | 'pre_lawsuit_case'
+    | 'nfse_invoice';
   calculationSnapshot?: Record<string, unknown>;
+  nfseSnapshot?: Record<string, unknown>;
+  clientVisible?: boolean;
   driveFileId?: string;
   driveWebViewLink?: string;
   driveFolderUrl?: string;
