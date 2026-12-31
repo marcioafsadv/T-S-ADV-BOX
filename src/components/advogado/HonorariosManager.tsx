@@ -25,14 +25,20 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import { DEFAULT_PARTNERS, loadOfficeConfig, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
 import {
+  attachCardDeductionMeta,
   buildPartnerAdvanceLabel,
   buildPartnerAdvanceOptions,
+  computeMonthlyAccountability,
+  isCardDiscountIncludedInOfficeExpenses,
   isCashOutflowType,
+  isPartnerCardInstallmentLabel,
+  parseCardDeductionMeta,
   type PartnerAdvanceOption,
 } from '@/lib/partnerAdvances';
 import ContratosMensaisTab from '@/components/advogado/ContratosMensaisTab';
 import BankStatementImportModal from '@/components/advogado/BankStatementImportModal';
 import NfseEmitModal from '@/components/advogado/NfseEmitModal';
+import PrestacaoContasPanel from '@/components/advogado/PrestacaoContasPanel';
 import {
   attachEntryNfse,
   parseEntryNfse,
@@ -67,11 +73,24 @@ const TYPE_LABELS: Record<FinancialEntryType, string> = {
   alvara: 'Alvará (MLE)',
   despesa: 'Despesa',
   adiantamento: 'Adiantamento Sócio',
+  desconto_cartao: 'Cartão PJ (Sócio)',
 };
 
-function normalizeDbEntryType(rawType: unknown, installmentLabel?: unknown): FinancialEntryType {
+function normalizeDbEntryType(
+  rawType: unknown,
+  installmentLabel?: unknown,
+  notes?: unknown
+): FinancialEntryType {
   const t = String(rawType || '');
   const label = String(installmentLabel || '');
+  const notesStr = typeof notes === 'string' ? notes : '';
+  if (
+    t === 'desconto_cartao' ||
+    isPartnerCardInstallmentLabel(label) ||
+    Boolean(parseCardDeductionMeta(notesStr).meta)
+  ) {
+    return 'desconto_cartao';
+  }
   if (t === 'adiantamento' || /^adiantamento\b/i.test(label)) {
     return 'adiantamento';
   }
@@ -185,7 +204,10 @@ function buildSampleEntries(): FinancialEntry[] {
 function deriveEntryStatus(
   e: FinancialEntry,
   todayKey: string
-): 'recebido' | 'atrasado' | 'a_receber' | 'paga' | 'a_pagar' | 'retirado' | 'programado' {
+): 'recebido' | 'atrasado' | 'a_receber' | 'paga' | 'a_pagar' | 'retirado' | 'programado' | 'desconto' {
+  if (e.entry_type === 'desconto_cartao') {
+    return 'desconto';
+  }
   if (e.entry_type === 'adiantamento') {
     return e.status === 'pago' ? 'retirado' : 'programado';
   }
@@ -233,7 +255,7 @@ export default function HonorariosManager() {
   const [monthFilter, setMonthFilter] = useState(currentMonthKey);
   const [allMonths, setAllMonths] = useState(false);
   const [statusFilter, setStatusFilter] = useState<
-    'todos' | 'atrasado' | 'a_receber' | 'recebido' | 'alvara' | 'despesas' | 'adiantamentos'
+    'todos' | 'atrasado' | 'a_receber' | 'recebido' | 'alvara' | 'despesas' | 'adiantamentos' | 'descontos_cartao'
   >('todos');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -352,7 +374,7 @@ export default function HonorariosManager() {
               client_whatsapp: String(row.client_whatsapp || ''),
               process_number: String(row.process_number || ''),
               description: String(row.description || ''),
-              entry_type: normalizeDbEntryType(row.entry_type, row.installment_label),
+              entry_type: normalizeDbEntryType(row.entry_type, row.installment_label, row.notes),
               amount: Number(row.amount || 0),
               due_date: String(row.due_date || todayKey),
               paid_at: row.paid_at ? String(row.paid_at) : null,
@@ -385,9 +407,21 @@ export default function HonorariosManager() {
 
   const getDerivedStatus = (e: FinancialEntry) => deriveEntryStatus(e, todayKey);
 
+  // Relatório mensal de Prestação de Contas (Rateio 50/50 entre sócios)
+  const accountabilityMonthKey = allMonths ? currentMonthKey : monthFilter;
+  const accountabilityReport = useMemo(
+    () =>
+      computeMonthlyAccountability({
+        entries,
+        monthKey: accountabilityMonthKey,
+        partners: partnerOptions,
+      }),
+    [entries, accountabilityMonthKey, partnerOptions]
+  );
+
   // KPIs
   const kpis = useMemo(() => {
-    const targetMonth = allMonths ? currentMonthKey : monthFilter;
+    const targetMonth = accountabilityMonthKey;
     const inMonth = entries.filter((e) => getMonthKey(e.due_date) === targetMonth);
 
     const recebidoMes = inMonth
@@ -411,40 +445,41 @@ export default function HonorariosManager() {
     const atrasadoTotal = atrasados.reduce((s, e) => s + e.amount, 0);
 
     const despesasMesList = inMonth.filter((e) => e.entry_type === 'despesa');
-    const despesasMes = despesasMesList.reduce((s, e) => s + e.amount, 0);
-    const despesasPagasMes = despesasMesList
-      .filter((e) => e.status === 'pago')
-      .reduce((s, e) => s + e.amount, 0);
+    const despesasBrutasMes = despesasMesList.reduce((s, e) => s + e.amount, 0);
     const despesasAPagar = despesasMesList.filter((e) => e.status === 'pendente').length;
 
     const adiantamentosMesList = inMonth.filter((e) => e.entry_type === 'adiantamento');
     const adiantamentosMes = adiantamentosMesList.reduce((s, e) => s + e.amount, 0);
-    const adiantamentosPagosMes = adiantamentosMesList
-      .filter((e) => e.status === 'pago')
-      .reduce((s, e) => s + e.amount, 0);
+    const adiantamentosPagosMes = accountabilityReport.adiantamentosPagosTotal;
 
-    // Base p/ rateio = Recebido - Despesas pagas; Saldo disponível em conta = Base - Adiantamentos já retirados
-    const baseRateioMes = recebidoMes - despesasPagasMes;
-    const saldoDisponivel = baseRateioMes - adiantamentosPagosMes;
+    const cardDiscountsMesList = inMonth.filter((e) => e.entry_type === 'desconto_cartao');
+    const descontosCartaoEmbutidos = accountabilityReport.descontosCartaoEmbutidos;
+    const descontosCartaoTotalMes = cardDiscountsMesList.reduce((s, e) => s + e.amount, 0);
+
+    // Despesa operacional real do escritório no mês (descontando parcelas pessoais de sócios embutidas na fatura)
+    const despesasMes = Math.max(0, despesasBrutasMes - descontosCartaoEmbutidos);
 
     return {
       recebidoMes,
       recebidoCount,
-      saldoDisponivel,
-      baseRateioMes,
+      saldoDisponivel: accountabilityReport.saldoDisponivel,
+      baseRateioMes: accountabilityReport.baseRateio,
       aReceberMes,
       aReceberCount,
       atrasadoTotal,
       atrasadoCount: atrasados.length,
       despesasMes,
-      despesasPagasMes,
+      despesasBrutasMes,
       despesasCount: despesasMesList.length,
       despesasAPagar,
       adiantamentosMes,
       adiantamentosPagosMes,
       adiantamentosCount: adiantamentosMesList.length,
+      descontosCartaoEmbutidos,
+      descontosCartaoTotalMes,
+      descontosCartaoCount: cardDiscountsMesList.length,
     };
-  }, [entries, monthFilter, allMonths, currentMonthKey, todayKey]);
+  }, [entries, accountabilityMonthKey, accountabilityReport, todayKey]);
 
   // Gráfico últimos 6 meses
   const chartData = useMemo(() => {
@@ -492,6 +527,7 @@ export default function HonorariosManager() {
         if (statusFilter === 'alvara' && e.entry_type !== 'alvara') return false;
         if (statusFilter === 'despesas' && e.entry_type !== 'despesa') return false;
         if (statusFilter === 'adiantamentos' && e.entry_type !== 'adiantamento') return false;
+        if (statusFilter === 'descontos_cartao' && e.entry_type !== 'desconto_cartao') return false;
         if (q) {
           const hay = `${e.client_name} ${e.process_number} ${e.description} ${e.installment_label || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -502,10 +538,13 @@ export default function HonorariosManager() {
   }, [entries, allMonths, monthFilter, statusFilter, searchTerm, todayKey]);
 
   const filteredNetTotal = useMemo(() => {
-    return filteredEntries.reduce(
-      (s, e) => s + (isCashOutflowType(e.entry_type) ? -e.amount : e.amount),
-      0
-    );
+    return filteredEntries.reduce((s, e) => {
+      // Desconto de cartão já embutido na fatura (Despesa) não sai duas vezes do caixa
+      if (e.entry_type === 'desconto_cartao' && isCardDiscountIncludedInOfficeExpenses(e)) {
+        return s;
+      }
+      return s + (isCashOutflowType(e.entry_type) ? -e.amount : e.amount);
+    }, 0);
   }, [filteredEntries]);
 
   const buildBillingMessage = (entry: FinancialEntry) => {
@@ -573,8 +612,27 @@ export default function HonorariosManager() {
     }));
   };
 
+  const openNewAdvanceModalForPartner = (partner: PartnerAdvanceOption) => {
+    setEditingEntry(null);
+    setSelectedClientKey('');
+    setForm({
+      client_name: partner.shortLabel,
+      client_whatsapp: '',
+      process_number: '',
+      description: 'Adiantamento emergencial (conta do escritório)',
+      entry_type: 'adiantamento',
+      amount: '',
+      due_date: todayKey,
+      status: 'pago',
+      installmentsCount: '1',
+      notes: '',
+    });
+    setShowModal(true);
+  };
+
   const openEditModal = (entry: FinancialEntry) => {
-    const { cleanNotes } = parseEntryNfse(entry.notes);
+    const { cleanNotes: noNfseNotes } = parseEntryNfse(entry.notes);
+    const { cleanNotes } = parseCardDeductionMeta(noNfseNotes);
     setEditingEntry(entry);
     setForm({
       client_name: entry.client_name,
@@ -602,23 +660,37 @@ export default function HonorariosManager() {
     try {
       if (editingEntry) {
         const existingNfse = parseEntryNfse(editingEntry.notes).nfse;
-        const mergedNotes = existingNfse
-          ? attachEntryNfse(form.notes.trim(), existingNfse)
-          : form.notes.trim();
+        const existingCardMeta = parseCardDeductionMeta(editingEntry.notes).meta;
+        let mergedNotes = form.notes.trim();
+        if (form.entry_type === 'desconto_cartao' && existingCardMeta) {
+          mergedNotes = attachCardDeductionMeta(mergedNotes, existingCardMeta);
+        }
+        if (existingNfse) {
+          mergedNotes = attachEntryNfse(mergedNotes, existingNfse);
+        }
         const resolvedInstallmentLabel =
-          form.entry_type === 'adiantamento'
-            ? buildPartnerAdvanceLabel(form.client_name.trim())
-            : form.entry_type === 'alvara'
-              ? 'Alvará (MLE)'
-              : editingEntry.installment_label === 'Alvará (MLE)' ||
-                  /^adiantamento\b/i.test(editingEntry.installment_label || '')
-                ? TYPE_LABELS[form.entry_type]
-                : editingEntry.installment_label || TYPE_LABELS[form.entry_type];
+          form.entry_type === 'desconto_cartao'
+            ? editingEntry.installment_label || TYPE_LABELS.desconto_cartao
+            : form.entry_type === 'adiantamento'
+              ? buildPartnerAdvanceLabel(form.client_name.trim())
+              : form.entry_type === 'alvara'
+                ? 'Alvará (MLE)'
+                : editingEntry.installment_label === 'Alvará (MLE)' ||
+                    /^adiantamento\b/i.test(editingEntry.installment_label || '') ||
+                    isPartnerCardInstallmentLabel(editingEntry.installment_label)
+                  ? TYPE_LABELS[form.entry_type]
+                  : editingEntry.installment_label || TYPE_LABELS[form.entry_type];
 
         const updatePayload = {
           client_name: form.client_name.trim(),
-          client_whatsapp: form.entry_type === 'adiantamento' ? '' : form.client_whatsapp.trim(),
-          process_number: form.entry_type === 'adiantamento' ? '' : form.process_number.trim(),
+          client_whatsapp:
+            form.entry_type === 'adiantamento' || form.entry_type === 'desconto_cartao'
+              ? ''
+              : form.client_whatsapp.trim(),
+          process_number:
+            form.entry_type === 'adiantamento' || form.entry_type === 'desconto_cartao'
+              ? ''
+              : form.process_number.trim(),
           description: form.description.trim(),
           entry_type: form.entry_type,
           amount: parsedAmount,
@@ -638,21 +710,28 @@ export default function HonorariosManager() {
             .select()
             .single();
 
-          // Fallback transparente caso a constraint CHECK no banco ainda não inclua 'alvara' ou 'adiantamento'
+          // Fallback transparente caso a constraint CHECK no banco ainda não inclua 'alvara', 'adiantamento' ou 'desconto_cartao'
           if (
             error &&
-            (form.entry_type === 'alvara' || form.entry_type === 'adiantamento') &&
+            (form.entry_type === 'alvara' ||
+              form.entry_type === 'adiantamento' ||
+              form.entry_type === 'desconto_cartao') &&
             /check constraint|23514|entry_type/i.test(error.message || '')
           ) {
             const fallbackRes = await supabase
               .from('financial_entries')
               .update({
                 ...updatePayload,
-                entry_type: form.entry_type === 'adiantamento' ? 'despesa' : 'exito',
+                entry_type:
+                  form.entry_type === 'adiantamento' || form.entry_type === 'desconto_cartao'
+                    ? 'despesa'
+                    : 'exito',
                 installment_label:
-                  form.entry_type === 'adiantamento'
-                    ? buildPartnerAdvanceLabel(form.client_name.trim())
-                    : 'Alvará (MLE)',
+                  form.entry_type === 'desconto_cartao'
+                    ? resolvedInstallmentLabel
+                    : form.entry_type === 'adiantamento'
+                      ? buildPartnerAdvanceLabel(form.client_name.trim())
+                      : 'Alvará (MLE)',
               })
               .eq('id', editingEntry.id)
               .select()
@@ -667,7 +746,7 @@ export default function HonorariosManager() {
               item.id === editingEntry.id
                 ? {
                     ...data,
-                    entry_type: normalizeDbEntryType(data.entry_type, data.installment_label),
+                    entry_type: normalizeDbEntryType(data.entry_type, data.installment_label, data.notes),
                     amount: Number(data.amount),
                   }
                 : item
@@ -736,7 +815,7 @@ export default function HonorariosManager() {
           if (error) throw error;
           const mapped = (data || []).map((row: Record<string, unknown>) => ({
             ...(row as unknown as FinancialEntry),
-            entry_type: normalizeDbEntryType(row.entry_type, row.installment_label),
+            entry_type: normalizeDbEntryType(row.entry_type, row.installment_label, row.notes),
             amount: Number(row.amount || 0),
           }));
           setEntries((prev) => [...prev, ...mapped]);
@@ -914,10 +993,15 @@ export default function HonorariosManager() {
         .insert(rowsToCreate)
         .select();
 
-      // Fallback transparente caso algum item seja 'alvara' ou 'adiantamento' e o banco ainda não tenha o CHECK atualizado
+      // Fallback transparente caso algum item seja 'alvara', 'adiantamento' ou 'desconto_cartao' e o banco ainda não tenha o CHECK atualizado
       if (
         error &&
-        rowsToCreate.some((r) => r.entry_type === 'alvara' || r.entry_type === 'adiantamento') &&
+        rowsToCreate.some(
+          (r) =>
+            r.entry_type === 'alvara' ||
+            r.entry_type === 'adiantamento' ||
+            r.entry_type === 'desconto_cartao'
+        ) &&
         /check constraint|23514|entry_type/i.test(error.message || '')
       ) {
         const fallbackRows = rowsToCreate.map((r) => {
@@ -929,6 +1013,13 @@ export default function HonorariosManager() {
               ...r,
               entry_type: 'despesa' as const,
               installment_label: buildPartnerAdvanceLabel(r.client_name),
+            };
+          }
+          if (r.entry_type === 'desconto_cartao') {
+            return {
+              ...r,
+              entry_type: 'despesa' as const,
+              installment_label: r.installment_label || TYPE_LABELS.desconto_cartao,
             };
           }
           return r;
@@ -944,7 +1035,7 @@ export default function HonorariosManager() {
       if (error) throw error;
       const mapped = (data || []).map((row: Record<string, unknown>) => ({
         ...(row as unknown as FinancialEntry),
-        entry_type: normalizeDbEntryType(row.entry_type, row.installment_label),
+        entry_type: normalizeDbEntryType(row.entry_type, row.installment_label, row.notes),
         amount: Number(row.amount || 0),
       }));
       setEntries((prev) => [...prev, ...mapped]);
@@ -1356,7 +1447,7 @@ export default function HonorariosManager() {
               ? 'Em conta (após despesas e adiant.)'
               : 'Em conta após despesas pagas'}
           </span>
-          {kpis.adiantamentosPagosMes > 0 && (
+          {(kpis.adiantamentosPagosMes > 0 || kpis.descontosCartaoTotalMes > 0) && (
             <span className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25">
               Base rateio: {formatCurrency(kpis.baseRateioMes)}
             </span>
@@ -1369,17 +1460,39 @@ export default function HonorariosManager() {
             {loading ? '...' : formatCurrency(kpis.despesasMes)}
           </span>
           <span className="block text-xs text-slate-400">
-            {kpis.despesasCount} despesa(s) • {kpis.despesasAPagar} a pagar
+            {kpis.descontosCartaoEmbutidos > 0
+              ? `Fatura bruta ${formatCurrency(kpis.despesasBrutasMes)} (− ${formatCurrency(kpis.descontosCartaoEmbutidos)} cartão sócio)`
+              : `${kpis.despesasCount} despesa(s) • ${kpis.despesasAPagar} a pagar`}
           </span>
-          {kpis.adiantamentosCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setStatusFilter(statusFilter === 'adiantamentos' ? 'todos' : 'adiantamentos')}
-              className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 hover:bg-violet-500/25 cursor-pointer transition-colors"
-            >
-              <span>Adiant. Sócios: {formatCurrency(kpis.adiantamentosMes)}</span>
-              <span>({kpis.adiantamentosCount})</span>
-            </button>
+          {(kpis.adiantamentosCount > 0 || kpis.descontosCartaoCount > 0) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              {kpis.adiantamentosCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStatusFilter(statusFilter === 'adiantamentos' ? 'todos' : 'adiantamentos')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 hover:bg-violet-500/25 cursor-pointer transition-colors"
+                >
+                  <span>Adiant. Sócios: {formatCurrency(kpis.adiantamentosMes)}</span>
+                  <span>({kpis.adiantamentosCount})</span>
+                </button>
+              )}
+              {kpis.descontosCartaoCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStatusFilter(
+                      statusFilter === 'descontos_cartao' ? 'todos' : 'descontos_cartao'
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer transition-colors"
+                >
+                  <span>Cartão PJ: {formatCurrency(kpis.descontosCartaoTotalMes)}</span>
+                  <span>({kpis.descontosCartaoCount})</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -1443,6 +1556,7 @@ export default function HonorariosManager() {
               <option value="alvara">Somente Alvará (MLE)</option>
               <option value="despesas">Somente Despesas</option>
               <option value="adiantamentos">Somente Adiantamentos (Sócios)</option>
+              <option value="descontos_cartao">Somente Cartão PJ (Sócios)</option>
             </select>
 
             <div className="relative flex-1">
@@ -1537,6 +1651,7 @@ export default function HonorariosManager() {
                     const st = getDerivedStatus(entry);
                     const isExpense = entry.entry_type === 'despesa';
                     const isAdvance = entry.entry_type === 'adiantamento';
+                    const isCardDiscount = entry.entry_type === 'desconto_cartao';
                     const isOutflow = isCashOutflowType(entry.entry_type);
                     const isOverdue = st === 'atrasado';
                     const waUrl = formatWhatsAppUrl(entry.client_whatsapp, buildBillingMessage(entry));
@@ -1575,15 +1690,17 @@ export default function HonorariosManager() {
                         <td className="py-3 pr-3 whitespace-nowrap">
                           <span
                             className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                              isAdvance
-                                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/25'
-                                : isExpense
-                                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                  : entry.entry_type === 'alvara'
-                                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                                    : entry.entry_type === 'exito'
-                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                      : 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]'
+                              isCardDiscount
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25'
+                                : isAdvance
+                                  ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/25'
+                                  : isExpense
+                                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                    : entry.entry_type === 'alvara'
+                                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                      : entry.entry_type === 'exito'
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]'
                             }`}
                           >
                             {TYPE_LABELS[entry.entry_type]}
@@ -1593,11 +1710,13 @@ export default function HonorariosManager() {
                           className={`py-3 pr-3 text-right whitespace-nowrap font-bold ${
                             isOverdue
                               ? 'text-red-600 dark:text-red-400'
-                              : isAdvance
-                                ? 'text-violet-700 dark:text-violet-300'
-                                : isExpense
-                                  ? 'text-slate-600 dark:text-slate-400'
-                                  : 'text-slate-900 dark:text-white'
+                              : isCardDiscount
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : isAdvance
+                                  ? 'text-violet-700 dark:text-violet-300'
+                                  : isExpense
+                                    ? 'text-slate-600 dark:text-slate-400'
+                                    : 'text-slate-900 dark:text-white'
                           }`}
                         >
                           {isOutflow ? `- ${formatCurrency(entry.amount)}` : formatCurrency(entry.amount)}
@@ -1614,6 +1733,11 @@ export default function HonorariosManager() {
                           {st === 'retirado' && (
                             <span className="text-[11px] font-bold text-violet-600 dark:text-violet-400">
                               Retirado
+                            </span>
+                          )}
+                          {st === 'desconto' && (
+                            <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                              Desconto rateio
                             </span>
                           )}
                           {st === 'programado' && (
@@ -1894,6 +2018,16 @@ export default function HonorariosManager() {
               </div>
             )}
           </div>
+
+          {/* Prestação de Contas — Rateio 50/50 entre Sócios */}
+          <PrestacaoContasPanel
+            report={accountabilityReport}
+            partnerOptions={partnerOptions}
+            onCreateCardDeductions={insertFinancialRows}
+            onOpenNewAdvanceForPartner={openNewAdvanceModalForPartner}
+            onEditEntry={openEditModal}
+            onDeleteEntry={handleDelete}
+          />
         </div>
       </div>
         </>

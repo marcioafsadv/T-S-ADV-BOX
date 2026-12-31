@@ -191,7 +191,8 @@ export type FinancialEntryType =
   | 'exito'
   | 'alvara'
   | 'despesa'
-  | 'adiantamento';
+  | 'adiantamento'
+  | 'desconto_cartao';
 
 export interface FinancialEntry {
   id: string;
