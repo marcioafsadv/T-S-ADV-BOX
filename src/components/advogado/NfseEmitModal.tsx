@@ -18,6 +18,8 @@ import {
   CloudUpload,
   Mail,
   RotateCcw,
+  Upload,
+  FileText,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl } from '@/lib/businessDays';
@@ -106,6 +108,13 @@ export default function NfseEmitModal({
   const [description, setDescription] = useState(defaultDescription);
   const [saveToDrive, setSaveToDrive] = useState(true);
   const [sendEmailToClient, setSendEmailToClient] = useState(Boolean(matchedClient?.email));
+
+  // Modo do modal: emitir nova via Gov.br OU anexar NF já emitida fora do sistema
+  const [modalMode, setModalMode] = useState<'emit' | 'upload_existing'>('emit');
+  const [existingFile, setExistingFile] = useState<File | null>(null);
+  const [existingNumero, setExistingNumero] = useState('');
+  const [existingChave, setExistingChave] = useState('');
+  const [archivingExisting, setArchivingExisting] = useState(false);
 
   // Emissão e resultado
   const [emitting, setEmitting] = useState(false);
@@ -318,6 +327,63 @@ export default function NfseEmitModal({
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao emitir NFS-e.');
     } finally {
       setEmitting(false);
+    }
+  };
+
+  const handleArchiveExistingNf = async () => {
+    setErrorMsg(null);
+    setErrorDetail(null);
+    setWarnings([]);
+
+    if (!existingFile) {
+      setErrorMsg('Selecione o arquivo PDF ou XML da Nota Fiscal já emitida.');
+      return;
+    }
+
+    setArchivingExisting(true);
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) throw new Error('Sessão expirada. Faça login novamente.');
+
+      const fd = new FormData();
+      fd.append('file', existingFile);
+      if (existingNumero.trim()) fd.append('numeroNfse', existingNumero.trim());
+      if (existingChave.trim()) fd.append('chaveAcesso', existingChave.trim());
+      fd.append('competenceDate', competenceDate);
+      fd.append('serviceAmount', String(serviceAmount || entry.amount || 0));
+      fd.append('tomadorName', tomadorName.trim() || entry.client_name);
+      fd.append('tomadorCpfCnpj', onlyDigits(tomadorCpfCnpj));
+      fd.append('tomadorEmail', tomadorEmail.trim());
+      fd.append('tomadorPhone', tomadorPhone.trim());
+      fd.append('description', description.trim());
+      if (matchedClient?.folderId) fd.append('clientFolderId', matchedClient.folderId);
+      if (entry.process_number) fd.append('lawsuitNumber', entry.process_number);
+
+      const res = await fetch('/api/nfse/archive-existing', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+
+      const json = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        nfse?: IssuedNfseRecord;
+        driveWarning?: string | null;
+      };
+
+      if (!res.ok || !json.success || !json.nfse) {
+        throw new Error(json.error || 'Falha ao arquivar Nota Fiscal já emitida.');
+      }
+
+      if (json.driveWarning) setWarnings([json.driveWarning]);
+      setIssuedNfse(json.nfse);
+      await onIssued(json.nfse);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao arquivar Nota Fiscal.');
+    } finally {
+      setArchivingExisting(false);
     }
   };
 
@@ -556,8 +622,155 @@ export default function NfseEmitModal({
               </div>
             </div>
           ) : (
-            /* FORMULÁRIO DE EMISSÃO */
+            /* FORMULÁRIO DE EMISSÃO OU ANEXO DE NF JÁ EMITIDA */
             <div className="space-y-4">
+              {/* Seletor de Modo */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalMode('emit');
+                    setErrorMsg(null);
+                    setErrorDetail(null);
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                    modalMode === 'emit'
+                      ? 'bg-[#0f172a] text-[#e2c690] shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Receipt className="h-3.5 w-3.5" />
+                  <span>Emitir agora (Gov.br)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalMode('upload_existing');
+                    setErrorMsg(null);
+                    setErrorDetail(null);
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                    modalMode === 'upload_existing'
+                      ? 'bg-[#0f172a] text-[#e2c690] shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Anexar NF já emitida (PDF/XML)</span>
+                </button>
+              </div>
+
+              {modalMode === 'upload_existing' ? (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                      Arquivo da NFS-e já emitida (PDF da DANFSe ou XML) *
+                    </label>
+                    <label className="flex flex-col items-center justify-center gap-2 p-6 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#b8975a] bg-white dark:bg-[#14171f] cursor-pointer transition-colors">
+                      {existingFile ? (
+                        <>
+                          <FileText className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+                          <span className="text-xs font-bold text-slate-900 dark:text-white text-center break-all">
+                            {existingFile.name}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {Math.max(1, Math.round(existingFile.size / 1024))} KB · Clique para trocar
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="h-6 w-6 text-[#b8975a]" />
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            Clique para selecionar o PDF ou XML da Nota Fiscal
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            Número e Chave de Acesso são lidos automaticamente (ou preencha abaixo)
+                          </span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept=".pdf,.xml,application/pdf,application/xml,text/xml"
+                        className="hidden"
+                        onChange={(e) => setExistingFile(e.target.files?.[0] || null)}
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Nº da NFS-e (opcional — lê automático)
+                        </label>
+                        <input
+                          type="text"
+                          value={existingNumero}
+                          onChange={(e) => setExistingNumero(e.target.value)}
+                          placeholder="Ex.: 1"
+                          className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Data de Competência
+                        </label>
+                        <input
+                          type="date"
+                          value={competenceDate}
+                          onChange={(e) => setCompetenceDate(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Chave de Acesso (opcional — lê automático do PDF/XML)
+                        </label>
+                        <input
+                          type="text"
+                          value={existingChave}
+                          onChange={(e) => setExistingChave(e.target.value)}
+                          placeholder="Deixe vazio para extração automática"
+                          className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {errorMsg && (
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={archivingExisting || !existingFile}
+                      onClick={() => void handleArchiveExistingNf()}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                    >
+                      {archivingExisting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <CloudUpload className="h-4 w-4" />
+                      )}
+                      <span>
+                        {archivingExisting
+                          ? 'Lendo e arquivando na Pasta...'
+                          : 'Arquivar NF na Pasta do Cliente'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
               {loadingCfg ? (
                 <div className="py-4 flex items-center justify-center gap-2 text-xs text-slate-500">
                   <Loader2 className="h-4 w-4 animate-spin text-[#b8975a]" />
@@ -884,6 +1097,8 @@ export default function NfseEmitModal({
                   </span>
                 </button>
               </div>
+                </>
+              )}
             </div>
           )}
         </div>
