@@ -66,10 +66,10 @@ test('buildDpsXml segue estritamente a ordem XSD do Padrão Nacional e respeita 
     true
   );
 
-  // Ordem estrita em <cServ>: cTribNac -> cTribMun -> xDescServ -> cNBS
+  // Ordem estrita NT 009 v1.02 em <cServ>: cTribNac -> cTribMun -> cNBS -> xDescServ
   assert.match(
     xml,
-    /<cServ><cTribNac>171401<\/cTribNac><cTribMun>001<\/cTribMun><xDescServ>[^<]+<\/xDescServ><cNBS>113019000<\/cNBS><\/cServ>/
+    /<cServ><cTribNac>171401<\/cTribNac><cTribMun>001<\/cTribMun><cNBS>113019000<\/cNBS><xDescServ>[^<]+<\/xDescServ><\/cServ>/
   );
 
   // NT 009 / v1.02: finNFSe logo após tpEmit e indDest logo após toma

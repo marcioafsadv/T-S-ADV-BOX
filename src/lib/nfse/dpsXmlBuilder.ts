@@ -175,7 +175,7 @@ export function buildDpsXml(params: {
   const tomaEmail = sanitizeText(input.tomador.email || '', 80);
   if (tomaEmail) tomaParts.push(`<email>${escapeXml(tomaEmail)}</email>`);
 
-  // Bloco <serv> (Serviço Prestado — ordem estrita do XSD: cTribNac -> cTribMun -> xDescServ -> cNBS)
+  // Bloco <serv> (Serviço Prestado — ordem estrita do XSD NT 009 v1.02: cTribNac -> cTribMun -> cNBS -> xDescServ)
   const cTribNac = onlyDigits(input.cTribNac || config.cTribNac || '171401')
     .padStart(6, '0')
     .slice(0, 6);
@@ -188,8 +188,8 @@ export function buildDpsXml(params: {
 
   const cServParts: string[] = [`<cTribNac>${cTribNac}</cTribNac>`];
   if (cTribMun) cServParts.push(`<cTribMun>${escapeXml(cTribMun)}</cTribMun>`);
-  cServParts.push(`<xDescServ>${escapeXml(xDescServ)}</xDescServ>`);
   if (cNbs.length === 9) cServParts.push(`<cNBS>${cNbs}</cNBS>`);
+  cServParts.push(`<xDescServ>${escapeXml(xDescServ)}</xDescServ>`);
 
   const servXml =
     `<serv>` +
