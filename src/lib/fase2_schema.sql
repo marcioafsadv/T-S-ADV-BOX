@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS public.financial_entries (
   client_whatsapp TEXT DEFAULT '',
   process_number TEXT DEFAULT '',
   description TEXT NOT NULL,
-  entry_type TEXT NOT NULL CHECK (entry_type IN ('entrada', 'parcela', 'exito', 'alvara', 'despesa')),
+  entry_type TEXT NOT NULL CHECK (entry_type IN ('entrada', 'parcela', 'exito', 'alvara', 'despesa', 'adiantamento')),
   amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
   due_date DATE NOT NULL,
   paid_at DATE,

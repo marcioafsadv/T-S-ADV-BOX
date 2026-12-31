@@ -1,5 +1,10 @@
 import { parseMoneyInput } from '@/lib/retainerPlans';
 import {
+  buildPartnerAdvanceOptions,
+  isCashOutflowType,
+  matchPartnerFromText,
+} from '@/lib/partnerAdvances';
+import {
   normalizeClientName,
   type UnifiedClientRecord,
 } from '@/lib/unifiedClientDirectory';
@@ -354,6 +359,7 @@ export function reconcileBankTransactions(params: {
 }): ReconciledTransactionItem[] {
   const { transactions, existingEntries, unifiedClients } = params;
   const claimedOpenIds = new Set<string>();
+  const partnerOptions = buildPartnerAdvanceOptions();
 
   return transactions.map((tx) => {
     const absAmount = Math.abs(tx.amount);
@@ -380,7 +386,7 @@ export function reconcileBankTransactions(params: {
 
     // 2. Verifica se já existe lançamento PAGO idêntico (mesma data ±1 dia, mesmo valor e mesmo sentido)
     const dupByContent = existingEntries.find((e) => {
-      const entryIsCredit = e.entry_type !== 'despesa';
+      const entryIsCredit = !isCashOutflowType(e.entry_type);
       if (entryIsCredit !== isCredit) return false;
       if (e.status !== 'pago') return false;
       if (Math.abs(Number(e.amount) - absAmount) > 0.02) return false;
@@ -410,7 +416,7 @@ export function reconcileBankTransactions(params: {
       .filter((e) => {
         if (claimedOpenIds.has(e.id)) return false;
         if (e.status !== 'pendente') return false;
-        const entryIsCredit = e.entry_type !== 'despesa';
+        const entryIsCredit = !isCashOutflowType(e.entry_type);
         if (entryIsCredit !== isCredit) return false;
         if (Math.abs(Number(e.amount) - absAmount) > 0.02) return false;
         return dayDiffAbs(e.due_date, tx.date) <= 35;
@@ -440,11 +446,16 @@ export function reconcileBankTransactions(params: {
       };
     }
 
-    // 4. Novo lançamento — tenta casar o pagador com o diretório unificado de clientes
-    const matchedClient =
-      unifiedClients.find(
-        (c) => namesLookRelated(c.fullName, tx.counterparty) || namesLookRelated(c.fullName, tx.rawMemo)
-      ) || null;
+    // 4. Novo lançamento — se for saída para um sócio, sugere Adiantamento Sócio automaticamente
+    const matchedPartner = !isCredit
+      ? matchPartnerFromText(`${tx.counterparty} ${tx.rawMemo}`, partnerOptions)
+      : null;
+
+    const matchedClient = !matchedPartner
+      ? unifiedClients.find(
+          (c) => namesLookRelated(c.fullName, tx.counterparty) || namesLookRelated(c.fullName, tx.rawMemo)
+        ) || null
+      : null;
 
     return {
       tx,
@@ -453,11 +464,17 @@ export function reconcileBankTransactions(params: {
       matchedEntryId: null,
       matchedEntryLabel: null,
       duplicateReason: null,
-      clientName: matchedClient?.fullName || tx.counterparty,
+      clientName: matchedPartner
+        ? matchedPartner.shortLabel
+        : matchedClient?.fullName || tx.counterparty,
       clientWhatsapp: matchedClient?.phone || '',
       processNumber: matchedClient?.lawsuits?.[0]?.process_number || '',
-      description: tx.description,
-      entryType: isCredit ? inferCreditEntryType(tx.rawMemo) : 'despesa',
+      description: matchedPartner ? `Adiantamento Sócio — ${tx.description}` : tx.description,
+      entryType: isCredit
+        ? inferCreditEntryType(tx.rawMemo)
+        : matchedPartner
+          ? 'adiantamento'
+          : 'despesa',
     };
   });
 }

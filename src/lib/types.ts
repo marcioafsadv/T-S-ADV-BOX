@@ -185,7 +185,13 @@ export interface GeneratedDocumentRecord {
 // FASE 2: HONORÁRIOS, PASTA DO CLIENTE, ATA DE CONSULTA, CALCULADORA
 // ====================================================================
 
-export type FinancialEntryType = 'entrada' | 'parcela' | 'exito' | 'alvara' | 'despesa';
+export type FinancialEntryType =
+  | 'entrada'
+  | 'parcela'
+  | 'exito'
+  | 'alvara'
+  | 'despesa'
+  | 'adiantamento';
 
 export interface FinancialEntry {
   id: string;

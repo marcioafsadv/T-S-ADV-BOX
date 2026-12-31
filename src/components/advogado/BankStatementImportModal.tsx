@@ -498,7 +498,10 @@ export default function BankStatementImportModal({
                                   <option value="alvara">Alvará (MLE)</option>
                                 </>
                               ) : (
-                                <option value="despesa">Despesa</option>
+                                <>
+                                  <option value="despesa">Despesa</option>
+                                  <option value="adiantamento">Adiantamento Sócio</option>
+                                </>
                               )}
                             </select>
                           </td>

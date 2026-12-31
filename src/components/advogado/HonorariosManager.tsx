@@ -19,10 +19,17 @@ import {
   Repeat,
   Landmark,
   Receipt,
+  UserCheck,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays';
-import { loadOfficeConfig, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
+import { DEFAULT_PARTNERS, loadOfficeConfig, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
+import {
+  buildPartnerAdvanceLabel,
+  buildPartnerAdvanceOptions,
+  isCashOutflowType,
+  type PartnerAdvanceOption,
+} from '@/lib/partnerAdvances';
 import ContratosMensaisTab from '@/components/advogado/ContratosMensaisTab';
 import BankStatementImportModal from '@/components/advogado/BankStatementImportModal';
 import NfseEmitModal from '@/components/advogado/NfseEmitModal';
@@ -59,11 +66,15 @@ const TYPE_LABELS: Record<FinancialEntryType, string> = {
   exito: 'Êxito',
   alvara: 'Alvará (MLE)',
   despesa: 'Despesa',
+  adiantamento: 'Adiantamento Sócio',
 };
 
 function normalizeDbEntryType(rawType: unknown, installmentLabel?: unknown): FinancialEntryType {
   const t = String(rawType || '');
   const label = String(installmentLabel || '');
+  if (t === 'adiantamento' || /^adiantamento\b/i.test(label)) {
+    return 'adiantamento';
+  }
   if (t === 'alvara' || /alvar[aá]\s*\(mle\)/i.test(label)) {
     return 'alvara';
   }
@@ -174,7 +185,10 @@ function buildSampleEntries(): FinancialEntry[] {
 function deriveEntryStatus(
   e: FinancialEntry,
   todayKey: string
-): 'recebido' | 'atrasado' | 'a_receber' | 'paga' | 'a_pagar' {
+): 'recebido' | 'atrasado' | 'a_receber' | 'paga' | 'a_pagar' | 'retirado' | 'programado' {
+  if (e.entry_type === 'adiantamento') {
+    return e.status === 'pago' ? 'retirado' : 'programado';
+  }
   if (e.entry_type === 'despesa') {
     return e.status === 'pago' ? 'paga' : 'a_pagar';
   }
@@ -196,6 +210,9 @@ export default function HonorariosManager() {
   const [showBankImportModal, setShowBankImportModal] = useState(false);
   const [nfseModalEntry, setNfseModalEntry] = useState<FinancialEntry | null>(null);
   const [officeName, setOfficeName] = useState(TORRES_SILVA_FULL_CONFIG.office_name);
+  const [partnerOptions, setPartnerOptions] = useState<PartnerAdvanceOption[]>(() =>
+    buildPartnerAdvanceOptions(DEFAULT_PARTNERS)
+  );
   const [unifiedClients, setUnifiedClients] = useState<UnifiedClientRecord[]>([]);
   const [selectedClientKey, setSelectedClientKey] = useState('');
   const [loading, setLoading] = useState(true);
@@ -215,7 +232,9 @@ export default function HonorariosManager() {
   // Filtros
   const [monthFilter, setMonthFilter] = useState(currentMonthKey);
   const [allMonths, setAllMonths] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'todos' | 'atrasado' | 'a_receber' | 'recebido' | 'alvara' | 'despesas'>('todos');
+  const [statusFilter, setStatusFilter] = useState<
+    'todos' | 'atrasado' | 'a_receber' | 'recebido' | 'alvara' | 'despesas' | 'adiantamentos'
+  >('todos');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -256,10 +275,13 @@ export default function HonorariosManager() {
     const loadData = async () => {
       setLoading(true);
 
-      // Puxa nome e PIX padrão das Configurações do Escritório (caso PIX ainda esteja vazio)
+      // Puxa nome, sócios e PIX padrão das Configurações do Escritório (caso PIX ainda esteja vazio)
       try {
         const { config: officeCfg } = await loadOfficeConfig();
         if (officeCfg.office_name) setOfficeName(officeCfg.office_name);
+        if (officeCfg.partners && officeCfg.partners.length > 0) {
+          setPartnerOptions(buildPartnerAdvanceOptions(officeCfg.partners));
+        }
         if (officeCfg.pix_key) {
           setPixKey((prev) => prev || officeCfg.pix_key || '');
         }
@@ -369,26 +391,31 @@ export default function HonorariosManager() {
     const inMonth = entries.filter((e) => getMonthKey(e.due_date) === targetMonth);
 
     const recebidoMes = inMonth
-      .filter((e) => e.entry_type !== 'despesa' && e.status === 'pago')
+      .filter((e) => !isCashOutflowType(e.entry_type) && e.status === 'pago')
       .reduce((s, e) => s + e.amount, 0);
-    const recebidoCount = inMonth.filter((e) => e.entry_type !== 'despesa' && e.status === 'pago').length;
+    const recebidoCount = inMonth.filter(
+      (e) => !isCashOutflowType(e.entry_type) && e.status === 'pago'
+    ).length;
 
     const aReceberMes = inMonth
-      .filter((e) => e.entry_type !== 'despesa' && e.status === 'pendente' && e.due_date >= todayKey)
+      .filter((e) => !isCashOutflowType(e.entry_type) && e.status === 'pendente' && e.due_date >= todayKey)
       .reduce((s, e) => s + e.amount, 0);
     const aReceberCount = inMonth.filter(
-      (e) => e.entry_type !== 'despesa' && e.status === 'pendente' && e.due_date >= todayKey
+      (e) => !isCashOutflowType(e.entry_type) && e.status === 'pendente' && e.due_date >= todayKey
     ).length;
 
     // Atrasado (Total de todos os meses)
     const atrasados = entries.filter(
-      (e) => e.entry_type !== 'despesa' && e.status === 'pendente' && e.due_date < todayKey
+      (e) => !isCashOutflowType(e.entry_type) && e.status === 'pendente' && e.due_date < todayKey
     );
     const atrasadoTotal = atrasados.reduce((s, e) => s + e.amount, 0);
 
     const despesasMesList = inMonth.filter((e) => e.entry_type === 'despesa');
     const despesasMes = despesasMesList.reduce((s, e) => s + e.amount, 0);
     const despesasAPagar = despesasMesList.filter((e) => e.status === 'pendente').length;
+
+    const adiantamentosMesList = inMonth.filter((e) => e.entry_type === 'adiantamento');
+    const adiantamentosMes = adiantamentosMesList.reduce((s, e) => s + e.amount, 0);
 
     return {
       recebidoMes,
@@ -400,6 +427,8 @@ export default function HonorariosManager() {
       despesasMes,
       despesasCount: despesasMesList.length,
       despesasAPagar,
+      adiantamentosMes,
+      adiantamentosCount: adiantamentosMesList.length,
     };
   }, [entries, monthFilter, allMonths, currentMonthKey, todayKey]);
 
@@ -412,7 +441,7 @@ export default function HonorariosManager() {
       const label = MONTH_SHORT[dt.getMonth()];
       const inM = entries.filter((e) => getMonthKey(e.due_date) === key);
       const recebido = inM
-        .filter((e) => e.entry_type !== 'despesa' && e.status === 'pago')
+        .filter((e) => !isCashOutflowType(e.entry_type) && e.status === 'pago')
         .reduce((s, e) => s + e.amount, 0);
       const despesas = inM
         .filter((e) => e.entry_type === 'despesa')
@@ -430,7 +459,7 @@ export default function HonorariosManager() {
   // Próximos vencimentos
   const allUpcoming = useMemo(() => {
     return entries
-      .filter((e) => e.status === 'pendente' && e.entry_type !== 'despesa' && e.due_date >= todayKey)
+      .filter((e) => e.status === 'pendente' && !isCashOutflowType(e.entry_type) && e.due_date >= todayKey)
       .sort((a, b) => a.due_date.localeCompare(b.due_date));
   }, [entries, todayKey]);
 
@@ -448,6 +477,7 @@ export default function HonorariosManager() {
         if (statusFilter === 'recebido' && st !== 'recebido') return false;
         if (statusFilter === 'alvara' && e.entry_type !== 'alvara') return false;
         if (statusFilter === 'despesas' && e.entry_type !== 'despesa') return false;
+        if (statusFilter === 'adiantamentos' && e.entry_type !== 'adiantamento') return false;
         if (q) {
           const hay = `${e.client_name} ${e.process_number} ${e.description} ${e.installment_label || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -458,7 +488,10 @@ export default function HonorariosManager() {
   }, [entries, allMonths, monthFilter, statusFilter, searchTerm, todayKey]);
 
   const filteredNetTotal = useMemo(() => {
-    return filteredEntries.reduce((s, e) => s + (e.entry_type === 'despesa' ? -e.amount : e.amount), 0);
+    return filteredEntries.reduce(
+      (s, e) => s + (isCashOutflowType(e.entry_type) ? -e.amount : e.amount),
+      0
+    );
   }, [filteredEntries]);
 
   const buildBillingMessage = (entry: FinancialEntry) => {
@@ -558,22 +591,27 @@ export default function HonorariosManager() {
         const mergedNotes = existingNfse
           ? attachEntryNfse(form.notes.trim(), existingNfse)
           : form.notes.trim();
+        const resolvedInstallmentLabel =
+          form.entry_type === 'adiantamento'
+            ? buildPartnerAdvanceLabel(form.client_name.trim())
+            : form.entry_type === 'alvara'
+              ? 'Alvará (MLE)'
+              : editingEntry.installment_label === 'Alvará (MLE)' ||
+                  /^adiantamento\b/i.test(editingEntry.installment_label || '')
+                ? TYPE_LABELS[form.entry_type]
+                : editingEntry.installment_label || TYPE_LABELS[form.entry_type];
+
         const updatePayload = {
           client_name: form.client_name.trim(),
-          client_whatsapp: form.client_whatsapp.trim(),
-          process_number: form.process_number.trim(),
+          client_whatsapp: form.entry_type === 'adiantamento' ? '' : form.client_whatsapp.trim(),
+          process_number: form.entry_type === 'adiantamento' ? '' : form.process_number.trim(),
           description: form.description.trim(),
           entry_type: form.entry_type,
           amount: parsedAmount,
           due_date: form.due_date,
           status: form.status,
           paid_at: form.status === 'pago' ? (editingEntry.paid_at || todayKey) : null,
-          installment_label:
-            form.entry_type === 'alvara'
-              ? 'Alvará (MLE)'
-              : editingEntry.installment_label === 'Alvará (MLE)'
-                ? TYPE_LABELS[form.entry_type]
-                : editingEntry.installment_label || TYPE_LABELS[form.entry_type],
+          installment_label: resolvedInstallmentLabel,
           notes: mergedNotes,
           updated_at: nowIso,
         };
@@ -586,18 +624,21 @@ export default function HonorariosManager() {
             .select()
             .single();
 
-          // Fallback transparente caso a constraint CHECK no banco ainda não inclua 'alvara'
+          // Fallback transparente caso a constraint CHECK no banco ainda não inclua 'alvara' ou 'adiantamento'
           if (
             error &&
-            form.entry_type === 'alvara' &&
+            (form.entry_type === 'alvara' || form.entry_type === 'adiantamento') &&
             /check constraint|23514|entry_type/i.test(error.message || '')
           ) {
             const fallbackRes = await supabase
               .from('financial_entries')
               .update({
                 ...updatePayload,
-                entry_type: 'exito',
-                installment_label: 'Alvará (MLE)',
+                entry_type: form.entry_type === 'adiantamento' ? 'despesa' : 'exito',
+                installment_label:
+                  form.entry_type === 'adiantamento'
+                    ? buildPartnerAdvanceLabel(form.client_name.trim())
+                    : 'Alvará (MLE)',
               })
               .eq('id', editingEntry.id)
               .select()
@@ -629,17 +670,22 @@ export default function HonorariosManager() {
         const count = form.entry_type === 'parcela' ? Math.max(1, Math.min(36, parseInt(form.installmentsCount, 10) || 1)) : 1;
         const rowsToCreate = Array.from({ length: count }).map((_, idx) => {
           const due = addMonthsToDateKey(form.due_date, idx);
-          const label = count > 1 ? `Parcela ${idx + 1}/${count}` : TYPE_LABELS[form.entry_type];
+          const label =
+            form.entry_type === 'adiantamento'
+              ? buildPartnerAdvanceLabel(form.client_name.trim())
+              : count > 1
+                ? `Parcela ${idx + 1}/${count}`
+                : TYPE_LABELS[form.entry_type];
           return {
             client_name: form.client_name.trim(),
-            client_whatsapp: form.client_whatsapp.trim(),
-            process_number: form.process_number.trim(),
+            client_whatsapp: form.entry_type === 'adiantamento' ? '' : form.client_whatsapp.trim(),
+            process_number: form.entry_type === 'adiantamento' ? '' : form.process_number.trim(),
             description: count > 1 ? `${form.description.trim()} (${idx + 1}/${count})` : form.description.trim(),
             entry_type: form.entry_type,
             amount: parsedAmount,
             due_date: due,
             status: idx === 0 ? form.status : 'pendente',
-            paid_at: idx === 0 && form.status === 'pago' ? todayKey : null,
+            paid_at: idx === 0 && form.status === 'pago' ? (form.due_date || todayKey) : null,
             installment_label: label,
             notes: form.notes.trim(),
           };
@@ -651,16 +697,19 @@ export default function HonorariosManager() {
             .insert(rowsToCreate)
             .select();
 
-          // Fallback transparente caso a constraint CHECK no banco ainda não inclua 'alvara'
+          // Fallback transparente caso a constraint CHECK no banco ainda não inclua 'alvara' ou 'adiantamento'
           if (
             error &&
-            form.entry_type === 'alvara' &&
+            (form.entry_type === 'alvara' || form.entry_type === 'adiantamento') &&
             /check constraint|23514|entry_type/i.test(error.message || '')
           ) {
             const fallbackRows = rowsToCreate.map((r) => ({
               ...r,
-              entry_type: 'exito' as const,
-              installment_label: 'Alvará (MLE)',
+              entry_type: (form.entry_type === 'adiantamento' ? 'despesa' : 'exito') as 'despesa' | 'exito',
+              installment_label:
+                form.entry_type === 'adiantamento'
+                  ? buildPartnerAdvanceLabel(r.client_name)
+                  : 'Alvará (MLE)',
             }));
             const fallbackRes = await supabase
               .from('financial_entries')
@@ -813,7 +862,7 @@ export default function HonorariosManager() {
       `"${(e.process_number || '').replace(/"/g, '""')}"`,
       `"${e.description.replace(/"/g, '""')}"`,
       TYPE_LABELS[e.entry_type],
-      e.entry_type === 'despesa' ? -e.amount : e.amount,
+      isCashOutflowType(e.entry_type) ? -e.amount : e.amount,
       getDerivedStatus(e),
     ]);
     const csv = [headers.join(';'), ...rows.map((r) => r.join(';'))].join('\n');
@@ -851,17 +900,25 @@ export default function HonorariosManager() {
         .insert(rowsToCreate)
         .select();
 
-      // Fallback transparente caso algum item seja 'alvara' e o banco ainda não tenha o CHECK atualizado
+      // Fallback transparente caso algum item seja 'alvara' ou 'adiantamento' e o banco ainda não tenha o CHECK atualizado
       if (
         error &&
-        rowsToCreate.some((r) => r.entry_type === 'alvara') &&
+        rowsToCreate.some((r) => r.entry_type === 'alvara' || r.entry_type === 'adiantamento') &&
         /check constraint|23514|entry_type/i.test(error.message || '')
       ) {
-        const fallbackRows = rowsToCreate.map((r) =>
-          r.entry_type === 'alvara'
-            ? { ...r, entry_type: 'exito' as const, installment_label: 'Alvará (MLE)' }
-            : r
-        );
+        const fallbackRows = rowsToCreate.map((r) => {
+          if (r.entry_type === 'alvara') {
+            return { ...r, entry_type: 'exito' as const, installment_label: 'Alvará (MLE)' };
+          }
+          if (r.entry_type === 'adiantamento') {
+            return {
+              ...r,
+              entry_type: 'despesa' as const,
+              installment_label: buildPartnerAdvanceLabel(r.client_name),
+            };
+          }
+          return r;
+        });
         const fallbackRes = await supabase
           .from('financial_entries')
           .insert(fallbackRows)
@@ -1117,7 +1174,11 @@ export default function HonorariosManager() {
         status: 'pago' as const,
         paid_at: item.tx.date,
         installment_label:
-          item.entryType === 'alvara' ? 'Alvará (MLE)' : TYPE_LABELS[item.entryType],
+          item.entryType === 'adiantamento'
+            ? buildPartnerAdvanceLabel(item.clientName.trim() || item.tx.counterparty)
+            : item.entryType === 'alvara'
+              ? 'Alvará (MLE)'
+              : TYPE_LABELS[item.entryType],
         notes: `Importado via Extrato Bancário (${item.tx.sourceFormat.toUpperCase()}) ${buildBankTxTag(item.tx.fitId)}`,
       }));
       await insertFinancialRows(rowsToInsert);
@@ -1286,9 +1347,19 @@ export default function HonorariosManager() {
           <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">
             {loading ? '...' : formatCurrency(kpis.despesasMes)}
           </span>
-          <span className="text-xs text-slate-400">
+          <span className="block text-xs text-slate-400">
             {kpis.despesasCount} despesa(s) • {kpis.despesasAPagar} a pagar
           </span>
+          {kpis.adiantamentosCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter(statusFilter === 'adiantamentos' ? 'todos' : 'adiantamentos')}
+              className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 hover:bg-violet-500/25 cursor-pointer transition-colors"
+            >
+              <span>Adiant. Sócios: {formatCurrency(kpis.adiantamentosMes)}</span>
+              <span>({kpis.adiantamentosCount})</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1334,6 +1405,7 @@ export default function HonorariosManager() {
               <option value="recebido">Recebidos</option>
               <option value="alvara">Somente Alvará (MLE)</option>
               <option value="despesas">Somente Despesas</option>
+              <option value="adiantamentos">Somente Adiantamentos (Sócios)</option>
             </select>
 
             <div className="relative flex-1">
@@ -1427,6 +1499,8 @@ export default function HonorariosManager() {
                   filteredEntries.map((entry) => {
                     const st = getDerivedStatus(entry);
                     const isExpense = entry.entry_type === 'despesa';
+                    const isAdvance = entry.entry_type === 'adiantamento';
+                    const isOutflow = isCashOutflowType(entry.entry_type);
                     const isOverdue = st === 'atrasado';
                     const waUrl = formatWhatsAppUrl(entry.client_whatsapp, buildBillingMessage(entry));
                     const { nfse: entryNfse } = parseEntryNfse(entry.notes);
@@ -1464,13 +1538,15 @@ export default function HonorariosManager() {
                         <td className="py-3 pr-3 whitespace-nowrap">
                           <span
                             className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                              isExpense
-                                ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                : entry.entry_type === 'alvara'
-                                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                                  : entry.entry_type === 'exito'
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]'
+                              isAdvance
+                                ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/25'
+                                : isExpense
+                                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                  : entry.entry_type === 'alvara'
+                                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                    : entry.entry_type === 'exito'
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]'
                             }`}
                           >
                             {TYPE_LABELS[entry.entry_type]}
@@ -1480,12 +1556,14 @@ export default function HonorariosManager() {
                           className={`py-3 pr-3 text-right whitespace-nowrap font-bold ${
                             isOverdue
                               ? 'text-red-600 dark:text-red-400'
-                              : isExpense
-                                ? 'text-slate-600 dark:text-slate-400'
-                                : 'text-slate-900 dark:text-white'
+                              : isAdvance
+                                ? 'text-violet-700 dark:text-violet-300'
+                                : isExpense
+                                  ? 'text-slate-600 dark:text-slate-400'
+                                  : 'text-slate-900 dark:text-white'
                           }`}
                         >
-                          {isExpense ? `- ${formatCurrency(entry.amount)}` : formatCurrency(entry.amount)}
+                          {isOutflow ? `- ${formatCurrency(entry.amount)}` : formatCurrency(entry.amount)}
                         </td>
                         <td className="py-3 pr-3 whitespace-nowrap">
                           {st === 'recebido' && (
@@ -1495,6 +1573,16 @@ export default function HonorariosManager() {
                           )}
                           {st === 'paga' && (
                             <span className="text-[11px] font-bold text-slate-500">Paga</span>
+                          )}
+                          {st === 'retirado' && (
+                            <span className="text-[11px] font-bold text-violet-600 dark:text-violet-400">
+                              Retirado
+                            </span>
+                          )}
+                          {st === 'programado' && (
+                            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                              Programado
+                            </span>
                           )}
                           {st === 'atrasado' && (
                             <span className="text-[11px] font-bold text-red-600 dark:text-red-400">
@@ -1514,7 +1602,7 @@ export default function HonorariosManager() {
                         </td>
                         <td className="py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            {!isExpense && (
+                            {!isOutflow && (
                               <button
                                 type="button"
                                 onClick={() => setNfseModalEntry(entry)}
@@ -1541,7 +1629,7 @@ export default function HonorariosManager() {
                                 </span>
                               </button>
                             )}
-                            {!isExpense && entry.status === 'pendente' && (
+                            {!isOutflow && entry.status === 'pendente' && (
                               <>
                                 <button
                                   onClick={() => handleCopyBilling(entry)}
@@ -1789,7 +1877,7 @@ export default function HonorariosManager() {
               {editingEntry ? 'Editar Lançamento' : 'Novo Lançamento Financeiro'}
             </h3>
 
-            {!editingEntry && (
+            {!editingEntry && form.entry_type !== 'adiantamento' && (
               <div className="mb-4 p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-[#b8975a]/40 flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-700 dark:text-slate-200">
                   É mensalidade fixa de <strong>Plano T&amp;S (Assessoria)</strong>?
@@ -1810,19 +1898,51 @@ export default function HonorariosManager() {
 
             <form onSubmit={handleSaveEntry} className="space-y-3.5">
               {/* Tipo */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                {(['entrada', 'parcela', 'exito', 'alvara', 'despesa'] as const).map((t) => (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {(['entrada', 'parcela', 'exito', 'alvara', 'despesa', 'adiantamento'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
-                    onClick={() => setForm({ ...form, entry_type: t })}
-                    className={`py-2 px-1.5 text-[11px] font-bold rounded-lg border cursor-pointer transition-colors ${
+                    onClick={() => {
+                      if (t === 'adiantamento') {
+                        const alreadyPartner = partnerOptions.some(
+                          (p) => p.shortLabel === form.client_name || p.fullName === form.client_name
+                        );
+                        const defaultPartner = partnerOptions[0]?.shortLabel || 'Dr. Washington';
+                        setSelectedClientKey('');
+                        setForm((prev) => ({
+                          ...prev,
+                          entry_type: 'adiantamento',
+                          client_name: alreadyPartner ? prev.client_name : defaultPartner,
+                          client_whatsapp: '',
+                          process_number: '',
+                          description:
+                            prev.description.trim() || 'Adiantamento emergencial (conta do escritório)',
+                          status: editingEntry ? prev.status : 'pago',
+                        }));
+                      } else {
+                        setForm((prev) => ({
+                          ...prev,
+                          entry_type: t,
+                          client_name:
+                            prev.entry_type === 'adiantamento' && !editingEntry ? '' : prev.client_name,
+                          description:
+                            prev.entry_type === 'adiantamento' &&
+                            prev.description === 'Adiantamento emergencial (conta do escritório)'
+                              ? ''
+                              : prev.description,
+                        }));
+                      }
+                    }}
+                    className={`py-2 px-2 text-[11px] font-bold rounded-lg border cursor-pointer transition-colors ${
                       form.entry_type === t
-                        ? t === 'despesa'
-                          ? 'bg-slate-800 text-white border-slate-800'
-                          : t === 'alvara'
-                            ? 'bg-sky-600 text-white border-sky-600'
-                            : 'bg-[#b8975a] text-[#111111] border-[#b8975a]'
+                        ? t === 'adiantamento'
+                          ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                          : t === 'despesa'
+                            ? 'bg-slate-800 text-white border-slate-800'
+                            : t === 'alvara'
+                              ? 'bg-sky-600 text-white border-sky-600'
+                              : 'bg-[#b8975a] text-[#111111] border-[#b8975a]'
                         : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-[#b8975a]/50'
                     }`}
                   >
@@ -1831,134 +1951,228 @@ export default function HonorariosManager() {
                 ))}
               </div>
 
-              {unifiedClients.length > 0 && !editingEntry && (
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    Importar cliente cadastrado / Pasta do Cliente (preenchimento automático)
-                  </label>
-                  <select
-                    value={selectedClientKey}
-                    onChange={(e) => handleSelectUnifiedClient(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                  >
-                    <option value="">Selecione um cliente para preencher WhatsApp e Processo...</option>
-                    {unifiedClients.map((c) => {
-                      const tags: string[] = [];
-                      if (c.phone) tags.push('WhatsApp');
-                      if (c.lawsuits.length > 0) {
-                        tags.push(`${c.lawsuits.length} proc.`);
-                      }
-                      const suffix = tags.length > 0 ? ` — ${tags.join(' • ')}` : '';
-                      return (
-                        <option key={c.key} value={c.key}>
-                          {c.fullName}
-                          {suffix}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  {selectedUnifiedClient && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold">
-                        Dados sincronizados: {selectedUnifiedClient.sources.join(' + ')}
+              {form.entry_type === 'adiantamento' ? (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-xl bg-violet-50/70 dark:bg-violet-950/25 border border-violet-200/80 dark:border-violet-800/50 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold uppercase text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
+                        <UserCheck className="h-3.5 w-3.5" />
+                        <span>Sócio que realizou a retirada *</span>
+                      </label>
+                      <span className="text-[10px] font-semibold text-violet-600 dark:text-violet-400">
+                        Abatido no rateio mensal
                       </span>
-                      {selectedUnifiedClient.lawsuits.length > 0 && (
-                        <span className="px-2 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-semibold">
-                          {selectedUnifiedClient.lawsuits.length} processo(s) vinculado(s)
-                        </span>
-                      )}
-                      {selectedUnifiedClient.opposingParty && (
-                        <span className="text-slate-500 truncate max-w-[260px]">
-                          vs. {selectedUnifiedClient.opposingParty}
-                        </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {partnerOptions.map((partner) => {
+                        const isSelected =
+                          form.client_name === partner.shortLabel ||
+                          form.client_name === partner.fullName;
+                        return (
+                          <button
+                            key={partner.id}
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({ ...prev, client_name: partner.shortLabel }))
+                            }
+                            className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+                                : 'bg-white dark:bg-[#161a24] text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-violet-400'
+                            }`}
+                          >
+                            <span className="block text-xs font-extrabold">{partner.shortLabel}</span>
+                            <span
+                              className={`block text-[10px] truncate mt-0.5 ${
+                                isSelected ? 'text-violet-100' : 'text-slate-400'
+                              }`}
+                            >
+                              {partner.fullName}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                      <label className="block text-[11px] font-bold uppercase text-slate-500">
+                        Motivo / Descrição do Adiantamento *
+                      </label>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          'Emergência pessoal',
+                          'Adiantamento mensal',
+                          'Retirada PIX conta PJ',
+                        ].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setForm((prev) => ({ ...prev, description: preset }))}
+                            className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-violet-500/15 hover:text-violet-700 dark:hover:text-violet-300 cursor-pointer transition-colors"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={form.description}
+                      onChange={(e) => setForm({ ...form, description: e.target.value })}
+                      placeholder="Ex: Adiantamento emergencial, Retirada PIX..."
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-violet-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                      Observações p/ Prestação de Contas (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.notes}
+                      onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                      placeholder="Ex: Descontar integralmente no fechamento do mês"
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-violet-500"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {unifiedClients.length > 0 && !editingEntry && (
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                        Importar cliente cadastrado / Pasta do Cliente (preenchimento automático)
+                      </label>
+                      <select
+                        value={selectedClientKey}
+                        onChange={(e) => handleSelectUnifiedClient(e.target.value)}
+                        className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                      >
+                        <option value="">Selecione um cliente para preencher WhatsApp e Processo...</option>
+                        {unifiedClients.map((c) => {
+                          const tags: string[] = [];
+                          if (c.phone) tags.push('WhatsApp');
+                          if (c.lawsuits.length > 0) {
+                            tags.push(`${c.lawsuits.length} proc.`);
+                          }
+                          const suffix = tags.length > 0 ? ` — ${tags.join(' • ')}` : '';
+                          return (
+                            <option key={c.key} value={c.key}>
+                              {c.fullName}
+                              {suffix}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {selectedUnifiedClient && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold">
+                            Dados sincronizados: {selectedUnifiedClient.sources.join(' + ')}
+                          </span>
+                          {selectedUnifiedClient.lawsuits.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-semibold">
+                              {selectedUnifiedClient.lawsuits.length} processo(s) vinculado(s)
+                            </span>
+                          )}
+                          {selectedUnifiedClient.opposingParty && (
+                            <span className="text-slate-500 truncate max-w-[260px]">
+                              vs. {selectedUnifiedClient.opposingParty}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
-                </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                        {form.entry_type === 'despesa' ? 'Cliente / Centro de Custo *' : 'Nome do Cliente *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={form.client_name}
+                        onChange={(e) => setForm({ ...form, client_name: e.target.value })}
+                        placeholder="Ex: Maria Aparecida"
+                        className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                        WhatsApp (para cobrança)
+                      </label>
+                      <input
+                        type="text"
+                        value={form.client_whatsapp}
+                        onChange={(e) => setForm({ ...form, client_whatsapp: e.target.value })}
+                        placeholder="(11) 99999-9999"
+                        className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                      Descrição *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={form.description}
+                      onChange={(e) => setForm({ ...form, description: e.target.value })}
+                      placeholder={
+                        form.entry_type === 'alvara'
+                          ? 'Ex: Alvará MLE — Levantamento de Honorários / Êxito'
+                          : 'Ex: Honorários Ação Trabalhista'
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                      Número do Processo (opcional)
+                    </label>
+                    {selectedUnifiedClient && selectedUnifiedClient.lawsuits.length > 1 && (
+                      <select
+                        value={form.process_number}
+                        onChange={(e) => {
+                          const chosen = selectedUnifiedClient.lawsuits.find(
+                            (ls) => ls.process_number === e.target.value
+                          );
+                          setForm((prev) => ({
+                            ...prev,
+                            process_number: e.target.value,
+                            description: chosen?.lawsuit_class
+                              ? `Honorários — ${chosen.lawsuit_class}`
+                              : prev.description,
+                          }));
+                        }}
+                        className="w-full mb-1.5 px-3 py-1.5 text-xs rounded-lg bg-[#b8975a]/10 border border-[#b8975a]/40 text-slate-800 dark:text-slate-100 outline-none"
+                      >
+                        {selectedUnifiedClient.lawsuits.map((ls) => (
+                          <option key={ls.id} value={ls.process_number}>
+                            {ls.process_number} — {ls.lawsuit_class || ls.court || 'Processo Ativo'}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={form.process_number}
+                      onChange={(e) => setForm({ ...form, process_number: e.target.value })}
+                      placeholder="0000000-00.2026.8.26.0100"
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                    />
+                  </div>
+                </>
               )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    {form.entry_type === 'despesa' ? 'Cliente / Centro de Custo *' : 'Nome do Cliente *'}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.client_name}
-                    onChange={(e) => setForm({ ...form, client_name: e.target.value })}
-                    placeholder="Ex: Maria Aparecida"
-                    className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    WhatsApp (para cobrança)
-                  </label>
-                  <input
-                    type="text"
-                    value={form.client_whatsapp}
-                    onChange={(e) => setForm({ ...form, client_whatsapp: e.target.value })}
-                    placeholder="(11) 99999-9999"
-                    className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  Descrição *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.description}
-                  onChange={(e) => setForm({ ...form, description: e.target.value })}
-                  placeholder={
-                    form.entry_type === 'alvara'
-                      ? 'Ex: Alvará MLE — Levantamento de Honorários / Êxito'
-                      : 'Ex: Honorários Ação Trabalhista'
-                  }
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  Número do Processo (opcional)
-                </label>
-                {selectedUnifiedClient && selectedUnifiedClient.lawsuits.length > 1 && (
-                  <select
-                    value={form.process_number}
-                    onChange={(e) => {
-                      const chosen = selectedUnifiedClient.lawsuits.find(
-                        (ls) => ls.process_number === e.target.value
-                      );
-                      setForm((prev) => ({
-                        ...prev,
-                        process_number: e.target.value,
-                        description: chosen?.lawsuit_class
-                          ? `Honorários — ${chosen.lawsuit_class}`
-                          : prev.description,
-                      }));
-                    }}
-                    className="w-full mb-1.5 px-3 py-1.5 text-xs rounded-lg bg-[#b8975a]/10 border border-[#b8975a]/40 text-slate-800 dark:text-slate-100 outline-none"
-                  >
-                    {selectedUnifiedClient.lawsuits.map((ls) => (
-                      <option key={ls.id} value={ls.process_number}>
-                        {ls.process_number} — {ls.lawsuit_class || ls.court || 'Processo Ativo'}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <input
-                  type="text"
-                  value={form.process_number}
-                  onChange={(e) => setForm({ ...form, process_number: e.target.value })}
-                  placeholder="0000000-00.2026.8.26.0100"
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                />
-              </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
@@ -1983,7 +2197,11 @@ export default function HonorariosManager() {
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    {form.entry_type === 'alvara' ? 'Data / Previsão MLE *' : '1º Vencimento *'}
+                    {form.entry_type === 'adiantamento'
+                      ? 'Data da Retirada *'
+                      : form.entry_type === 'alvara'
+                        ? 'Data / Previsão MLE *'
+                        : '1º Vencimento *'}
                   </label>
                   <input
                     type="date"
@@ -2018,14 +2236,20 @@ export default function HonorariosManager() {
                       className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                     >
                       <option value="pendente">
-                        {form.entry_type === 'alvara' ? 'Aguardando levantamento' : 'Em aberto'}
+                        {form.entry_type === 'adiantamento'
+                          ? 'Programado'
+                          : form.entry_type === 'alvara'
+                            ? 'Aguardando levantamento'
+                            : 'Em aberto'}
                       </option>
                       <option value="pago">
-                        {form.entry_type === 'despesa'
-                          ? 'Paga'
-                          : form.entry_type === 'alvara'
-                            ? 'Levantado (em conta)'
-                            : 'Recebido'}
+                        {form.entry_type === 'adiantamento'
+                          ? 'Retirado (pago)'
+                          : form.entry_type === 'despesa'
+                            ? 'Paga'
+                            : form.entry_type === 'alvara'
+                              ? 'Levantado (em conta)'
+                              : 'Recebido'}
                       </option>
                     </select>
                   </div>
