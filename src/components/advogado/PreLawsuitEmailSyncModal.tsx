@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Mail,
@@ -17,6 +17,9 @@ import {
   ExternalLink,
   FolderOpen,
   Settings,
+  Minimize2,
+  Maximize2,
+  Square,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import {
@@ -111,8 +114,12 @@ export default function PreLawsuitEmailSyncModal({
   const [items, setItems] = useState<ScannedEmailItem[]>([]);
   const [selectedUids, setSelectedUids] = useState<number[]>([]);
   const [nameOverrides, setNameOverrides] = useState<Record<number, string>>({});
+  const [manuallyEditedUids, setManuallyEditedUids] = useState<Set<number>>(new Set());
 
+  const [minimized, setMinimized] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const stopRequestedRef = useRef(false);
   const [progress, setProgress] = useState<{ current: number; total: number; label: string } | null>(
     null
   );
@@ -209,6 +216,7 @@ export default function PreLawsuitEmailSyncModal({
         initialNames[item.uid] = item.guessedOpposingParty;
       }
       setNameOverrides(initialNames);
+      setManuallyEditedUids(new Set());
     } catch (err: unknown) {
       setScanError(err instanceof Error ? err.message : 'Erro ao consultar caixa de e-mail.');
     } finally {
@@ -220,6 +228,8 @@ export default function PreLawsuitEmailSyncModal({
     const queue = items.filter((item) => selectedUids.includes(item.uid));
     if (queue.length === 0 || importing) return;
 
+    stopRequestedRef.current = false;
+    setStopping(false);
     setImporting(true);
     setScanError(null);
     setSummaryBanner(null);
@@ -237,15 +247,24 @@ export default function PreLawsuitEmailSyncModal({
       let skippedCount = 0;
       let errorCount = 0;
       let totalFilesUploaded = 0;
+      let wasStopped = false;
+      const completedUids = new Set<number>();
 
       for (let i = 0; i < queue.length; i++) {
+        if (stopRequestedRef.current) {
+          wasStopped = true;
+          break;
+        }
         const item = queue[i];
-        const chosenName = (nameOverrides[item.uid] || item.guessedOpposingParty || '').trim();
+        const userEditedName = manuallyEditedUids.has(item.uid)
+          ? (nameOverrides[item.uid] || '').trim()
+          : '';
+        const displayLabel = userEditedName || item.guessedOpposingParty || item.subject;
 
         setProgress({
           current: i + 1,
           total: queue.length,
-          label: chosenName || item.subject,
+          label: displayLabel,
         });
         setRowStates((prev) => ({
           ...prev,
@@ -265,7 +284,7 @@ export default function PreLawsuitEmailSyncModal({
               clientName,
               mailbox,
               uid: item.uid,
-              overrideOpposingName: chosenName || undefined,
+              overrideOpposingName: userEditedName || undefined,
               useAi,
             }),
           });
@@ -292,12 +311,14 @@ export default function PreLawsuitEmailSyncModal({
 
           if (json.status === 'skipped_duplicate') {
             skippedCount++;
+            completedUids.add(item.uid);
             setRowStates((prev) => ({
               ...prev,
               [item.uid]: { status: 'skipped_duplicate', message: 'Já estava importado' },
             }));
           } else if (json.status === 'merged') {
             mergedCount++;
+            completedUids.add(item.uid);
             totalFilesUploaded += json.uploadedCount || 0;
             setRowStates((prev) => ({
               ...prev,
@@ -309,6 +330,7 @@ export default function PreLawsuitEmailSyncModal({
             }));
           } else {
             createdCount++;
+            completedUids.add(item.uid);
             totalFilesUploaded += json.uploadedCount || 0;
             setRowStates((prev) => ({
               ...prev,
@@ -331,28 +353,96 @@ export default function PreLawsuitEmailSyncModal({
         }
       }
 
-      // Desmarca os já importados com sucesso
-      setSelectedUids((prev) =>
-        prev.filter((uid) => {
-          const st = rowStates[uid]?.status;
-          return st === 'error';
-        })
-      );
+      // Desmarca os já importados com sucesso (mantém marcados os pausados ou com erro)
+      setSelectedUids((prev) => prev.filter((uid) => !completedUids.has(uid)));
 
       setSummaryBanner(
-        `Sincronização concluída: ${createdCount} pasta(s) nova(s), ${mergedCount} mesclada(s), ${totalFilesUploaded} anexo(s) salvo(s)${
+        `${wasStopped ? 'Importação pausada com segurança' : 'Sincronização concluída'}: ${createdCount} pasta(s) nova(s), ${mergedCount} mesclada(s), ${totalFilesUploaded} anexo(s) salvo(s)${
           skippedCount > 0 ? `, ${skippedCount} já importado(s)` : ''
-        }${errorCount > 0 ? `, ${errorCount} erro(s)` : ''}. Todas já estão disponíveis em "Processos a Distribuir" e no "Gerador de Petições"!`
+        }${errorCount > 0 ? `, ${errorCount} erro(s)` : ''}. Todas as pastas já salvas estão disponíveis em "Processos a Distribuir"!`
       );
     } catch (err: unknown) {
       setScanError(err instanceof Error ? err.message : 'Erro durante a importação em lote.');
     } finally {
       setImporting(false);
+      setStopping(false);
       setProgress(null);
     }
   };
 
   const newUnimportedCount = items.filter((i) => !i.alreadyImported).length;
+
+  // Modo minimizado flutuante no canto inferior direito — permite continuar usando a tela normalmente!
+  if (minimized) {
+    const pct = progress ? Math.round((progress.current / progress.total) * 100) : 100;
+    return (
+      <div className="fixed bottom-4 right-4 z-50 w-80 sm:w-96 rounded-2xl bg-[#0f172a] text-white border border-[#b8975a]/60 shadow-2xl p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {importing ? (
+              <Loader2 className="h-4 w-4 animate-spin text-[#e2c690] shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+            )}
+            <span className="text-xs font-extrabold text-[#e2c690] truncate">
+              {importing && progress
+                ? `Importando ${progress.current} de ${progress.total} (${pct}%)`
+                : 'Sincronização de E-mails'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMinimized(false)}
+              title="Expandir janela"
+              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+            {!importing && (
+              <button
+                type="button"
+                onClick={onClose}
+                title="Fechar"
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+        {importing && progress ? (
+          <>
+            <p className="text-[11px] text-slate-300 truncate">{progress.label}</p>
+            <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-[#b8975a] transition-all duration-300"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span>Continuando em segundo plano...</span>
+              <button
+                type="button"
+                disabled={stopping}
+                onClick={() => {
+                  stopRequestedRef.current = true;
+                  setStopping(true);
+                }}
+                className="text-rose-300 hover:text-rose-200 font-bold cursor-pointer disabled:opacity-50"
+              >
+                {stopping ? 'Pausando...' : 'Pausar'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <p className="text-[11px] text-emerald-300 line-clamp-2">
+            {summaryBanner || 'Clique em expandir para revisar os resultados.'}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
@@ -381,15 +471,26 @@ export default function PreLawsuitEmailSyncModal({
               sem apagar nada, identifica os e-mails das remetentes autorizadas (originais ou encaminhados), classifica os anexos (inclusive <code>.zip</code>) e cria cada pasta pronta para o Gerador de Petições.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={importing}
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40"
-            aria-label="Fechar"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMinimized(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[#e2c690] text-[11px] font-bold cursor-pointer"
+              title="Minimizar para o canto da tela e continuar trabalhando enquanto importa"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Minimizar</span>
+            </button>
+            <button
+              type="button"
+              disabled={importing}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40"
+              aria-label="Fechar"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Corpo */}
@@ -724,12 +825,13 @@ export default function PreLawsuitEmailSyncModal({
                                   type="text"
                                   disabled={importing}
                                   value={nameOverrides[item.uid] ?? item.guessedOpposingParty}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
                                     setNameOverrides((prev) => ({
                                       ...prev,
                                       [item.uid]: e.target.value,
-                                    }))
-                                  }
+                                    }));
+                                    setManuallyEditedUids((prev) => new Set(prev).add(item.uid));
+                                  }}
                                   className="flex-1 px-2.5 py-1 text-xs font-bold uppercase rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white outline-none focus:border-[#b8975a]"
                                 />
                               </div>
@@ -800,14 +902,38 @@ export default function PreLawsuitEmailSyncModal({
             Os e-mails permanecem intactos na sua caixa <strong>contato@torresesilvaadvocacia.com.br</strong>.
           </span>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={importing}
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
-            >
-              Fechar
-            </button>
+            {importing ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMinimized(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/40 text-xs font-bold cursor-pointer"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>Minimizar (2º plano)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={stopping}
+                  onClick={() => {
+                    stopRequestedRef.current = true;
+                    setStopping(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Square className="h-3 w-3" />
+                  <span>{stopping ? 'Pausando...' : 'Pausar'}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Fechar
+              </button>
+            )}
             <button
               type="button"
               disabled={importing || selectedUids.length === 0}
