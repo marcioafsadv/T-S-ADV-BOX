@@ -412,22 +412,36 @@ export default function HonorariosManager() {
 
     const despesasMesList = inMonth.filter((e) => e.entry_type === 'despesa');
     const despesasMes = despesasMesList.reduce((s, e) => s + e.amount, 0);
+    const despesasPagasMes = despesasMesList
+      .filter((e) => e.status === 'pago')
+      .reduce((s, e) => s + e.amount, 0);
     const despesasAPagar = despesasMesList.filter((e) => e.status === 'pendente').length;
 
     const adiantamentosMesList = inMonth.filter((e) => e.entry_type === 'adiantamento');
     const adiantamentosMes = adiantamentosMesList.reduce((s, e) => s + e.amount, 0);
+    const adiantamentosPagosMes = adiantamentosMesList
+      .filter((e) => e.status === 'pago')
+      .reduce((s, e) => s + e.amount, 0);
+
+    // Base p/ rateio = Recebido - Despesas pagas; Saldo disponível em conta = Base - Adiantamentos já retirados
+    const baseRateioMes = recebidoMes - despesasPagasMes;
+    const saldoDisponivel = baseRateioMes - adiantamentosPagosMes;
 
     return {
       recebidoMes,
       recebidoCount,
+      saldoDisponivel,
+      baseRateioMes,
       aReceberMes,
       aReceberCount,
       atrasadoTotal,
       atrasadoCount: atrasados.length,
       despesasMes,
+      despesasPagasMes,
       despesasCount: despesasMesList.length,
       despesasAPagar,
       adiantamentosMes,
+      adiantamentosPagosMes,
       adiantamentosCount: adiantamentosMesList.length,
     };
   }, [entries, monthFilter, allMonths, currentMonthKey, todayKey]);
@@ -1316,35 +1330,42 @@ export default function HonorariosManager() {
         </div>
       )}
 
-      {/* 4 KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 5 KPIs: Recebido no Mês -> Saldo Disponível -> Despesas do Mês -> A Receber no Mês -> Atrasado (Total) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-emerald-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Recebido no Mês</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+          <span className="block text-xl sm:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 whitespace-nowrap">
             {loading ? '...' : formatCurrency(kpis.recebidoMes)}
           </span>
           <span className="text-xs text-slate-400">{kpis.recebidoCount} lançamento(s) recebidos</span>
         </div>
 
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-slate-700 dark:border-t-slate-400 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">A Receber no Mês</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">
-            {loading ? '...' : formatCurrency(kpis.aReceberMes)}
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-sky-600 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Saldo Disponível</span>
+          <span
+            className={`block text-xl sm:text-2xl font-bold mt-1 whitespace-nowrap ${
+              kpis.saldoDisponivel < 0
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-sky-700 dark:text-sky-400'
+            }`}
+          >
+            {loading ? '...' : formatCurrency(kpis.saldoDisponivel)}
           </span>
-          <span className="text-xs text-slate-400">{kpis.aReceberCount} em aberto, dentro do prazo</span>
-        </div>
-
-        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-red-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Atrasado (Total)</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-red-600 dark:text-red-400 mt-1">
-            {loading ? '...' : formatCurrency(kpis.atrasadoTotal)}
+          <span className="block text-xs text-slate-400">
+            {kpis.adiantamentosPagosMes > 0
+              ? 'Em conta (após despesas e adiant.)'
+              : 'Em conta após despesas pagas'}
           </span>
-          <span className="text-xs text-slate-400">{kpis.atrasadoCount} vencido(s) sem pagamento</span>
+          {kpis.adiantamentosPagosMes > 0 && (
+            <span className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25">
+              Base rateio: {formatCurrency(kpis.baseRateioMes)}
+            </span>
+          )}
         </div>
 
         <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-[#b8975a] border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Despesas do Mês</span>
-          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">
+          <span className="block text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 whitespace-nowrap">
             {loading ? '...' : formatCurrency(kpis.despesasMes)}
           </span>
           <span className="block text-xs text-slate-400">
@@ -1360,6 +1381,22 @@ export default function HonorariosManager() {
               <span>({kpis.adiantamentosCount})</span>
             </button>
           )}
+        </div>
+
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-slate-700 dark:border-t-slate-400 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">A Receber no Mês</span>
+          <span className="block text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mt-1 whitespace-nowrap">
+            {loading ? '...' : formatCurrency(kpis.aReceberMes)}
+          </span>
+          <span className="text-xs text-slate-400">{kpis.aReceberCount} em aberto, dentro do prazo</span>
+        </div>
+
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-xl p-4 border-t-4 border-t-red-500 border-x border-b border-slate-200 dark:border-slate-800 shadow-sm">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Atrasado (Total)</span>
+          <span className="block text-xl sm:text-2xl font-bold text-red-600 dark:text-red-400 mt-1 whitespace-nowrap">
+            {loading ? '...' : formatCurrency(kpis.atrasadoTotal)}
+          </span>
+          <span className="text-xs text-slate-400">{kpis.atrasadoCount} vencido(s) sem pagamento</span>
         </div>
       </div>
 
