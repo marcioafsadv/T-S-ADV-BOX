@@ -72,6 +72,10 @@ test('buildDpsXml segue estritamente a ordem XSD do Padrão Nacional e respeita 
     /<cServ><cTribNac>171401<\/cTribNac><cTribMun>001<\/cTribMun><xDescServ>[^<]+<\/xDescServ><cNBS>113019000<\/cNBS><\/cServ>/
   );
 
+  // NT 009 / v1.02: finNFSe logo após tpEmit e indDest logo após toma
+  assert.equal(xml.includes('<tpEmit>1</tpEmit><finNFSe>0</finNFSe><cLocEmi>3523909</cLocEmi>'), true);
+  assert.equal(xml.includes('</toma><indDest>0</indDest><serv>'), true);
+
   // Valor e TSDec2V2 em pTotTribSN
   assert.equal(xml.includes('<vServ>1621.00</vServ>'), true);
   assert.equal(xml.includes('<pTotTribSN>4.50</pTotTribSN>'), true);

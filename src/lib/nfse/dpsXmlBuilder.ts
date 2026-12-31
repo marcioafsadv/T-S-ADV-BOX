@@ -230,9 +230,11 @@ export function buildDpsXml(params: {
     `<nDPS>${nDps}</nDPS>` +
     `<dCompet>${dCompet}</dCompet>` +
     `<tpEmit>1</tpEmit>` +
+    `<finNFSe>0</finNFSe>` +
     `<cLocEmi>${cLocEmi}</cLocEmi>` +
     `<prest>${prestParts.join('')}</prest>` +
     `<toma>${tomaParts.join('')}</toma>` +
+    `<indDest>0</indDest>` +
     servXml +
     valoresXml;
 
