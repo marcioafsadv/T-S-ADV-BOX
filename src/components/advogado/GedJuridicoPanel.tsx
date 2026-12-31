@@ -776,18 +776,10 @@ export default function GedJuridicoPanel() {
         {/* Cabeçalho */}
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
           <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Library className="h-6 w-6 text-[#b8975a]" />
-                <span>Gerador de Petições</span>
-              </h1>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
-                IA + GED Jurídico
-              </span>
-            </div>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              Selecione um template inteligente para gerar petições com IA direto das pastas dos clientes ou gerencie seu acervo de modelos.
-            </p>
+            <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Library className="h-6 w-6 text-[#b8975a]" />
+              <span>Gerador de Petições</span>
+            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

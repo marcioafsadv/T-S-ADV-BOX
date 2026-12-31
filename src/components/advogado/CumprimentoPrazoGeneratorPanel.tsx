@@ -22,7 +22,6 @@ import {
   Search,
   Send,
   Calendar,
-  Clock,
   Calculator,
   FolderOpen,
   MessageSquare,
@@ -1319,36 +1318,15 @@ export default function CumprimentoPrazoGeneratorPanel({
   return (
     <div ref={panelRootRef} className="space-y-5">
       {/* Banner Executivo Colapsável (mesma identidade visual do card de Execução) */}
-      <div className="rounded-2xl bg-gradient-to-r from-[#0f172a] via-[#131d31] to-[#1a2438] text-white border border-[#b8975a]/40 shadow-lg p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/20 text-[#e2c690] border border-[#b8975a]/40">
-                <Clock className="h-3 w-3" />
-                Cumprimento de Prazo
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                Agenda + GED + Chat IA + Cálculo
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">
-                {pendingDeadlines.length} pendentes
-              </span>
-              {elaboratedDeadlines.length > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-400/30">
-                  {elaboratedDeadlines.length} elaborados IA
-                </span>
-              )}
-            </div>
-            <h2 className="text-lg sm:text-xl font-serif font-bold text-white">
-              TORRES &amp; SILVA — Cumprimento de Prazo (Agenda + GED + IA)
+      <div className="rounded-2xl bg-gradient-to-r from-[#0f172a] via-[#131d31] to-[#1a2438] text-white border border-[#b8975a]/40 shadow-lg px-5 py-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <h2 className="text-lg font-serif font-semibold text-white">
+              Cumprimento de Prazo
             </h2>
-            <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
-              Prazos enviados da Agenda de Prazos &amp; Audiências para cumprimento com IA: lê automaticamente a{' '}
-              <strong className="text-[#e2c690]">Cópia Integral</strong> e os anexos do GED do processo, permite orientar a estratégia via{' '}
-              <strong className="text-[#e2c690]">Chat</strong> e já entrega a{' '}
-              <strong className="text-[#e2c690]">Petição em Word (.docx) Timbrado</strong> +{' '}
-              <strong className="text-[#e2c690]">Demonstrativo Pericial de Cálculo (.pdf)</strong> quando o despacho exigir atualização de débito.
-            </p>
+            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">
+              {pendingDeadlines.length} pendente{pendingDeadlines.length === 1 ? '' : 's'}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">

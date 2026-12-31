@@ -437,11 +437,8 @@ export default function AtaConsultaManager() {
       <div className="no-print flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-            Ata da Primeira Consulta
+            Ata de 1ª Consulta
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Dite o relato do cliente por voz, preencha o roteiro da área jurídica e saia da reunião com a ata e próximos passos prontos.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

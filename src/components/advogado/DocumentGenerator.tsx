@@ -688,11 +688,8 @@ export default function DocumentGenerator() {
       <div className="no-print flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-            Gerador de Contrato e Procuração
+            Contrato &amp; Procuração
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Preencha os dados uma única vez (ou importe de um Cliente/Lead) e saia com o documento pronto para revisar, copiar ou imprimir em PDF.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

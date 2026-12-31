@@ -600,11 +600,8 @@ export default function CrmBoard() {
       <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-            CRM de Leads — Funil Comercial
+            CRM de Leads
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Do primeiro contato ao contrato fechado, com alerta de lead parado, WhatsApp direto e conversão em cliente.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

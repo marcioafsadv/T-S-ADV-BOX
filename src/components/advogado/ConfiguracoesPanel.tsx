@@ -197,44 +197,20 @@ export default function ConfiguracoesPanel() {
       {/* Cabeçalho */}
       <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Settings className="h-6 w-6 text-[#b8975a]" />
-              <span>
-                {activeSubTab === 'perfil'
-                  ? 'Perfil do Escritório'
-                  : activeSubTab === 'conectores'
-                    ? 'Conectores & Integrações'
-                    : activeSubTab === 'aparencia'
-                      ? 'Aparência & Cores'
-                      : activeSubTab === 'usuarios'
-                        ? 'Usuários & Segurança'
-                        : 'Planos & Pagamentos'}
-              </span>
-            </h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
+          <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Settings className="h-6 w-6 text-[#b8975a]" />
+            <span>
               {activeSubTab === 'perfil'
-                ? 'Identidade & Auto-Preenchimento'
-                : activeSubTab === 'aparencia'
-                  ? 'Temas & White-Label'
-                  : activeSubTab === 'conectores'
-                    ? 'Integrações & Nuvem'
+                ? 'Perfil do Escritório'
+                : activeSubTab === 'conectores'
+                  ? 'Conectores & Integrações'
+                  : activeSubTab === 'aparencia'
+                    ? 'Aparência & Cores'
                     : activeSubTab === 'usuarios'
-                      ? 'Acessos & Equipe'
-                      : 'Assinatura & SaaS'}
+                      ? 'Usuários & Segurança'
+                      : 'Planos & Pagamentos'}
             </span>
-          </div>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {activeSubTab === 'perfil'
-              ? 'Centralize a logomarca, papel timbrado, dados societários, sócios e PIX. Qualquer alteração aqui atualiza automaticamente o menu lateral, contratos, procurações, hipossuficiência e o GED.'
-              : activeSubTab === 'conectores'
-                ? 'Conecte seu Google Drive de 2 TB para armazenar Pastas dos Clientes e o GED, gerencie a IA Google Gemini, Google Agenda e integrações financeiras.'
-                : activeSubTab === 'aparencia'
-                  ? 'Escolha entre 12 paletas executivas (ou crie sua própria cor personalizada) e alterne entre os modos Claro, Escuro ou Automático.'
-                  : activeSubTab === 'usuarios'
-                    ? 'Gerencie seu login e senha, cadastre advogados e colaboradores da equipe ou desative acessos com segurança.'
-                    : 'Acompanhe o uso da plataforma e a estrutura comercial de planos pronta para escalar como SaaS.'}
-          </p>
+          </h1>
         </div>
 
         {activeSubTab === 'perfil' && (

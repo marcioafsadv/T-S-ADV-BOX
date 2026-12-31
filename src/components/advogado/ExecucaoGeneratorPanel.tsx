@@ -1075,28 +1075,16 @@ export default function ExecucaoGeneratorPanel() {
   return (
     <div className="space-y-5">
       {/* Banner do Template Oficial Ativo (Recolhível) */}
-      <div className="rounded-2xl bg-gradient-to-r from-[#0f172a] via-[#131f33] to-[#1e293b] text-white p-5 border border-[#b8975a]/40 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#b8975a]/20 text-[#e2c690] border border-[#b8975a]/40">
-              <Sparkles className="h-3 w-3" />
-              Template Inteligente Ativo
-            </span>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-              Google Drive + IA + Cálculo Cível + DOCX 2027
-            </span>
-            {!loadingCases && (
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">
-                {pendingPreLawsuits.length} pendente{pendingPreLawsuits.length === 1 ? '' : 's'}
-              </span>
-            )}
-          </div>
-          <h2 className="text-lg font-serif font-bold text-white">
-            TORRES &amp; SILVA — Execução de Título Extrajudicial (Costa &amp; Fonseca · 2027)
+      <div className="rounded-2xl bg-gradient-to-r from-[#0f172a] via-[#131f33] to-[#1e293b] text-white px-5 py-4 border border-[#b8975a]/40 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <h2 className="text-lg font-serif font-semibold text-white">
+            Execução de Título Extrajudicial — Costa &amp; Fonseca
           </h2>
-          <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
-            Selecione abaixo uma pasta de <strong>Processos a Distribuir</strong>, escolha os anexos (Ata/Sentença, Contrato de Honorários e Inicial Trabalhista) e gere a petição inicial de execução já preenchida, com cálculo cível atualizado e pronta em <strong>Word (.docx) Timbrado 2027</strong> + <strong>Demonstrativo Pericial PDF</strong>.
-          </p>
+          {!loadingCases && (
+            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white/10 text-slate-200 border border-white/15">
+              {pendingPreLawsuits.length} pendente{pendingPreLawsuits.length === 1 ? '' : 's'}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">

@@ -877,18 +877,12 @@ export default function RecorteDigitalPanel() {
       {/* Cabeçalho */}
       <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-              Recorte Digital OAB — DJEN CNJ
-            </h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-              API Oficial CNJ • Gratuita
-            </span>
-          </div>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Intimações e publicações oficiais em tempo real pelas OABs do escritório, com detector de prazos e envio em 1 clique para a agenda.
-            {lastSyncedAt && <span className="ml-1.5 text-xs text-slate-400">(sincronizado às {lastSyncedAt})</span>}
-          </p>
+          <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
+            Recorte Digital (DJEN)
+          </h1>
+          {lastSyncedAt && (
+            <p className="text-xs text-slate-400 mt-0.5">Sincronizado às {lastSyncedAt}</p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

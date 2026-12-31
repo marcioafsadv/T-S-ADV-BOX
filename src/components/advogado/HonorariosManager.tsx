@@ -1119,11 +1119,8 @@ export default function HonorariosManager() {
       <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
-            Controle de Honorários & Despesas
+            Controle de Honorários
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Entradas, parcelas, êxitos e despesas por cliente e processo, com alerta de atraso e cobrança pronta para WhatsApp.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

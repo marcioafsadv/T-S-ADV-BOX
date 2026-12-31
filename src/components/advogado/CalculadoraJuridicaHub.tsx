@@ -2,7 +2,6 @@
 
 import { Suspense, useRef, useState } from 'react';
 import {
-  Calculator,
   Upload,
   Sparkles,
   Loader2,
@@ -177,21 +176,9 @@ export default function CalculadoraJuridicaHub() {
       <div className="no-print space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
           <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
-                <Calculator className="h-3 w-3" />
-                Central de Cálculos Jurídicos
-              </span>
-              <span className="text-[10px] font-semibold text-slate-400">
-                {activeCount} módulos ativos · {comingSoonCount} em expansão
-              </span>
-            </div>
-            <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white mt-1">
-              Calculadora Jurídica Multi-Áreas
+            <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">
+              Calculadora Jurídica
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Escolha o módulo especializado por área do Direito — nenhum valor ou rascunho é pré-carregado até sua seleção explícita.
-            </p>
           </div>
 
           {/* Filtro rápido da grade */}

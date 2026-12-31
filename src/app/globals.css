@@ -37,8 +37,9 @@ html.dark {
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: "Calibri Light", "Calibri", "Segoe UI Light", "Segoe UI", Arial, sans-serif;
+  --font-serif: "Calibri Light", "Calibri", "Segoe UI Light", "Segoe UI", Arial, sans-serif;
+  --font-mono: "Calibri Light", "Calibri", "Segoe UI Light", "Segoe UI", Arial, sans-serif;
 
   --color-brand-primary: #121824;
   --color-brand-secondary: #1a2232;
@@ -49,10 +50,17 @@ html.dark {
   --color-brand-card-bg: #ffffff;
 }
 
+html,
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+  font-family: "Calibri Light", "Calibri", "Segoe UI Light", "Segoe UI", Arial, sans-serif;
+  font-weight: 300;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Superfícies semânticas sincronizadas com a Aparência escolhida — contraste elevado para destacar quadros */

@@ -640,30 +640,25 @@ export default function PreLawsuitsPanel({
     <div className="p-4 sm:p-5 space-y-5">
       {/* Cabeçalho */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <FolderPlus className="h-4 w-4 text-[#b8975a]" />
-              <span>Processos a Distribuir — Pastas de Pré-Protocolo</span>
-            </h3>
-            {driveConnected ? (
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-                <HardDrive className="h-3 w-3" />
-                Google Drive ativo
-              </span>
-            ) : (
-              <Link
-                href="/dashboard/advogado/configuracoes?tab=conectores"
-                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35"
-              >
-                <HardDrive className="h-3 w-3" />
-                Conectar Google Drive
-              </Link>
-            )}
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Armazene os dossiês recebidos por e-mail (Ata/Sentença, Contrato de Honorários, Procuração, Inicial de Origem e Conversas WhatsApp) organizados por executado. Quando distribuir no eproc, importe o print em 1 clique!
-          </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <FolderPlus className="h-4 w-4 text-[#b8975a]" />
+            <span>Processos a Distribuir</span>
+          </h3>
+          {driveConnected ? (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+              <HardDrive className="h-3 w-3" />
+              Google Drive ativo
+            </span>
+          ) : (
+            <Link
+              href="/dashboard/advogado/configuracoes?tab=conectores"
+              className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35"
+            >
+              <HardDrive className="h-3 w-3" />
+              Conectar Google Drive
+            </Link>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">

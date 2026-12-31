@@ -2990,17 +2990,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             {/* Header */}
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
               <div>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                  <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">Processos Ativos</h1>
-                  <span className={`text-[9px] px-2 py-0.5 rounded-full font-semibold border w-fit ${
-                    isSupabaseConfigured
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-600 dark:text-yellow-500'
-                  }`}>
-                    {isSupabaseConfigured ? 'Supabase Ativo' : 'Modo Demo (Mocks)'}
-                  </span>
-                </div>
-                <p className="text-sm text-slate-500 dark:text-slate-400">Gerencie a carteira de processos judiciais e vincule-os a clientes cadastrados.</p>
+                <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white">Processos Ativos</h1>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button

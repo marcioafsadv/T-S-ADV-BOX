@@ -357,18 +357,10 @@ export default function AssinadorJuridicoPanel() {
       {/* Cabeçalho */}
       <div className="no-print flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <PenTool className="h-6 w-6 text-[#b8975a]" />
-              <span>Assinador Eletrônico Jurídico</span>
-            </h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-              MP 2.200-2/2001 • SHA-256
-            </span>
-          </div>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Envie contratos, procurações, hipossuficiência ou PDFs para assinatura pelo celular com trilha de auditoria, IP, QR Code e validade jurídica.
-          </p>
+          <h1 className="text-2xl font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <PenTool className="h-6 w-6 text-[#b8975a]" />
+            <span>Assinador Jurídico</span>
+          </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
