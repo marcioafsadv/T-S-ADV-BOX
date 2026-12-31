@@ -142,7 +142,7 @@ test('CumprimentoPrazoAiResponseSchema valida resposta com cálculo e injeta qua
   });
 
   const { doc, calcResult } = buildCumprimentoPetitionDocument({
-    petitionTitle: parsed.petitionTitle,
+    petitionTitle: parsed.petitionTitle || 'Manifestacao',
     aiBlocks: parsed.blocks,
     includeCalculation: parsed.needsCalculation,
     calcState,
@@ -160,4 +160,25 @@ test('CumprimentoPrazoAiResponseSchema valida resposta com cálculo e injeta qua
   );
   assert.equal(doc.plainText.includes('{{TOTAL_ATUALIZADO}}'), false);
   assert.equal(doc.plainText.includes('R$'), true);
+});
+
+test('CumprimentoPrazoAiResponseSchema aceita modo chat geral sem exigir blocos de petição', () => {
+  const rawChat = {
+    responseMode: 'chat',
+    assistantReply:
+      'Analisei a publicação e a Cópia Integral. O juiz concedeu 15 dias para indicação de bens penhoráveis sob pena de arquivamento provisório.',
+    petitionTitle: null,
+    petitionType: null,
+    needsCalculation: false,
+    calculationPlan: null,
+    blocks: [],
+    citations: [],
+    missingItems: [],
+  };
+
+  const parsed = CumprimentoPrazoAiResponseSchema.parse(rawChat);
+  assert.equal(parsed.responseMode, 'chat');
+  assert.equal(parsed.blocks.length, 0);
+  assert.equal(parsed.needsCalculation, false);
+  assert.ok(parsed.assistantReply.includes('15 dias'));
 });

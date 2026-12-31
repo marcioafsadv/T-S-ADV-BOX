@@ -125,11 +125,12 @@ export const CumprimentoCalcPlanSchema = z.object({
 export type CumprimentoCalcPlan = z.infer<typeof CumprimentoCalcPlanSchema>;
 
 export const CumprimentoPrazoAiResponseSchema = z.object({
+  responseMode: z.enum(['chat', 'petition']).optional().default('petition'),
   assistantReply: z.string().min(1),
-  petitionTitle: z.string().min(1),
-  petitionType: z.string().optional().default('Manifestação Processual'),
-  blocks: z.array(AiBlockSchema).min(1),
-  needsCalculation: z.boolean().default(false),
+  petitionTitle: z.string().nullable().optional().default(''),
+  petitionType: z.string().nullable().optional().default('Manifestação Processual'),
+  blocks: z.array(AiBlockSchema).optional().default([]),
+  needsCalculation: z.boolean().optional().default(false),
   calculationPlan: CumprimentoCalcPlanSchema.nullable().optional(),
   citations: z
     .array(
@@ -164,6 +165,7 @@ export interface CumprimentoChatMessage {
   model?: string;
   analyzedFiles?: string[];
   hadCalculation?: boolean;
+  hadPetition?: boolean;
 }
 
 export interface CumprimentoElaboratedRecord {

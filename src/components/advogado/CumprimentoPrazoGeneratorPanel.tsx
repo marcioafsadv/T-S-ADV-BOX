@@ -11,24 +11,25 @@ import {
   Loader2,
   AlertTriangle,
   CheckCircle2,
-  HardDrive,
   Scale,
   RefreshCw,
-  Upload,
   X,
   CloudUpload,
   ChevronDown,
   ChevronUp,
   Search,
-  Send,
-  Calendar,
   Calculator,
   FolderOpen,
-  MessageSquare,
   Plus,
   Trash2,
   ExternalLink,
   ShieldCheck,
+  ArrowUp,
+  Briefcase,
+  Mic,
+  MicOff,
+  MessageSquareText,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { readOfficeConfigLocal, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
@@ -47,6 +48,7 @@ import {
   type CivelInterestRegime,
 } from '@/lib/civel/schema';
 import {
+  calculateCivelExecution,
   computeTextSha256,
   formatCentsBRL,
   formatIsoDateBr,
@@ -81,28 +83,104 @@ interface AnalyzedFileHash {
   source: 'google_drive' | 'upload_local';
 }
 
-const QUICK_PROMPTS = [
+const SLASH_SKILLS = [
   {
-    label: 'Cumprir despacho + Cálculo Atualizado',
+    command: '/analisar',
+    title: 'Analisar os autos e o despacho',
     prompt:
-      'Leia integralmente a publicação do prazo e os documentos do GED do processo (especialmente a Cópia Integral). Elabore a petição cumprindo todos os pontos determinados pelo Juízo e monte o cálculo atualizado do débito até a data de hoje com base nos valores e datas constantes nos autos.',
+      'Analise a publicação deste prazo e os documentos anexados do processo. Resuma o que o juiz determinou, o prazo, eventuais riscos e a melhor estratégia processual (ainda sem gerar a petição).',
   },
   {
-    label: 'Arresto Art. 830 CPC + SISBAJUD + Planilha',
+    command: '/peticao',
+    title: 'Elaborar petição de cumprimento de prazo',
     prompt:
-      'Com base na Cópia Integral e na publicação, elabore manifestação informando as diligências sobre a tentativa frustrada de citação, requerendo o ARRESTO ONLINE de ativos financeiros via SISBAJUD nos termos do art. 830 do CPC (com referência ao recolhimento da taxa de pesquisa) e apresentando planilha atualizada do débito até a data de hoje.',
+      'Leia a publicação deste prazo e os documentos do processo e elabore a petição de cumprimento de prazo completa no padrão Torres & Silva.',
   },
   {
-    label: 'Pesquisa de Endereços (SISBAJUD/RENAJUD/INFOJUD)',
+    command: '/calculo',
+    title: 'Petição + planilha de cálculo atualizada',
     prompt:
-      'Com base na Cópia Integral, elabore manifestação sobre a tentativa frustrada de citação/intimação requerendo pesquisa de endereços atualizados do(a) executado(a) nos sistemas SISBAJUD, RENAJUD, INFOJUD e SIEL, além do prosseguimento regular do feito.',
+      'Leia integralmente a publicação e os documentos do processo, elabore a petição cumprindo o despacho e monte o cálculo atualizado do débito até a data de hoje.',
   },
   {
-    label: 'Cumprimento de Sentença / Impugnação com Cálculo',
+    command: '/arresto',
+    title: 'Arresto Art. 830 CPC + SISBAJUD + planilha',
     prompt:
-      'Analise a Cópia Integral e elabore a manifestação técnica cumprindo o despacho com demonstrativo discriminado e atualizado do débito (incluindo encargos legais aplicáveis conforme os autos).',
+      'Com base nos autos e na publicação, elabore manifestação requerendo o ARRESTO ONLINE de ativos financeiros via SISBAJUD (art. 830 do CPC) e apresente planilha atualizada do débito até a data de hoje.',
+  },
+  {
+    command: '/enderecos',
+    title: 'Pesquisa de endereços (SISBAJUD/RENAJUD/INFOJUD)',
+    prompt:
+      'Com base nos autos, elabore manifestação sobre a tentativa frustrada de citação/intimação requerendo pesquisa de endereços atualizados nos sistemas SISBAJUD, RENAJUD, INFOJUD e SIEL.',
+  },
+  {
+    command: '/teses',
+    title: 'Mapear teses relevantes e riscos',
+    prompt:
+      'Mapeie as principais teses jurídicas favoráveis e eventuais riscos ou pontos frágeis neste processo, com base nos documentos anexados.',
+  },
+  {
+    command: '/parecer',
+    title: 'Elaborar parecer jurídico estratégico',
+    prompt:
+      'Elabore um parecer jurídico objetivo analisando a situação atual deste processo, os caminhos disponíveis e a recomendação técnica para o cliente.',
   },
 ];
+
+const CHAT_SUGGESTIONS = [
+  {
+    label: 'Analise os autos desse processo',
+    prompt:
+      'Analise a publicação deste prazo e os documentos anexados do processo. Resuma o que o juiz determinou, os pontos críticos e o que precisamos providenciar.',
+  },
+  {
+    label: 'Me ajude a construir a petição de cumprimento deste prazo',
+    prompt:
+      'Com base na publicação e nos documentos do processo, elabore a petição de cumprimento de prazo completa e pronta para protocolo.',
+  },
+  {
+    label: 'Elabore a petição com planilha de cálculo atualizada',
+    prompt:
+      'Leia a publicação e os documentos do processo, elabore a petição cumprindo todos os pontos do despacho e monte o cálculo atualizado do débito até a data de hoje.',
+  },
+  {
+    label: 'Requerer arresto online (Art. 830 CPC) + SISBAJUD + planilha',
+    prompt:
+      'Com base nos autos e na publicação, elabore manifestação requerendo o ARRESTO ONLINE de ativos financeiros via SISBAJUD (art. 830 do CPC) com planilha atualizada do débito até hoje.',
+  },
+  {
+    label: 'Mapeie teses relevantes para o meu caso concreto',
+    prompt:
+      'Mapeie as principais teses jurídicas, fundamentos legais e jurisprudenciais relevantes para o nosso posicionamento neste processo.',
+  },
+  {
+    label: 'Pesquisa de endereços (SISBAJUD, RENAJUD e INFOJUD)',
+    prompt:
+      'Elabore manifestação requerendo pesquisa de endereços atualizados do(a) executado(a) nos sistemas SISBAJUD, RENAJUD, INFOJUD e SIEL.',
+  },
+  {
+    label: 'Me ajude a estudar a viabilidade e os riscos deste caso',
+    prompt:
+      'Estude a viabilidade jurídica e os principais riscos deste caso com base nos autos e na publicação atual.',
+  },
+  {
+    label: 'Me ajude a elaborar um Parecer Jurídico',
+    prompt:
+      'Elabore um Parecer Jurídico claro e fundamentado sobre a situação deste processo e os próximos passos recomendados.',
+  },
+];
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 function sanitizeSegment(raw: string): string {
   return raw
@@ -223,9 +301,19 @@ export default function CumprimentoPrazoGeneratorPanel({
     folderUrl?: string;
   } | null>(null);
 
+  // UI limpa do Chat estilo Jusbrasil
+  const [gedPopoverOpen, setGedPopoverOpen] = useState(false);
+  const [showDeadlineDetails, setShowDeadlineDetails] = useState(false);
+  const [showAllSuggestions, setShowAllSuggestions] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+
   const panelRootRef = useRef<HTMLDivElement | null>(null);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const step4Ref = useRef<HTMLElement | null>(null);
+  const gedPopoverRef = useRef<HTMLDivElement | null>(null);
+  const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
 
   const loadAllSources = async () => {
     setLoadingData(true);
@@ -467,6 +555,12 @@ export default function CumprimentoPrazoGeneratorPanel({
     calcState.liquidationDate,
   ]);
 
+  // Cálculo Cível em tempo real (funciona no Passo 3 mesmo antes de gerar a petição do Passo 4)
+  const liveCalcResult = useMemo(() => {
+    if (!includeCalculation || calcState.baseAmount <= 0) return null;
+    return calculateCivelExecution(calcState, bcbRates, taxaLegalRates);
+  }, [includeCalculation, calcState, bcbRates, taxaLegalRates]);
+
   // Monta o documento AST oficial em tempo real (com cálculo determinístico injetado!)
   const builtPetition = useMemo(() => {
     if (aiBlocks.length === 0) return null;
@@ -491,6 +585,102 @@ export default function CumprimentoPrazoGeneratorPanel({
     taxaLegalRates,
     auditHash,
   ]);
+
+  // Fecha popover do GED ao clicar fora
+  useEffect(() => {
+    if (!gedPopoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (gedPopoverRef.current && !gedPopoverRef.current.contains(e.target as Node)) {
+        setGedPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [gedPopoverOpen]);
+
+  // Encerra reconhecimento de voz ao desmontar
+  useEffect(() => {
+    return () => {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignora
+      }
+    };
+  }, []);
+
+  const filteredSlashSkills = useMemo(() => {
+    if (!chatInput.startsWith('/')) return [];
+    const q = chatInput.trim().toLowerCase();
+    return SLASH_SKILLS.filter(
+      (s) =>
+        s.command.toLowerCase().includes(q) ||
+        s.title.toLowerCase().includes(q.slice(1))
+    );
+  }, [chatInput]);
+
+  const handleToggleVoice = () => {
+    if (typeof window === 'undefined') return;
+    if (isListening) {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignora
+      }
+      setIsListening(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const RecCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!RecCtor) {
+      setGenerateError('Ditado por voz não suportado neste navegador. Use Chrome ou Edge.');
+      return;
+    }
+
+    try {
+      const rec = new RecCtor();
+      rec.lang = 'pt-BR';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setChatInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+          chatTextareaRef.current?.focus();
+        }
+      };
+      rec.onerror = () => setIsListening(false);
+      rec.onend = () => setIsListening(false);
+      speechRecRef.current = rec;
+      rec.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+    }
+  };
+
+  const handleResetConversation = () => {
+    if (!selectedDeadline) return;
+    setMessages([]);
+    setAiBlocks([]);
+    setPetitionTitle('');
+    setPetitionType('Manifestação Processual');
+    setCitations([]);
+    setMissingItems([]);
+    setAssumptions([]);
+    setGenerateError(null);
+    setSavedFeedback(null);
+    setHistoryMap((prev) => {
+      const next = { ...prev };
+      delete next[selectedDeadline.id];
+      saveElaboratedHistory(next);
+      return next;
+    });
+  };
 
   // Contadores e lista filtrada de prazos
   const pendingDeadlines = useMemo(
@@ -684,16 +874,29 @@ export default function CumprimentoPrazoGeneratorPanel({
       }
 
       const aiRes = json.result;
-      const nextIncludeCalc = Boolean(aiRes.needsCalculation);
+      const hasNewPetition = Array.isArray(aiRes.blocks) && aiRes.blocks.length > 0;
+      const aiRequestedCalc = Boolean(aiRes.needsCalculation);
+      const nextIncludeCalc = aiRequestedCalc ? true : includeCalculation;
       const nextCalcState =
-        nextIncludeCalc && aiRes.calculationPlan
+        aiRequestedCalc && aiRes.calculationPlan
           ? buildCivelStateFromCalcPlan(aiRes.calculationPlan, {
               processNumber: selectedDeadline.processo_numero,
               defaultLabel: `Débito Atualizado — Processo ${selectedDeadline.processo_numero}`,
             })
           : calcState;
 
-      const nextAssumptions = aiRes.calculationPlan?.assumptions || [];
+      const nextTitle = hasNewPetition
+        ? aiRes.petitionTitle || petitionTitle || 'Manifestação Processual'
+        : petitionTitle;
+      const nextType = hasNewPetition
+        ? aiRes.petitionType || petitionType || 'Manifestação Processual'
+        : petitionType;
+      const nextBlocks = hasNewPetition ? aiRes.blocks : aiBlocks;
+      const nextAssumptions =
+        aiRequestedCalc && aiRes.calculationPlan?.assumptions?.length
+          ? aiRes.calculationPlan.assumptions
+          : assumptions;
+
       const assistantMsg: CumprimentoChatMessage = {
         id: makeMsgId('a'),
         role: 'assistant',
@@ -701,39 +904,46 @@ export default function CumprimentoPrazoGeneratorPanel({
         createdAt: new Date().toISOString(),
         model: json.model,
         analyzedFiles: (json.fileHashes || []).map((h) => h.fileName),
-        hadCalculation: nextIncludeCalc,
+        hadCalculation: aiRequestedCalc,
+        hadPetition: hasNewPetition,
       };
       const updatedMsgs = [...nextHistory, assistantMsg];
 
       setMessages(updatedMsgs);
-      setPetitionTitle(aiRes.petitionTitle);
-      setPetitionType(aiRes.petitionType || 'Manifestação Processual');
-      setAiBlocks(aiRes.blocks);
-      setCitations(aiRes.citations || []);
-      setMissingItems(aiRes.missingItems || []);
-      setAssumptions(nextAssumptions);
-      setAnalyzedHashes(json.fileHashes || []);
-      setIncludeCalculation(nextIncludeCalc);
-      if (nextIncludeCalc && aiRes.calculationPlan) {
+      if (hasNewPetition) {
+        setPetitionTitle(nextTitle);
+        setPetitionType(nextType);
+        setAiBlocks(nextBlocks);
+        setCitations(aiRes.citations || []);
+        setMissingItems(aiRes.missingItems || []);
+      }
+      if (aiRequestedCalc && aiRes.calculationPlan) {
+        setIncludeCalculation(true);
         setCalcState(nextCalcState);
+        setAssumptions(nextAssumptions);
+      }
+      if ((json.fileHashes || []).length > 0) {
+        setAnalyzedHashes(json.fileHashes || []);
       }
 
-      const hash = await computeTextSha256(
-        JSON.stringify({
-          prazoId: selectedDeadline.id,
-          petitionTitle: aiRes.petitionTitle,
-          blocks: aiRes.blocks,
-          calcState: nextCalcState,
-        })
-      );
-      setAuditHash(hash);
+      if (hasNewPetition || aiRequestedCalc) {
+        const hash = await computeTextSha256(
+          JSON.stringify({
+            prazoId: selectedDeadline.id,
+            petitionTitle: nextTitle,
+            blocks: nextBlocks,
+            calcState: nextCalcState,
+          })
+        );
+        setAuditHash(hash);
+      }
 
       persistRecord({
         prazo: selectedDeadline,
         nextMessages: updatedMsgs,
-        nextTitle: aiRes.petitionTitle,
-        nextType: aiRes.petitionType || 'Manifestação Processual',
-        nextBlocks: aiRes.blocks,
+        nextTitle,
+        nextType,
+        nextBlocks,
         nextIncludeCalc,
         nextCalcState,
         nextAssumptions,
@@ -783,7 +993,8 @@ export default function CumprimentoPrazoGeneratorPanel({
   const generateCalcPdfBlob = async (
     resolvedHash: string
   ): Promise<{ blob: Blob; fileName: string }> => {
-    if (!builtPetition?.calcResult) {
+    const activeCalcResult = builtPetition?.calcResult || liveCalcResult;
+    if (!activeCalcResult) {
       throw new Error('Cálculo não está habilitado ou está com valor base zerado.');
     }
     const office = readOfficeConfigLocal() || TORRES_SILVA_FULL_CONFIG;
@@ -796,7 +1007,7 @@ export default function CumprimentoPrazoGeneratorPanel({
       body: JSON.stringify({
         title,
         state: calcState,
-        result: builtPetition.calcResult,
+        result: activeCalcResult,
         bcbRates,
         taxaLegalRates,
         office,
@@ -853,13 +1064,14 @@ export default function CumprimentoPrazoGeneratorPanel({
   };
 
   const handleDownloadCalcPdf = async () => {
-    if (!builtPetition?.calcResult) return;
+    const activeCalcResult = builtPetition?.calcResult || liveCalcResult;
+    if (!activeCalcResult) return;
     setExportingCalcPdf(true);
     try {
       const resolvedHash =
         auditHash ||
         (await computeTextSha256(
-          JSON.stringify({ calcState, totalDueCents: builtPetition.calcResult.totalDueCents })
+          JSON.stringify({ calcState, totalDueCents: activeCalcResult.totalDueCents })
         ));
       const { blob, fileName } = await generateCalcPdfBlob(resolvedHash);
       const url = URL.createObjectURL(blob);
@@ -878,11 +1090,12 @@ export default function CumprimentoPrazoGeneratorPanel({
   };
 
   const handlePrintCalcPdf = () => {
-    if (!builtPetition?.calcResult) return;
+    const activeCalcResult = builtPetition?.calcResult || liveCalcResult;
+    if (!activeCalcResult) return;
     const office = readOfficeConfigLocal() || TORRES_SILVA_FULL_CONFIG;
     openCivelPdfReport({
       state: calcState,
-      result: builtPetition.calcResult,
+      result: activeCalcResult,
       office,
       assumptions,
       attachmentHashes: analyzedHashes.map((h) => ({ fileName: h.fileName, sha256: h.sha256 })),
@@ -1315,6 +1528,29 @@ export default function CumprimentoPrazoGeneratorPanel({
     }
   };
 
+  const renderChatRichText = (text: string) => {
+    const lines = text.split('\n');
+    return (
+      <div className="space-y-1.5">
+        {lines.map((line, lIdx) => {
+          const trimmed = line.trim();
+          if (!trimmed) return <div key={lIdx} className="h-1" />;
+          const runs = parseInlineMarkdown(line);
+          return (
+            <p key={lIdx} className="leading-relaxed">
+              {runs.map((run, rIdx) => {
+                let node: React.ReactNode = run.text;
+                if (run.italic) node = <em>{node}</em>;
+                if (run.bold) node = <strong className="font-semibold">{node}</strong>;
+                return <span key={rIdx}>{node}</span>;
+              })}
+            </p>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div ref={panelRootRef} className="space-y-5">
       {/* Banner Executivo Colapsável (mesma identidade visual do card de Execução) */}
@@ -1367,17 +1603,12 @@ export default function CumprimentoPrazoGeneratorPanel({
           {/* PASSO 1: SELETOR DE PRAZO DA AGENDA */}
           <section className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                  <span className="h-6 w-6 rounded-full bg-[#0f172a] text-[#e2c690] text-xs font-bold inline-flex items-center justify-center">
-                    1
-                  </span>
-                  <span>Selecione o Prazo da Agenda para Cumprir</span>
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Clique em um prazo abaixo (ou use o botão &ldquo;Elaborar Prazo Agora&rdquo; direto no Dossiê do Prazo).
-                </p>
-              </div>
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                <span className="h-6 w-6 rounded-full bg-[#0f172a] text-[#e2c690] text-xs font-bold inline-flex items-center justify-center">
+                  1
+                </span>
+                <span>Selecione o Prazo da Agenda para Cumprir</span>
+              </h3>
 
               <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
                 <button
@@ -1524,184 +1755,220 @@ export default function CumprimentoPrazoGeneratorPanel({
           {/* WORKSPACE DO PRAZO SELECIONADO */}
           {selectedDeadline && (
             <>
-              {/* PASSO 2: PUBLICAÇÃO + ANEXOS AUTOMÁTICOS DO GED + CHAT COM IA */}
-              <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-                {/* Coluna Esquerda (5 cols): Teor da Publicação + Cópias Automáticas do GED */}
-                <div className="xl:col-span-5 space-y-4">
-                  {/* Card da Publicação / Despacho */}
-                  <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#b8975a]">
-                          Publicação / Despacho a Cumprir
-                        </span>
-                        <h4 className="text-sm font-serif font-bold text-slate-900 dark:text-white mt-0.5 leading-snug">
-                          {selectedDeadline.titulo}
-                        </h4>
-                      </div>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                          selectedDeadline.status === 'CONCLUIDO'
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
-                        }`}
-                      >
-                        {selectedDeadline.status === 'CONCLUIDO' ? 'Cumprido' : 'Pendente'}
+              {/* PASSO 2: CHAT JURÍDICO GERAL + CUMPRIMENTO (ESTILO LIMPO JUSBRASIL) */}
+              <section className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 sm:p-6 space-y-5">
+                {/* Barra superior enxuta */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                    <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2 shrink-0">
+                      <span className="h-6 w-6 rounded-full bg-[#0f172a] text-[#e2c690] text-xs font-bold inline-flex items-center justify-center">
+                        2
                       </span>
-                    </div>
+                      <span>Chat Jurídico</span>
+                    </h3>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 dark:bg-slate-900/70 rounded-xl p-3 border border-slate-200/80 dark:border-slate-800">
-                      <div>
-                        <span className="block text-[10px] uppercase text-slate-400 font-bold">Processo CNJ</span>
-                        <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                          {selectedDeadline.processo_numero}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="block text-[10px] uppercase text-slate-400 font-bold">Data Fatal</span>
-                        <span className="font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1">
-                          <Calendar className="h-3 w-3 text-[#b8975a]" />
-                          {formatDateBrShort(selectedDeadline.data_fatal)}
-                        </span>
-                      </div>
-                      {selectedLawsuit?.court && (
-                        <div className="col-span-2">
-                          <span className="block text-[10px] uppercase text-slate-400 font-bold">Juízo / Vara</span>
-                          <span className="text-slate-700 dark:text-slate-200">
-                            {selectedLawsuit.court}
-                            {selectedLawsuit.comarca ? ` — ${selectedLawsuit.comarca}` : ''}
-                          </span>
-                        </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowDeadlineDetails((prev) => !prev)}
+                      title="Ver ou recolher detalhes da publicação"
+                      className="inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-900 hover:border-[#b8975a]/60 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 max-w-full cursor-pointer transition-colors"
+                    >
+                      <span className="font-mono font-semibold text-slate-900 dark:text-[#e2c690] shrink-0">
+                        {selectedDeadline.processo_numero}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="truncate max-w-[260px] sm:max-w-[420px]">
+                        {selectedDeadline.titulo}
+                      </span>
+                      {showDeadlineDetails ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       )}
-                      {(selectedLawsuit?.active_parties || selectedLawsuit?.passive_parties) && (
-                        <div className="col-span-2">
-                          <span className="block text-[10px] uppercase text-slate-400 font-bold">Partes</span>
-                          <span className="text-slate-700 dark:text-slate-200">
-                            {selectedLawsuit.active_parties || '—'} <strong>×</strong>{' '}
-                            {selectedLawsuit.passive_parties || '—'}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                    </button>
                   </div>
 
-                  {/* Cópias do GED do Processo (Leitura Automática pela IA) */}
-                  <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                          <HardDrive className="h-3.5 w-3.5" />
-                          GED do Processo (Leitura Automática IA)
-                        </span>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Os documentos marcados abaixo (incluindo Cópia Integral) serão lidos automaticamente pelo Copiloto.
-                        </p>
-                      </div>
-                    </div>
+                  {messages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetConversation}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Nova conversa</span>
+                    </button>
+                  )}
+                </div>
 
-                    {selectedGedBundle.files.length === 0 ? (
-                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
-                        <p className="font-bold">Nenhum documento anexado no GED deste processo ainda.</p>
-                        <p>
-                          Você pode anexar a <strong>Cópia Integral</strong> na aba <strong>GED / Docs</strong> do processo ou subir um PDF/print complementar logo abaixo.
-                        </p>
+                {/* Detalhes da publicação (recolhido por padrão para manter a tela limpa) */}
+                {showDeadlineDetails && (
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 px-4 py-3 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <span className="block text-[10px] uppercase text-slate-400 font-bold">
+                        Data Fatal
+                      </span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                        {formatDateBrShort(selectedDeadline.data_fatal)}
+                      </span>
+                    </div>
+                    {selectedLawsuit?.court && (
+                      <div className="sm:col-span-2">
+                        <span className="block text-[10px] uppercase text-slate-400 font-bold">
+                          Juízo / Vara
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-200">
+                          {selectedLawsuit.court}
+                          {selectedLawsuit.comarca ? ` — ${selectedLawsuit.comarca}` : ''}
+                        </span>
                       </div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1">
-                        {selectedGedBundle.files.map((file) => {
-                          const canReadDrive = Boolean(file.driveFileId);
-                          const checked = selectedGedFileIds.includes(file.id);
-                          return (
-                            <label
-                              key={file.id}
-                              className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs transition-all ${
-                                canReadDrive
-                                  ? checked
-                                    ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-400/60 cursor-pointer'
-                                    : 'bg-slate-50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 cursor-pointer'
-                                  : 'bg-slate-100/70 dark:bg-slate-900/30 border-slate-200 dark:border-slate-800 opacity-65'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={!canReadDrive}
-                                checked={checked}
-                                onChange={(e) => {
-                                  setSelectedGedFileIds((prev) =>
-                                    e.target.checked
-                                      ? [...prev, file.id]
-                                      : prev.filter((id) => id !== file.id)
-                                  );
-                                }}
-                                className="mt-0.5 accent-emerald-600"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
-                                  {file.standardName || file.originalName}
-                                </p>
-                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-slate-500">
-                                  {file.docTag && (
-                                    <span className="px-1.5 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-bold">
-                                      {file.docTag}
+                    )}
+                    {(selectedLawsuit?.active_parties || selectedLawsuit?.passive_parties) && (
+                      <div className="sm:col-span-3">
+                        <span className="block text-[10px] uppercase text-slate-400 font-bold">
+                          Partes
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-200">
+                          {selectedLawsuit.active_parties || '—'} <strong>×</strong>{' '}
+                          {selectedLawsuit.passive_parties || '—'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Área Central do Chat */}
+                <div className="max-w-3xl mx-auto w-full space-y-5">
+                  {messages.length === 0 ? (
+                    <div className="text-center pt-4 pb-1 space-y-1.5">
+                      <h4 className="text-2xl sm:text-[26px] font-semibold tracking-tight text-slate-900 dark:text-white">
+                        O que vamos fazer neste processo?
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {selectedGedFileIds.length > 0
+                          ? `${selectedGedFileIds.length} documento(s) do GED vinculados automaticamente`
+                          : 'Anexe arquivos no botão + ou converse livremente com a IA'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div
+                      ref={chatScrollRef}
+                      className="max-h-[460px] overflow-y-auto pr-1 space-y-4 py-1"
+                    >
+                      {messages.map((m) => (
+                        <div
+                          key={m.id}
+                          className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                        >
+                          <div
+                            className={`rounded-2xl px-4 py-3 text-[13px] ${
+                              m.role === 'user'
+                                ? 'max-w-[85%] bg-[#0f172a] text-white border border-[#b8975a]/30 shadow-xs'
+                                : 'max-w-[95%] bg-slate-50 dark:bg-[#141923] text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-800'
+                            }`}
+                          >
+                            {m.role === 'user' ? (
+                              <p className="whitespace-pre-wrap leading-relaxed">{m.text}</p>
+                            ) : (
+                              renderChatRichText(m.text)
+                            )}
+
+                            {m.role === 'assistant' &&
+                              ((m.analyzedFiles && m.analyzedFiles.length > 0) ||
+                                m.hadPetition ||
+                                m.hadCalculation) && (
+                                <div className="mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/60 flex flex-wrap items-center gap-1.5">
+                                  {m.analyzedFiles?.map((fn, i) => (
+                                    <span
+                                      key={i}
+                                      className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
+                                    >
+                                      {fn}
+                                    </span>
+                                  ))}
+                                  {m.hadCalculation && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-semibold">
+                                      Cálculo atualizado no Passo 3
                                     </span>
                                   )}
-                                  <span>{file.sizeKb} KB</span>
-                                  {canReadDrive ? (
-                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                                      · Google Drive OK
-                                    </span>
-                                  ) : (
-                                    <span className="text-amber-600 font-semibold">
-                                      · Sem ID Drive
-                                    </span>
+                                  {m.hadPetition && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        step4Ref.current?.scrollIntoView({
+                                          behavior: 'smooth',
+                                          block: 'start',
+                                        })
+                                      }
+                                      className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#0f172a] text-[#e2c690] font-semibold hover:bg-slate-800 cursor-pointer"
+                                    >
+                                      Ver petição no Passo 4 ↓
+                                    </button>
                                   )}
                                 </div>
-                              </div>
-                            </label>
-                          );
-                        })}
+                              )}
+                          </div>
+                        </div>
+                      ))}
+
+                      {generating && (
+                        <div className="flex justify-start">
+                          <div className="rounded-2xl px-4 py-3 bg-slate-50 dark:bg-[#141923] border border-emerald-500/30 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
+                            <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
+                            <span>Analisando documentos e preparando resposta...</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {generateError && (
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{generateError}</span>
+                    </div>
+                  )}
+
+                  {/* COMPOSER LIMPO ESTILO JUSBRASIL */}
+                  <div className="relative">
+                    {/* Menu de Habilidades (/) */}
+                    {filteredSlashSkills.length > 0 && (
+                      <div className="absolute bottom-full left-0 right-0 mb-2 z-30 rounded-2xl bg-white dark:bg-[#161b26] border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden py-1.5">
+                        {filteredSlashSkills.map((skill) => (
+                          <button
+                            key={skill.command}
+                            type="button"
+                            onClick={() => {
+                              setChatInput('');
+                              void handleSendChat(skill.prompt);
+                            }}
+                            className="w-full text-left px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/80 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                {skill.command}
+                              </span>
+                              <span className="text-xs text-slate-700 dark:text-slate-200 truncate">
+                                {skill.title}
+                              </span>
+                            </div>
+                            <ArrowUp className="h-3.5 w-3.5 text-slate-400 rotate-45 shrink-0" />
+                          </button>
+                        ))}
                       </div>
                     )}
 
-                    {/* Upload local complementar (ex.: guia DARE, comprovante SISBAJUD, print) */}
-                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                          Anexo extra local (opcional — ex.: Guia DARE / Print)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => localFileInputRef.current?.click()}
-                          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
-                          <Upload className="h-3 w-3 text-[#b8975a]" />
-                          <span>Anexar arquivo</span>
-                        </button>
-                        <input
-                          ref={localFileInputRef}
-                          type="file"
-                          multiple
-                          accept=".pdf,.docx,.txt,image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const picked = e.target.files ? Array.from(e.target.files) : [];
-                            e.target.value = '';
-                            if (picked.length > 0) {
-                              setLocalExtraFiles((prev) => [...prev, ...picked].slice(0, 4));
-                            }
-                          }}
-                        />
-                      </div>
-
+                    {/* Caixa Arredondada Principal do Composer */}
+                    <div className="rounded-2xl bg-white dark:bg-[#141923] border border-emerald-500/35 dark:border-emerald-500/30 shadow-[0_4px_24px_-6px_rgba(16,185,129,0.16)] focus-within:border-emerald-500/80 focus-within:shadow-[0_0_0_3px_rgba(16,185,129,0.14)] transition-all px-4 pt-3.5 pb-3">
+                      {/* Chips de anexos locais adicionados via + */}
                       {localExtraFiles.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap gap-1.5 mb-2.5">
                           {localExtraFiles.map((f, idx) => (
                             <span
                               key={`${f.name}-${idx}`}
-                              className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800"
+                              className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
                             >
-                              <FileText className="h-3 w-3" />
-                              <span className="max-w-[160px] truncate">{f.name}</span>
+                              <FileText className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                              <span className="max-w-[180px] truncate">{f.name}</span>
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1715,193 +1982,243 @@ export default function CumprimentoPrazoGeneratorPanel({
                           ))}
                         </div>
                       )}
-                    </div>
-                  </div>
-                </div>
 
-                {/* Coluna Direita (7 cols): Chat Jurídico com IA */}
-                <div className="xl:col-span-7 bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col overflow-hidden">
-                  <div className="px-4 py-3 bg-[#0f172a] text-white border-b border-[#b8975a]/30 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <MessageSquare className="h-4 w-4 text-[#e2c690]" />
-                      <div>
-                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#e2c690]">
-                          2. Chat de Estratégia — Copiloto IA de Cumprimento de Prazo
-                        </h4>
-                        <p className="text-[11px] text-slate-300">
-                          Diga o que pretende requerer com base na publicação e a IA lê a Cópia Integral + gera a petição e o cálculo.
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 shrink-0">
-                      {selectedGedFileIds.length + localExtraFiles.length} doc(s) ativos
-                    </span>
-                  </div>
-
-                  {/* Chips Rápidos */}
-                  <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap gap-1.5">
-                    {QUICK_PROMPTS.map((chip) => (
-                      <button
-                        key={chip.label}
-                        type="button"
-                        disabled={generating}
-                        onClick={() => void handleSendChat(chip.prompt)}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#b8975a]/15 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition-all cursor-pointer disabled:opacity-50"
-                      >
-                        <Sparkles className="h-3 w-3 text-[#b8975a]" />
-                        <span>{chip.label}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Área de Mensagens */}
-                  <div
-                    ref={chatScrollRef}
-                    className="flex-1 min-h-[260px] max-h-[380px] overflow-y-auto p-4 space-y-3 bg-slate-50/40 dark:bg-[#11141b]"
-                  >
-                    {messages.length === 0 ? (
-                      <div className="h-full flex flex-col items-center justify-center text-center py-8 px-4 space-y-2">
-                        <div className="h-11 w-11 rounded-2xl bg-[#0f172a] border border-[#b8975a]/40 flex items-center justify-center">
-                          <Sparkles className="h-5 w-5 text-[#e2c690]" />
-                        </div>
-                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                          Pronto para elaborar o cumprimento deste prazo
-                        </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md leading-relaxed">
-                          Clique em um atalho acima ou escreva abaixo exatamente o que deseja peticionar (ex.:{' '}
-                          <em>
-                            &ldquo;Informe que a guia SISBAJUD foi recolhida, peça o arresto online pelo art. 830 do CPC e atualize o débito desde a inicial&rdquo;
-                          </em>
-                          ).
-                        </p>
-                      </div>
-                    ) : (
-                      messages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          <div
-                            className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-xs ${
-                              m.role === 'user'
-                                ? 'bg-[#0f172a] text-white border border-[#b8975a]/35'
-                                : 'bg-white dark:bg-[#1c212e] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 mb-1">
-                              <span
-                                className={`text-[10px] font-extrabold uppercase tracking-wider ${
-                                  m.role === 'user' ? 'text-[#e2c690]' : 'text-emerald-600 dark:text-emerald-400'
-                                }`}
-                              >
-                                {m.role === 'user' ? 'Advogado' : 'Copiloto IA Torres & Silva'}
-                              </span>
-                              {m.model && (
-                                <span className="text-[9px] font-mono text-slate-400">
-                                  {m.model}
-                                </span>
-                              )}
-                            </div>
-                            <p className="whitespace-pre-wrap">{m.text}</p>
-                            {m.analyzedFiles && m.analyzedFiles.length > 0 && (
-                              <div className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap gap-1">
-                                {m.analyzedFiles.map((fn, i) => (
-                                  <span
-                                    key={i}
-                                    className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"
-                                  >
-                                    Lido: {fn}
-                                  </span>
-                                ))}
-                                {m.hadCalculation && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-bold">
-                                    + Cálculo Cível Gerado
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      ))
-                    )}
-
-                    {generating && (
-                      <div className="flex justify-start">
-                        <div className="rounded-2xl px-4 py-3 bg-white dark:bg-[#1c212e] border border-[#b8975a]/40 text-xs text-slate-700 dark:text-slate-200 flex items-center gap-2.5 shadow-sm">
-                          <Loader2 className="h-4 w-4 animate-spin text-[#b8975a]" />
-                          <span>
-                            Lendo cópias do GED no Google Drive e redigindo petição + cálculo...
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {generateError && (
-                    <div className="mx-4 my-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                      <span>{generateError}</span>
-                    </div>
-                  )}
-
-                  {/* Input do Chat */}
-                  <div className="p-3 bg-white dark:bg-[#1a1a1a] border-t border-slate-200 dark:border-slate-800">
-                    <div className="flex items-end gap-2">
                       <textarea
+                        ref={chatTextareaRef}
                         rows={2}
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                          if (e.key === 'Escape' && chatInput.startsWith('/')) {
+                            setChatInput('');
+                            return;
+                          }
+                          if (e.key === 'Enter' && !e.shiftKey) {
                             e.preventDefault();
-                            void handleSendChat();
+                            if (filteredSlashSkills.length === 1 && chatInput.startsWith('/')) {
+                              const picked = filteredSlashSkills[0];
+                              setChatInput('');
+                              void handleSendChat(picked.prompt);
+                            } else {
+                              void handleSendChat();
+                            }
                           }
                         }}
-                        placeholder="Descreva o que pretende peticionar ou peça ajustes na minuta/cálculo (Ctrl+Enter para enviar)..."
-                        className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white outline-none focus:border-[#b8975a] resize-none"
+                        placeholder="Digite sua mensagem ou use / para habilidades"
+                        className="w-full bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none resize-none leading-relaxed"
                       />
-                      <button
-                        type="button"
-                        disabled={generating || !chatInput.trim()}
-                        onClick={() => void handleSendChat()}
-                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] font-extrabold text-xs shadow-sm cursor-pointer transition-all disabled:opacity-50 shrink-0"
-                      >
-                        {generating ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Send className="h-4 w-4" />
-                        )}
-                        <span>{aiBlocks.length > 0 ? 'Refinar IA' : 'Elaborar IA'}</span>
-                      </button>
+
+                      {/* Toolbar inferior do Composer (+ | Maleta GED | Mic | Enviar ↑) */}
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 relative" ref={gedPopoverRef}>
+                          {/* Botão + Anexar arquivo local */}
+                          <button
+                            type="button"
+                            onClick={() => localFileInputRef.current?.click()}
+                            title="Anexar PDF, DOCX, print ou comprovante"
+                            className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white cursor-pointer transition-colors"
+                          >
+                            <Plus className="h-4 w-4" />
+                          </button>
+                          <input
+                            ref={localFileInputRef}
+                            type="file"
+                            multiple
+                            accept=".pdf,.docx,.txt,image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const picked = e.target.files ? Array.from(e.target.files) : [];
+                              e.target.value = '';
+                              if (picked.length > 0) {
+                                setLocalExtraFiles((prev) => [...prev, ...picked].slice(0, 6));
+                              }
+                            }}
+                          />
+
+                          {/* Botão Maleta (Documentos do GED vinculados ao processo) */}
+                          <button
+                            type="button"
+                            onClick={() => setGedPopoverOpen((prev) => !prev)}
+                            title="Documentos do GED vinculados a este processo"
+                            className={`h-8 px-2 rounded-xl inline-flex items-center gap-1.5 text-xs cursor-pointer transition-colors ${
+                              selectedGedFileIds.length > 0
+                                ? 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10'
+                                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Briefcase className="h-4 w-4" />
+                            {selectedGedFileIds.length > 0 && (
+                              <span className="text-[11px] font-semibold">
+                                {selectedGedFileIds.length}
+                              </span>
+                            )}
+                          </button>
+
+                          {/* Popover leve do GED (só abre quando clicar na maleta) */}
+                          {gedPopoverOpen && (
+                            <div className="absolute bottom-full left-0 mb-2 z-30 w-80 max-w-[85vw] rounded-2xl bg-white dark:bg-[#161b26] border border-slate-200 dark:border-slate-700 shadow-xl p-3 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                  GED do Processo
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setGedPopoverOpen(false)}
+                                  className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              {selectedGedBundle.files.length === 0 ? (
+                                <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                                  Nenhum arquivo no GED deste processo. Use o botão <strong>+</strong> ao lado para anexar arquivos diretamente aqui.
+                                </p>
+                              ) : (
+                                <div className="space-y-1 max-h-52 overflow-y-auto pr-1">
+                                  {selectedGedBundle.files.map((file) => {
+                                    const canReadDrive = Boolean(file.driveFileId);
+                                    const checked = selectedGedFileIds.includes(file.id);
+                                    return (
+                                      <label
+                                        key={file.id}
+                                        className={`flex items-start gap-2 p-2 rounded-xl text-xs transition-colors ${
+                                          canReadDrive
+                                            ? 'hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer'
+                                            : 'opacity-50'
+                                        }`}
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          disabled={!canReadDrive}
+                                          checked={checked}
+                                          onChange={(e) => {
+                                            setSelectedGedFileIds((prev) =>
+                                              e.target.checked
+                                                ? [...prev, file.id]
+                                                : prev.filter((id) => id !== file.id)
+                                            );
+                                          }}
+                                          className="mt-0.5 accent-emerald-600"
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                            {file.standardName || file.originalName}
+                                          </p>
+                                          <span className="text-[10px] text-slate-400">
+                                            {file.docTag || 'Documento'} · {file.sizeKb} KB
+                                          </span>
+                                        </div>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {/* Botão Microfone (ditado pt-BR) */}
+                          <button
+                            type="button"
+                            onClick={handleToggleVoice}
+                            title={isListening ? 'Parar ditado por voz' : 'Ditar mensagem por voz'}
+                            className={`h-8 w-8 rounded-xl inline-flex items-center justify-center cursor-pointer transition-colors ${
+                              isListening
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 animate-pulse'
+                                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {isListening ? (
+                              <MicOff className="h-4 w-4" />
+                            ) : (
+                              <Mic className="h-4 w-4" />
+                            )}
+                          </button>
+
+                          {/* Botão Enviar ↑ */}
+                          <button
+                            type="button"
+                            disabled={generating || !chatInput.trim()}
+                            onClick={() => void handleSendChat()}
+                            title="Enviar mensagem (Enter)"
+                            className={`h-8 w-8 rounded-xl inline-flex items-center justify-center transition-all cursor-pointer ${
+                              generating || !chatInput.trim()
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                : 'bg-[#0f172a] hover:bg-emerald-700 text-white shadow-xs'
+                            }`}
+                          >
+                            {generating ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <ArrowUp className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
+
+                  {/* Lista Minimalista de Sugestões (estilo Print 4, visível antes da 1ª mensagem) */}
+                  {messages.length === 0 && (
+                    <div className="divide-y divide-slate-200/75 dark:divide-slate-800/80 pt-1">
+                      {(showAllSuggestions
+                        ? CHAT_SUGGESTIONS
+                        : CHAT_SUGGESTIONS.slice(0, 4)
+                      ).map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          disabled={generating}
+                          onClick={() => void handleSendChat(item.prompt)}
+                          className="w-full py-2.5 px-2 text-left flex items-center gap-3 text-[13px] text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-50/80 dark:hover:bg-slate-800/40 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <MessageSquareText className="h-4 w-4 text-slate-400 shrink-0" />
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setShowAllSuggestions((prev) => !prev)}
+                        className="w-full py-2.5 px-2 text-left flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                      >
+                        {showAllSuggestions ? (
+                          <>
+                            <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+                            <span>Mostrar menos sugestões</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+                            <span>Mostrar mais sugestões</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </section>
 
-              {/* PASSO 3: MOTOR DE CÁLCULO CÍVEL INTEGRADO (OPCIONAL OU ATIVADO PELA IA) */}
+              {/* PASSO 3: CÁLCULO CÍVEL (OPCIONAL / DISPONÍVEL QUANDO O ADVOGADO QUISER USAR) */}
               <section className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                      <span className="h-6 w-6 rounded-full bg-[#0f172a] text-[#e2c690] text-xs font-bold inline-flex items-center justify-center">
-                        3
-                      </span>
-                      <Calculator className="h-4 w-4 text-[#b8975a]" />
-                      <span>Cálculo Cível Atualizado (Motor Determinístico + BCB)</span>
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Quando o prazo exige planilha atualizada (ex.: arresto art. 830 CPC, penhora, cumprimento art. 523), os parâmetros extraídos pela IA são calculados em centavos inteiros aqui.
-                    </p>
-                  </div>
+                  <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                    <span className="h-6 w-6 rounded-full bg-[#0f172a] text-[#e2c690] text-xs font-bold inline-flex items-center justify-center">
+                      3
+                    </span>
+                    <Calculator className="h-4 w-4 text-[#b8975a]" />
+                    <span>Cálculo Cível</span>
+                  </h3>
 
-                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0">
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0">
                     <input
                       type="checkbox"
                       checked={includeCalculation}
                       onChange={(e) => setIncludeCalculation(e.target.checked)}
                       className="accent-[#b8975a]"
                     />
-                    <span>Incluir Cálculo na Petição e PDF Pericial</span>
+                    <span>Usar Cálculo Cível</span>
                   </label>
                 </div>
 
@@ -2243,42 +2560,68 @@ export default function CumprimentoPrazoGeneratorPanel({
                     </div>
 
                     {/* KPI Cards do Cálculo */}
-                    {builtPetition?.calcResult && (
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                          <span className="block text-[10px] font-bold uppercase text-slate-400">
-                            Principal Corrigido
-                          </span>
-                          <span className="block text-base font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
-                            {formatCentsBRL(builtPetition.calcResult.correctedPrincipalCents)}
-                          </span>
+                    {liveCalcResult && (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                            <span className="block text-[10px] font-bold uppercase text-slate-400">
+                              Principal Corrigido
+                            </span>
+                            <span className="block text-base font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
+                              {formatCentsBRL(liveCalcResult.correctedPrincipalCents)}
+                            </span>
+                          </div>
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                            <span className="block text-[10px] font-bold uppercase text-slate-400">
+                              Juros Moratórios
+                            </span>
+                            <span className="block text-base font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
+                              {formatCentsBRL(liveCalcResult.interestAmountCents)}
+                            </span>
+                          </div>
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                            <span className="block text-[10px] font-bold uppercase text-slate-400">
+                              Multas / Custas / Hon.
+                            </span>
+                            <span className="block text-base font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
+                              {formatCentsBRL(liveCalcResult.penaltiesAndChargesTotalCents)}
+                            </span>
+                          </div>
+                          <div className="p-3 rounded-xl bg-[#0f172a] border border-[#b8975a]/50">
+                            <span className="block text-[10px] font-bold uppercase text-[#e2c690]">
+                              Total Devido Atualizado
+                            </span>
+                            <span className="block text-base font-mono font-extrabold text-white mt-0.5">
+                              {formatCentsBRL(liveCalcResult.totalDueCents)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                          <span className="block text-[10px] font-bold uppercase text-slate-400">
-                            Juros Moratórios
-                          </span>
-                          <span className="block text-base font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
-                            {formatCentsBRL(builtPetition.calcResult.interestAmountCents)}
-                          </span>
-                        </div>
-                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                          <span className="block text-[10px] font-bold uppercase text-slate-400">
-                            Multas / Custas / Hon.
-                          </span>
-                          <span className="block text-base font-mono font-extrabold text-slate-900 dark:text-white mt-0.5">
-                            {formatCentsBRL(
-                              builtPetition.calcResult.penaltiesAndChargesTotalCents
-                            )}
-                          </span>
-                        </div>
-                        <div className="p-3 rounded-xl bg-[#0f172a] border border-[#b8975a]/50">
-                          <span className="block text-[10px] font-bold uppercase text-[#e2c690]">
-                            Total Devido Atualizado
-                          </span>
-                          <span className="block text-base font-mono font-extrabold text-white mt-0.5">
-                            {formatCentsBRL(builtPetition.calcResult.totalDueCents)}
-                          </span>
-                        </div>
+
+                        {!builtPetition && (
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={exportingCalcPdf}
+                              onClick={() => void handleDownloadCalcPdf()}
+                              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-50"
+                            >
+                              {exportingCalcPdf ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" />
+                              )}
+                              <span>Baixar Cálculo (.pdf)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handlePrintCalcPdf}
+                              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <Printer className="h-3.5 w-3.5 text-indigo-500" />
+                              <span>Ver / Imprimir Cálculo</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2287,7 +2630,10 @@ export default function CumprimentoPrazoGeneratorPanel({
 
               {/* PASSO 4: PRÉVIA FIEL + EXPORTAÇÃO + SALVAR NO GED DO PROCESSO */}
               {builtPetition && (
-                <section className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
+                <section
+                  ref={step4Ref}
+                  className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4"
+                >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
@@ -2295,7 +2641,7 @@ export default function CumprimentoPrazoGeneratorPanel({
                           4
                         </span>
                         <Scale className="h-4 w-4 text-[#b8975a]" />
-                        <span>Petição Gerada &amp; Exportação (Padrão Torres &amp; Silva)</span>
+                        <span>Petição Gerada</span>
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {petitionType} · {builtPetition.doc.title}
