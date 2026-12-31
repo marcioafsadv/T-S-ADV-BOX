@@ -73,7 +73,10 @@ export function buildDpsId(params: {
   return `DPS${cLoc}${tpInsc}${inscFed}${serieNum}${nDpsPadded}`;
 }
 
+export type DpsLayoutVersion = '1.00' | '1.01' | '1.02';
+
 export interface BuiltDpsXml {
+  layoutVersion: DpsLayoutVersion;
   idDps: string;
   serieDps: string;
   numeroDps: number;
@@ -83,19 +86,22 @@ export interface BuiltDpsXml {
 }
 
 /**
- * Gera o XML da DPS aderente ao leiaute oficial NFS-e Nacional (versao="1.01"):
- * - Sem whitespace entre tags (canonicalização C14N exata)
- * - Respeita regra E0121: quando tpEmit=1 (Prestador), NÃO envia <xNome> nem <end> em <prest>
- * - Ordem estrita do XSD em <regTrib>, <cServ>, <valores>/<trib>
- * - pTotTribSN no formato TSDec2V2 (ex.: "4.50")
+ * Gera o XML da DPS aderente ao leiaute oficial NFS-e Nacional:
+ * - v1.01 (SefinNacional 1.6.0 — Produção atual): cTribNac -> cTribMun -> xDescServ -> cNBS
+ * - v1.02 (SefinNacional 1.8.0 — NT 009 / Homologação): inclui finNFSe e indDest, e cTribNac -> cTribMun -> cNBS -> xDescServ
+ * - Respeita regra E0121 (tpEmit=1 omite <xNome> e <end> em <prest>)
  */
 export function buildDpsXml(params: {
   config: NfseStoredConfig;
   input: NfseEmitRequestInput;
   dpsNumber: number;
+  layoutVersion?: DpsLayoutVersion;
   now?: Date;
 }): BuiltDpsXml {
   const { config, input, dpsNumber, now = new Date() } = params;
+  const layoutVersion: DpsLayoutVersion =
+    params.layoutVersion || (config.environment === 'producao' ? '1.01' : '1.02');
+  const isNt009 = layoutVersion === '1.02';
 
   const tpAmb = config.environment === 'producao' ? '1' : '2';
   const dhEmi = formatDhEmiBrasilia(now);
@@ -188,8 +194,15 @@ export function buildDpsXml(params: {
 
   const cServParts: string[] = [`<cTribNac>${cTribNac}</cTribNac>`];
   if (cTribMun) cServParts.push(`<cTribMun>${escapeXml(cTribMun)}</cTribMun>`);
-  if (cNbs.length === 9) cServParts.push(`<cNBS>${cNbs}</cNBS>`);
-  cServParts.push(`<xDescServ>${escapeXml(xDescServ)}</xDescServ>`);
+  if (isNt009) {
+    // NT 009 (v1.02): cNBS antes de xDescServ
+    if (cNbs.length === 9) cServParts.push(`<cNBS>${cNbs}</cNBS>`);
+    cServParts.push(`<xDescServ>${escapeXml(xDescServ)}</xDescServ>`);
+  } else {
+    // v1.00 / v1.01 (SefinNacional 1.6.0): xDescServ antes de cNBS
+    cServParts.push(`<xDescServ>${escapeXml(xDescServ)}</xDescServ>`);
+    if (cNbs.length === 9) cServParts.push(`<cNBS>${cNbs}</cNBS>`);
+  }
 
   const servXml =
     `<serv>` +
@@ -230,20 +243,21 @@ export function buildDpsXml(params: {
     `<nDPS>${nDps}</nDPS>` +
     `<dCompet>${dCompet}</dCompet>` +
     `<tpEmit>1</tpEmit>` +
-    `<finNFSe>0</finNFSe>` +
+    (isNt009 ? `<finNFSe>0</finNFSe>` : '') +
     `<cLocEmi>${cLocEmi}</cLocEmi>` +
     `<prest>${prestParts.join('')}</prest>` +
     `<toma>${tomaParts.join('')}</toma>` +
-    `<indDest>0</indDest>` +
+    (isNt009 ? `<indDest>0</indDest>` : '') +
     servXml +
     valoresXml;
 
   const infDpsInnerXml = `<infDPS Id="${idDps}">${infDpsBody}</infDPS>`;
   // Inclusive C14N (REC-xml-c14n-20010315): default namespace xmlns é herdado do elemento pai <DPS>
   const infDpsCanonicalXml = `<infDPS xmlns="${NFSE_NAMESPACE}" Id="${idDps}">${infDpsBody}</infDPS>`;
-  const unsignedDpsXml = `<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="${NFSE_NAMESPACE}" versao="1.02">${infDpsInnerXml}</DPS>`;
+  const unsignedDpsXml = `<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="${NFSE_NAMESPACE}" versao="${layoutVersion}">${infDpsInnerXml}</DPS>`;
 
   return {
+    layoutVersion,
     idDps,
     serieDps: seriePadded,
     numeroDps: nDps,
@@ -308,7 +322,7 @@ export function signDpsXmlAndCompress(params: {
 
   const signedXml =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<DPS xmlns="${NFSE_NAMESPACE}" versao="1.02">${built.infDpsInnerXml}${signatureXml}</DPS>`;
+    `<DPS xmlns="${NFSE_NAMESPACE}" versao="${built.layoutVersion}">${built.infDpsInnerXml}${signatureXml}</DPS>`;
 
   // 5. Compacta em GZip e codifica em Base64 (campo dpsXmlGZipB64)
   const gzipped = zlib.gzipSync(Buffer.from(signedXml, 'utf8'));

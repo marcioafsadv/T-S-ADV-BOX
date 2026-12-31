@@ -8,6 +8,7 @@ import {
   buildDpsXml,
   decodeNfseXmlGZipB64,
   signDpsXmlAndCompress,
+  type DpsLayoutVersion,
 } from '@/lib/nfse/dpsXmlBuilder';
 import {
   parseA1PfxCertificate,
@@ -84,27 +85,55 @@ export async function POST(request: Request) {
       );
     }
 
-    // 1. Monta XML oficial da DPS (versao 1.01)
+    // 1-3. Monta, assina e transmite DPS com auto-adaptação de versão entre SefinNacional 1.6.0 (v1.01) e 1.8.0 (v1.02)
     const dpsNumber = Math.max(1, Number(nfseCfg.nextDpsNumber || 1));
-    const built = buildDpsXml({
+    const versionOrder: DpsLayoutVersion[] =
+      nfseCfg.environment === 'producao' ? ['1.01', '1.02', '1.00'] : ['1.02', '1.01', '1.00'];
+
+    let built = buildDpsXml({
       config: nfseCfg,
       input: body,
       dpsNumber,
+      layoutVersion: versionOrder[0],
     });
-
-    // 2. Assina com XMLDSig Enveloped RSA-SHA256 + compacta GZip Base64
-    const signed = signDpsXmlAndCompress({
+    let signed = signDpsXmlAndCompress({
       built,
       privateKeyPem: cert.privateKeyPem,
       certificateBase64Der: cert.certificateBase64Der,
     });
-
-    // 3. Transmite via mTLS direto para a Sefin Nacional (Gov.br)
-    const tx = await transmitDpsToSefinNacional({
+    let tx = await transmitDpsToSefinNacional({
       cert,
       environment: nfseCfg.environment || 'homologacao',
       dpsXmlGZipB64: signed.dpsXmlGZipB64,
     });
+
+    for (let i = 1; i < versionOrder.length && !tx.ok; i++) {
+      const isVersionMismatch = Boolean(
+        tx.errors?.some(
+          (e) =>
+            e.codigo === 'E1235' &&
+            /TVerNFSe|'versao' attribute is invalid/i.test(e.complemento || tx.rawText || '')
+        )
+      );
+      if (!isVersionMismatch) break;
+
+      built = buildDpsXml({
+        config: nfseCfg,
+        input: body,
+        dpsNumber,
+        layoutVersion: versionOrder[i],
+      });
+      signed = signDpsXmlAndCompress({
+        built,
+        privateKeyPem: cert.privateKeyPem,
+        certificateBase64Der: cert.certificateBase64Der,
+      });
+      tx = await transmitDpsToSefinNacional({
+        cert,
+        environment: nfseCfg.environment || 'homologacao',
+        dpsXmlGZipB64: signed.dpsXmlGZipB64,
+      });
+    }
 
     if (!tx.ok) {
       const errorList =

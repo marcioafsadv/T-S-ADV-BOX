@@ -80,6 +80,29 @@ test('buildDpsXml segue estritamente a ordem XSD do Padrão Nacional e respeita 
   assert.equal(xml.includes('<vServ>1621.00</vServ>'), true);
   assert.equal(xml.includes('<pTotTribSN>4.50</pTotTribSN>'), true);
   assert.equal(xml.includes('<tribMun><tribISSQN>1</tribISSQN><tpRetISSQN>1</tpRetISSQN></tribMun>'), true);
+
+  // Produção (SefinNacional 1.6.0 -> v1.01): sem finNFSe/indDest e xDescServ antes de cNBS
+  const prodBuilt = buildDpsXml({
+    config: { ...DEFAULT_NFSE_CONFIG, environment: 'producao' },
+    dpsNumber: 1,
+    input: {
+      competenceDate: '2026-12-29',
+      serviceAmount: 1621,
+      description: 'Honorários advocatícios.',
+      tomador: {
+        name: 'Q TAL BAR E RESTAURANTE LTDA',
+        cpfCnpj: '35370590000129',
+      },
+    },
+  });
+  assert.equal(prodBuilt.layoutVersion, '1.01');
+  assert.equal(prodBuilt.unsignedDpsXml.includes('versao="1.01"'), true);
+  assert.equal(prodBuilt.infDpsInnerXml.includes('<finNFSe>'), false);
+  assert.equal(prodBuilt.infDpsInnerXml.includes('<indDest>'), false);
+  assert.match(
+    prodBuilt.infDpsInnerXml,
+    /<cServ><cTribNac>171401<\/cTribNac><cTribMun>001<\/cTribMun><xDescServ>[^<]+<\/xDescServ><cNBS>113019000<\/cNBS><\/cServ>/
+  );
 });
 
 test('signDpsXmlAndCompress gera assinatura XMLDSig RSA-SHA256 verificável e GZip válido', () => {
