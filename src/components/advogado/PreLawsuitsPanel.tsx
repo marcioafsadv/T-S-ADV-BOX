@@ -21,8 +21,10 @@ import {
   Camera,
   Send,
   X,
+  Mail,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
+import PreLawsuitEmailSyncModal from '@/components/advogado/PreLawsuitEmailSyncModal';
 import type {
   ClientFolder,
   FolderFileItem,
@@ -153,6 +155,7 @@ export default function PreLawsuitsPanel({
 }: PreLawsuitsPanelProps) {
   const [statusFilter, setStatusFilter] = useState<'pending' | 'distributed' | 'all'>('pending');
   const [showNewForm, setShowNewForm] = useState(false);
+  const [showEmailSyncModal, setShowEmailSyncModal] = useState(false);
   const [expandedCaseId, setExpandedCaseId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -662,15 +665,38 @@ export default function PreLawsuitsPanel({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowNewForm((prev) => !prev)}
-          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm cursor-pointer shrink-0"
-        >
-          {showNewForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-          <span>{showNewForm ? 'Fechar formulário' : 'Nova Pasta a Distribuir'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowEmailSyncModal(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/45 text-xs font-bold shadow-sm cursor-pointer shrink-0 transition-all"
+          >
+            <Mail className="h-3.5 w-3.5 text-[#b8975a]" />
+            <span>Sincronizar E-mails</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNewForm((prev) => !prev)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm cursor-pointer shrink-0"
+          >
+            {showNewForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            <span>{showNewForm ? 'Fechar formulário' : 'Nova Pasta a Distribuir'}</span>
+          </button>
+        </div>
       </div>
+
+      {showEmailSyncModal && (
+        <PreLawsuitEmailSyncModal
+          clientName={clientName}
+          folder={folder}
+          onClose={() => setShowEmailSyncModal(false)}
+          onEnsureFolder={onEnsureFolder}
+          onFolderUpdated={async (updated) => {
+            await onPersistFolder(updated);
+          }}
+        />
+      )}
 
       {feedback && (
         <div className="rounded-lg px-3.5 py-2.5 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 flex items-center gap-2">

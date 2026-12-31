@@ -249,6 +249,7 @@ export interface PreLawsuitCaseData {
   distributedAt?: string | null;
   generatorCompletedAt?: string | null;
   driveFolderUrl?: string | null;
+  sourceEmailMessageIds?: string[];
   attachments: PreLawsuitAttachment[];
 }
 
