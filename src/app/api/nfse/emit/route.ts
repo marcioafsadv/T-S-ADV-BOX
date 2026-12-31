@@ -109,7 +109,18 @@ export async function POST(request: Request) {
     if (!tx.ok) {
       const errorList =
         tx.errors && tx.errors.length > 0
-          ? tx.errors.map((e) => `${e.codigo ? `[${e.codigo}] ` : ''}${e.descricao}`).join(' | ')
+          ? tx.errors
+              .map((e) => {
+                const base = `${e.codigo ? `[${e.codigo}] ` : ''}${e.descricao || ''}`;
+                const extra = [
+                  e.complemento || '',
+                  e.parametros && e.parametros.length > 0 ? e.parametros.join(', ') : '',
+                ]
+                  .filter(Boolean)
+                  .join(' — ');
+                return extra ? `${base} (${extra})` : base;
+              })
+              .join(' | ')
           : tx.rawText || `HTTP ${tx.statusCode}`;
 
       return NextResponse.json(
@@ -118,6 +129,7 @@ export async function POST(request: Request) {
           statusCode: tx.statusCode,
           error: `A Sefin Nacional (Gov.br) rejeitou a DPS: ${errorList}`,
           sefinErrors: tx.errors || [],
+          sefinRaw: tx.rawText || '',
         },
         { status: 422 }
       );

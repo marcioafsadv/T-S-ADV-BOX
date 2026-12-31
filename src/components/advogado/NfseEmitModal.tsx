@@ -107,6 +107,7 @@ export default function NfseEmitModal({
   // Emissão e resultado
   const [emitting, setEmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [issuedNfse, setIssuedNfse] = useState<IssuedNfseRecord | null>(existingNfse);
   const [issuedXml, setIssuedXml] = useState<string | null>(null);
   const [issuedPdfB64, setIssuedPdfB64] = useState<string | null>(null);
@@ -168,6 +169,28 @@ export default function NfseEmitModal({
     };
   }, []);
 
+  // Auto-consulta ViaCEP quando o cliente já tem CEP cadastrado mas ainda sem código IBGE
+  useEffect(() => {
+    const clean = onlyDigits(parsedAddr.cep);
+    if (clean.length !== 8 || existingNfse) return;
+    let cancelled = false;
+    fetch(`https://viacep.com.br/ws/${clean}/json/`)
+      .then((r) => r.json())
+      .then((data: { erro?: boolean; logradouro?: string; bairro?: string; localidade?: string; uf?: string; ibge?: string }) => {
+        if (cancelled || data.erro) return;
+        if (data.logradouro) setTomadorStreet((prev) => prev || data.logradouro || '');
+        if (data.bairro) setTomadorNeighborhood(data.bairro);
+        if (data.localidade) setTomadorCityName(data.localidade);
+        if (data.uf) setTomadorUf(data.uf);
+        if (data.ibge) setTomadorCityIbge(data.ibge);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleLookupCep = async () => {
     const clean = onlyDigits(tomadorCep);
     if (clean.length !== 8) {
@@ -204,6 +227,7 @@ export default function NfseEmitModal({
 
   const handleEmit = async () => {
     setErrorMsg(null);
+    setErrorDetail(null);
     setWarnings([]);
 
     const docDigits = onlyDigits(tomadorCpfCnpj);
@@ -264,6 +288,7 @@ export default function NfseEmitModal({
       const json = (await res.json()) as {
         success?: boolean;
         error?: string;
+        sefinRaw?: string;
         nfse?: IssuedNfseRecord;
         xmlContent?: string;
         danfsePdfBase64?: string | null;
@@ -272,6 +297,7 @@ export default function NfseEmitModal({
       };
 
       if (!res.ok || !json.success || !json.nfse) {
+        if (json.sefinRaw) setErrorDetail(json.sefinRaw);
         throw new Error(json.error || 'Falha ao emitir NFS-e na Sefin Nacional (Gov.br).');
       }
 
@@ -793,9 +819,16 @@ export default function NfseEmitModal({
               </div>
 
               {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 space-y-1.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
+                  </div>
+                  {errorDetail && (
+                    <pre className="text-[10px] font-mono bg-white/80 dark:bg-slate-950/80 p-2 rounded-lg overflow-x-auto whitespace-pre-wrap break-all text-rose-900 dark:text-rose-200 border border-rose-200/70 dark:border-rose-900">
+                      {errorDetail}
+                    </pre>
+                  )}
                 </div>
               )}
 

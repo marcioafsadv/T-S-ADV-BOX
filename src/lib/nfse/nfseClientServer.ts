@@ -403,7 +403,12 @@ export interface SefinTransmitResult {
   nfseXmlGZipB64?: string;
   idDps?: string;
   dataHoraProcessamento?: string;
-  errors?: Array<{ codigo?: string; descricao?: string }>;
+  errors?: Array<{
+    codigo?: string;
+    descricao?: string;
+    complemento?: string;
+    parametros?: string[];
+  }>;
   rawText?: string;
 }
 
@@ -459,11 +464,22 @@ export async function transmitDpsToSefinNacional(params: {
 
   const normalizedErrors = rawErros.map((item: unknown) => {
     const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const rawParams = obj.parametros || obj.Parametros;
+    const parametros = Array.isArray(rawParams)
+      ? rawParams.map((p) => String(p)).filter(Boolean)
+      : typeof rawParams === 'string' && rawParams.trim()
+        ? [rawParams.trim()]
+        : [];
+    const complemento = String(
+      obj.complemento || obj.Complemento || obj.detalhe || obj.Detalhe || ''
+    ).trim();
     return {
       codigo: String(obj.codigo || obj.Codigo || obj.code || ''),
       descricao: String(
         obj.descricao || obj.Descricao || obj.mensagem || obj.Mensagem || obj.message || ''
       ),
+      ...(complemento ? { complemento } : {}),
+      ...(parametros.length > 0 ? { parametros } : {}),
     };
   });
 
@@ -479,7 +495,7 @@ export async function transmitDpsToSefinNacional(params: {
     ok: false,
     statusCode: res.statusCode,
     errors: normalizedErrors,
-    rawText: rawText.slice(0, 600),
+    rawText: rawText.slice(0, 1200),
   };
 }
 
