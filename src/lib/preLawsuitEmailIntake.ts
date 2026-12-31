@@ -278,9 +278,9 @@ function cleanSubjectForPersonName(rawSubject: string): string {
   s = s.replace(/^((?:fwd?|enc|res|re)\s*:\s*)+/gi, '').trim();
   // Remove números CNJ
   s = s.replace(/\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}/g, ' ');
-  // Remove palavras genéricas do fluxo de execução
+  // Remove palavras genéricas do fluxo de execução e nomes de documentos
   s = s.replace(
-    /\b(execu[cç][aã]o(\s+de\s+t[ií]tulo\s+extrajudicial)?|cobran[cç]a(\s+de\s+honor[aá]rios)?|honor[aá]rios|costa\s*(&|e)\s*fonseca|alonso|processo(\s+a\s+distribuir)?|documentos|docs|arquivamento|desist[eê]ncia|destitui[cç][aã]o|reclama[cç][aã]o\s+trabalhista|novo\s+caso|envio|encaminhamento|cliente|executado|reclamante|multa)\b/gi,
+    /\b(execu[cç][aã]o(\s+de\s+t[ií]tulo\s+extrajudicial)?|executar|cobran[cç]a(\s+de\s+honor[aá]rios)?|honor[aá]rios|costa\s*(&|e)\s*fonseca|alonso|processo(\s+a\s+distribuir)?|documentos|docs|arquivamento|arquivado|definitivo|certid[aã]o|ata(\s+da\s+audi[eê]ncia)?|contrato|procura[cç][aã]o|prints?|conversas?|desist[eê]ncia|destitui[cç][aã]o|reclama[cç][aã]o\s+trabalhista|novo\s+caso|envio|encaminhamento|cliente|executad[oa]|reclamante|reclamad[oa]|multa|justificar|aus[eê]ncia|prazo|dias)\b/gi,
     ' '
   );
   // Remove separadores sobrando
@@ -288,10 +288,17 @@ function cleanSubjectForPersonName(rawSubject: string): string {
   return s;
 }
 
+function looksLikeCompanyName(candidate: string): boolean {
+  return /\b(ltda|s\.?a\.?|s\/a|eireli|me|epp|comercio|com[ée]rcio|industria|ind[úu]stria|alimentos|foods|restaurante|supermercado|construtora|transportes|servi[cç]os|hospital|clinica|cl[íi]nica|sociedade|banco)\b/i.test(
+    candidate
+  );
+}
+
 function looksLikePersonName(candidate: string): boolean {
   const clean = candidate.trim();
   if (clean.length < 5 || clean.length > 75) return false;
   if (/\d{3,}/.test(clean)) return false;
+  if (looksLikeCompanyName(clean)) return false;
   const words = clean.split(/\s+/).filter((w) => w.length >= 2);
   return words.length >= 2 && words.length <= 7;
 }

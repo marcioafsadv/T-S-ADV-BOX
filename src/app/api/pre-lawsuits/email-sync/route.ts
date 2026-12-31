@@ -137,7 +137,11 @@ DADOS DO E-MAIL:
 
 SUA TAREFA:
 Retorne EXCLUSIVAMENTE um JSON válido (sem markdown) extraindo:
-1. "opposingPartyName": NOME COMPLETO DO EXECUTADO / DEVEDOR (em MAIÚSCULAS). NUNCA coloque "COSTA & FONSECA", "ALONSO COSTA", nem o nome da funcionária remetente (Luana, Fabrício, Rosiene, Caroline) nem o nome de Márcio/Washington.
+1. "opposingPartyName": NOME COMPLETO DO EXECUTADO / EX-RECLAMANTE PESSOA FÍSICA (em MAIÚSCULAS). REGRAS CRÍTICAS:
+   - O Executado na execução de honorários do Costa & Fonseca é SEMPRE a PESSOA FÍSICA (ex-reclamante/ex-cliente trabalhista que assinou o contrato de honorários e faltou à audiência ou desistiu da ação).
+   - NUNCA coloque a empresa Reclamada da ação trabalhista (ex.: nomes terminados em "LTDA", "S.A.", "S/A", "ME", "EPP", "EIRELI", "COMÉRCIO", "INDÚSTRIA", "RESTAURANTE", "SUPERMERCADO").
+   - NUNCA coloque "COSTA & FONSECA", "ALONSO COSTA", o nome das funcionárias remetentes (Luana, Fabrício, Rosiene, Caroline), nem palavras como "EXECUTAR", "ATA", "CONTRATO", "CERTIDÃO", "RECLAMADO", "RECLAMANTE".
+   - Se o nome completo da pessoa física não estiver explícito no assunto ou corpo, extraia o nome da pessoa a partir dos nomes dos anexos (removendo palavras como ATA, CONTRATO, PRINT, CONVERSAS, CERTIDÃO).
 2. "opposingPartyCpfCnpj": CPF/CNPJ do executado se constar no texto (nunca o CNPJ 18.325.147/0001-17 do Costa & Fonseca), ou null.
 3. "originProcessNumber": número CNJ do processo trabalhista de origem se constar, ou null.
 4. "estimatedValue": valor da causa/multa se constar (ex.: "R$ 5.420,00"), ou null.

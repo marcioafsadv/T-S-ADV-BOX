@@ -29,6 +29,7 @@ import {
   PenTool,
 } from 'lucide-react';
 import Logo from '@/components/Logo';
+import { EmailSyncProvider } from '@/components/advogado/EmailSyncContext';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import {
   OFFICE_CONFIG_UPDATED_EVENT,
@@ -504,6 +505,7 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
   const isCollapsed = !!appearance.sidebarCollapsed;
 
   return (
+    <EmailSyncProvider>
     <div className="min-h-screen ts-app-canvas text-slate-800 dark:text-slate-100 font-sans flex transition-colors duration-200">
       {/* Sidebar Desktop */}
       <aside
@@ -601,5 +603,6 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
         <div className="flex-1 flex flex-col min-w-0">{children}</div>
       </div>
     </div>
+    </EmailSyncProvider>
   );
 }

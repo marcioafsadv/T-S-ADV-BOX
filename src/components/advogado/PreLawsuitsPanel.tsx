@@ -22,9 +22,10 @@ import {
   Send,
   X,
   Mail,
+  Pencil,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
-import PreLawsuitEmailSyncModal from '@/components/advogado/PreLawsuitEmailSyncModal';
+import { useEmailSync } from '@/components/advogado/EmailSyncContext';
 import type {
   ClientFolder,
   FolderFileItem,
@@ -153,9 +154,9 @@ export default function PreLawsuitsPanel({
   onPersistFolder,
   onLawsuitDistributed,
 }: PreLawsuitsPanelProps) {
+  const { openEmailSync } = useEmailSync();
   const [statusFilter, setStatusFilter] = useState<'pending' | 'distributed' | 'all'>('pending');
   const [showNewForm, setShowNewForm] = useState(false);
-  const [showEmailSyncModal, setShowEmailSyncModal] = useState(false);
   const [expandedCaseId, setExpandedCaseId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -668,7 +669,10 @@ export default function PreLawsuitsPanel({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setShowEmailSyncModal(true)}
+            onClick={async () => {
+              const target = folder || (await onEnsureFolder());
+              openEmailSync({ clientName, folder: target });
+            }}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/45 text-xs font-bold shadow-sm cursor-pointer shrink-0 transition-all"
           >
             <Mail className="h-3.5 w-3.5 text-[#b8975a]" />
@@ -685,18 +689,6 @@ export default function PreLawsuitsPanel({
           </button>
         </div>
       </div>
-
-      {showEmailSyncModal && (
-        <PreLawsuitEmailSyncModal
-          clientName={clientName}
-          folder={folder}
-          onClose={() => setShowEmailSyncModal(false)}
-          onEnsureFolder={onEnsureFolder}
-          onFolderUpdated={async (updated) => {
-            await onPersistFolder(updated);
-          }}
-        />
-      )}
 
       {feedback && (
         <div className="rounded-lg px-3.5 py-2.5 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 flex items-center gap-2">
@@ -929,6 +921,27 @@ export default function PreLawsuitsPanel({
                       <span className="text-sm font-bold text-slate-900 dark:text-white">
                         {d.opposingPartyName}
                       </span>
+                      <button
+                        type="button"
+                        title="Renomear pasta do executado"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          const nextName = window.prompt(
+                            'Novo nome do Executado para esta pasta:',
+                            d.opposingPartyName
+                          );
+                          if (!nextName || !nextName.trim()) return;
+                          const cleanName = nextName.trim().toUpperCase();
+                          await updateCaseItem(item.id, (cur) => ({
+                            ...cur,
+                            opposingPartyName: cleanName,
+                          }));
+                          setFeedback(`Pasta renomeada para "${cleanName}".`);
+                        }}
+                        className="p-1 rounded-md text-slate-400 hover:text-[#b8975a] hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                           isDistributed

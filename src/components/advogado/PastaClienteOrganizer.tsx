@@ -363,6 +363,26 @@ export default function PastaClienteOrganizer() {
     }
   };
 
+  // Escuta atualizações em tempo real do sincronizador global de e-mails (que continua rodando ao trocar de aba)
+  useEffect(() => {
+    const onFolderUpdated = (ev: Event) => {
+      const updated = (ev as CustomEvent<ClientFolder>).detail;
+      if (!updated?.id) return;
+      setFolders((prev) => {
+        const exists = prev.some((f) => f.id === updated.id);
+        const next = exists
+          ? prev.map((f) => (f.id === updated.id ? updated : f))
+          : [updated, ...prev];
+        saveLocal(next);
+        return next;
+      });
+    };
+    window.addEventListener('ts-client-folder-updated', onFolderUpdated);
+    return () => {
+      window.removeEventListener('ts-client-folder-updated', onFolderUpdated);
+    };
+  }, []);
+
   useEffect(() => {
     const loadAll = async () => {
       setLoading(true);
