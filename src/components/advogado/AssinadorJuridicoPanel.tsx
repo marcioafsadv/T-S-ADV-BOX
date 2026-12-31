@@ -20,7 +20,6 @@ import {
   FileText,
   UserPlus,
   Ban,
-  Database,
   RefreshCw,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
@@ -61,7 +60,6 @@ interface QuickClientOption {
 export default function AssinadorJuridicoPanel() {
   const [envelopes, setEnvelopes] = useState<SignatureEnvelope[]>([]);
   const [loading, setLoading] = useState(true);
-  const [storageMode, setStorageMode] = useState<'supabase' | 'local'>('supabase');
   const [officeCfg, setOfficeCfg] = useState<OfficeSettings>(TORRES_SILVA_FULL_CONFIG);
   const [quickClients, setQuickClients] = useState<QuickClientOption[]>([]);
 
@@ -102,7 +100,6 @@ export default function AssinadorJuridicoPanel() {
       const data = await res.json();
       if (res.ok && Array.isArray(data.envelopes)) {
         setEnvelopes(data.envelopes as SignatureEnvelope[]);
-        setStorageMode(data.storageMode === 'supabase' ? 'supabase' : 'local');
       }
     } catch (err) {
       console.warn('Erro ao carregar envelopes:', err);
@@ -273,7 +270,6 @@ export default function AssinadorJuridicoPanel() {
       if (!res.ok) throw new Error(data.error || 'Erro ao criar envelope.');
 
       setEnvelopes((prev) => [data.envelope as SignatureEnvelope, ...prev]);
-      if (data.storageMode) setStorageMode(data.storageMode);
 
       // Reset modal
       setNewTitle('');
@@ -391,19 +387,6 @@ export default function AssinadorJuridicoPanel() {
           </button>
         </div>
       </div>
-
-      {storageMode === 'local' && (
-        <div className="no-print p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-          <Database className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-          <div>
-            <strong>Modo local ativo (já pronto para testar agora!):</strong> para salvar os envelopes e trilhas de auditoria na nuvem do Supabase, execute{' '}
-            <code className="px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-900/60 font-mono">
-              src/lib/assinador_schema.sql
-            </code>{' '}
-            no SQL Editor do Supabase.
-          </div>
-        </div>
-      )}
 
       {/* 4 KPIs */}
       <div className="no-print grid grid-cols-2 xl:grid-cols-4 gap-4">

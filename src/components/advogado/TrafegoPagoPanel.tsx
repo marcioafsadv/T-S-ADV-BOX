@@ -9,7 +9,6 @@ import {
   Trash2,
   Pencil,
   X,
-  Database,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -637,15 +636,6 @@ export default function TrafegoPagoPanel() {
           />
         </div>
       </div>
-
-      {storageMode === 'local' && (
-        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-          <Database className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-          <div>
-            <strong>Modo local ativo:</strong> execute <code className="px-1 py-0.5 rounded bg-amber-200/60 dark:bg-amber-900/60">src/lib/fase3_schema.sql</code> no Supabase para salvar suas campanhas na nuvem.
-          </div>
-        </div>
-      )}
 
       {/* 6 KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
