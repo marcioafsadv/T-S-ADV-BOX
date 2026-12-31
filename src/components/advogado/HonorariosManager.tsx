@@ -2093,6 +2093,24 @@ export default function HonorariosManager() {
                 .eq('id', targetId);
             }
           }}
+          onClearTestNfse={async () => {
+            const targetId = nfseModalEntry.id;
+            const cleaned = parseEntryNfse(nfseModalEntry.notes).cleanNotes;
+            setEntries((prev) => {
+              const updated = prev.map((e) =>
+                e.id === targetId ? { ...e, notes: cleaned } : e
+              );
+              if (storageMode !== 'supabase') saveLocal(updated);
+              return updated;
+            });
+            setNfseModalEntry((prev) => (prev ? { ...prev, notes: cleaned } : null));
+            if (storageMode === 'supabase' && !targetId.startsWith('fin-')) {
+              await supabase
+                .from('financial_entries')
+                .update({ notes: cleaned })
+                .eq('id', targetId);
+            }
+          }}
         />
       )}
     </main>

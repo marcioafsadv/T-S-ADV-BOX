@@ -17,6 +17,7 @@ import {
   MessageCircle,
   CloudUpload,
   Mail,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl } from '@/lib/businessDays';
@@ -37,6 +38,7 @@ interface NfseEmitModalProps {
   matchedClient: UnifiedClientRecord | null;
   onClose: () => void;
   onIssued: (nfse: IssuedNfseRecord) => Promise<void> | void;
+  onClearTestNfse?: () => Promise<void> | void;
 }
 
 interface NfseConnectorSummary {
@@ -66,6 +68,7 @@ export default function NfseEmitModal({
   matchedClient,
   onClose,
   onIssued,
+  onClearTestNfse,
 }: NfseEmitModalProps) {
   const [connectorInfo, setConnectorInfo] = useState<NfseConnectorSummary | null>(null);
   const [loadingCfg, setLoadingCfg] = useState(true);
@@ -528,6 +531,25 @@ export default function NfseEmitModal({
                     <MessageCircle className="h-3.5 w-3.5" />
                     <span>WhatsApp</span>
                   </a>
+                )}
+
+                {issuedNfse.environment === 'homologacao' && onClearTestNfse && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onClearTestNfse();
+                      setIssuedNfse(null);
+                      setIssuedXml(null);
+                      setIssuedPdfB64(null);
+                      setWarnings([]);
+                      setErrorMsg(null);
+                      setErrorDetail(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-600 text-amber-800 dark:text-amber-200 hover:text-white border border-amber-500/40 text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Limpar Teste / Emitir NF Oficial</span>
+                  </button>
                 )}
               </div>
             </div>
