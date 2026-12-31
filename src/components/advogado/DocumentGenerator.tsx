@@ -10,7 +10,6 @@ import {
   Download,
   Save,
   History,
-  AlertTriangle,
   Building2,
   UserCheck,
   UserRound,
@@ -778,14 +777,6 @@ export default function DocumentGenerator() {
             <span>Imprimir / PDF</span>
           </button>
         </div>
-      </div>
-
-      {/* Aviso jurídico */}
-      <div className="no-print p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-        <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
-        <span>
-          <strong>Modelo base revisável:</strong> as cláusulas são um ponto de partida padrão e devem ser conferidas e ajustadas pelo advogado responsável conforme o caso concreto antes do envio ao cliente.
-        </span>
       </div>
 
       {/* Layout 2 colunas: Formulário (esquerda) + Folha A4 (direita) */}
