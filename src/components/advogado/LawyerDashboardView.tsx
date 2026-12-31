@@ -4843,105 +4843,150 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         </div>
       )}
 
-      {/* Modal: Confirmar Conclusão de Prazo (rápido e sem burocracia) */}
+      {/* Modal Executivo: Confirmar Conclusão de Prazo */}
       {showCompleteModal && selectedDeadline && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-2xl p-6 relative max-h-[92vh] overflow-y-auto">
-            <button
-              type="button"
-              onClick={resetCompleteModal}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-6 bg-slate-950/65 backdrop-blur-md transition-all duration-300">
+          <div className="absolute inset-0 cursor-default" onClick={resetCompleteModal} />
 
-            <h3 className="text-xl font-serif font-bold text-slate-900 dark:text-white mb-1">
-              Concluir Prazo
-            </h3>
-            <p className="text-xs text-slate-500 mb-4 truncate">
-              Processo: <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{selectedDeadline.processo_numero}</span>
-            </p>
-
-            {completionError && (
-              <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>{completionError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleCompleteDeadline} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                  NÚMERO DE PROTOCOLO <span className="font-normal text-slate-400">(opcional)</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ex: PROTOCOLO-123456"
-                  value={protocoloNum}
-                  onChange={(e) => setProtocoloNum(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm font-mono outline-none focus:border-emerald-500 text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div className={`border-2 border-dashed rounded-xl p-5 text-center transition-colors ${
-                comprovanteFile
-                  ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
-                  : 'border-slate-300 dark:border-slate-700 hover:border-[#b8975a]'
-              }`}>
-                <input
-                  type="file"
-                  accept="application/pdf,image/png,image/jpeg,image/webp"
-                  id="pdf_file"
-                  className="hidden"
-                  onChange={(e) => setComprovanteFile(e.target.files ? e.target.files[0] : null)}
-                />
-                {comprovanteFile ? (
-                  <div className="space-y-1.5">
-                    <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" />
-                    <p className="text-xs font-bold text-slate-900 dark:text-white break-all">
-                      {comprovanteFile.name}
-                    </p>
-                    <div className="flex items-center justify-center gap-3 pt-1">
-                      <label
-                        htmlFor="pdf_file"
-                        className="text-xs font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
-                      >
-                        Trocar arquivo
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setComprovanteFile(null)}
-                        className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
-                      >
-                        Remover
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <label htmlFor="pdf_file" className="cursor-pointer space-y-1.5 block">
-                    <Upload className="h-7 w-7 text-[#b8975a] mx-auto" />
-                    <span className="block text-xs text-slate-500">
-                      Upload do Comprovante de Protocolo (PDF — opcional)
+          <div className="relative w-full max-w-lg max-h-[92vh] bg-white dark:bg-[#13161e] rounded-3xl shadow-[0_30px_90px_-15px_rgba(15,23,42,0.6)] border border-slate-200/80 dark:border-[#b8975a]/25 flex flex-col overflow-hidden z-10">
+            {/* Header Executivo Escuro + Dourado */}
+            <div className="relative px-6 py-5 bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white border-b border-[#b8975a]/30 shrink-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] uppercase font-extrabold text-[#e2c690] tracking-[0.14em]">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                      Cumprimento de Prazo
                     </span>
-                  </label>
-                )}
-              </div>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      Baixa Rápida
+                    </span>
+                  </div>
+                  <h3 className="text-lg font-mono font-bold tracking-tight text-white">
+                    {selectedDeadline.processo_numero}
+                  </h3>
+                  <p className="text-xs text-slate-300 line-clamp-2 leading-snug">
+                    {selectedDeadline.titulo}
+                  </p>
+                </div>
 
-              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={resetCompleteModal}
-                  className="flex-1 py-2.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-white font-semibold rounded-xl text-sm transition-all cursor-pointer"
+                  aria-label="Fechar"
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white border border-white/10 transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleCompleteDeadline} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 bg-slate-50/70 dark:bg-[#0f1218]">
+              {completionError && (
+                <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{completionError}</span>
+                </div>
+              )}
+
+              <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+                <div>
+                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Número de Protocolo <span className="font-medium lowercase text-slate-400">(opcional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ex: PROTOCOLO-123456"
+                    value={protocoloNum}
+                    onChange={(e) => setProtocoloNum(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-mono outline-none focus:border-[#b8975a] text-slate-900 dark:text-white transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Comprovante de Protocolo <span className="font-medium lowercase text-slate-400">(PDF ou imagem — opcional)</span>
+                  </label>
+                  <div
+                    className={`border-2 border-dashed rounded-2xl p-5 text-center transition-colors ${
+                      comprovanteFile
+                        ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                        : 'border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 hover:border-[#b8975a]'
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      accept="application/pdf,image/png,image/jpeg,image/webp"
+                      id="pdf_file"
+                      className="hidden"
+                      onChange={(e) => setComprovanteFile(e.target.files ? e.target.files[0] : null)}
+                    />
+                    {comprovanteFile ? (
+                      <div className="space-y-1.5">
+                        <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" />
+                        <p className="text-xs font-bold text-slate-900 dark:text-white break-all">
+                          {comprovanteFile.name}
+                        </p>
+                        <div className="flex items-center justify-center gap-3 pt-1">
+                          <label
+                            htmlFor="pdf_file"
+                            className="text-xs font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                          >
+                            Trocar arquivo
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setComprovanteFile(null)}
+                            className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label htmlFor="pdf_file" className="cursor-pointer space-y-1.5 block">
+                        <Upload className="h-7 w-7 text-[#b8975a] mx-auto" />
+                        <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          Clique para anexar o comprovante de protocolo
+                        </span>
+                        <span className="block text-[11px] text-slate-400">
+                          PDF, PNG, JPG ou WEBP
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Observações do Cumprimento <span className="font-medium lowercase text-slate-400">(opcional)</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    placeholder="Ex: Peça protocolada no PJe com guia de custas anexa..."
+                    value={completionNotes}
+                    onChange={(e) => setCompletionNotes(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white transition-colors"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={resetCompleteModal}
+                  className="px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-semibold rounded-xl text-xs transition-all cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isCompleting}
-                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs shadow-sm transition-all disabled:opacity-50 cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>{isCompleting ? 'Finalizando...' : 'Concluir Prazo'}</span>
+                  <span>{isCompleting ? 'Finalizando...' : 'Confirmar Cumprimento'}</span>
                 </button>
               </div>
             </form>
@@ -6033,7 +6078,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         </div>
       )}
 
-      {/* Drawer Lateral: Dossiê Completo do Prazo / Audiência */}
+      {/* Modal Central Executivo: Dossiê Completo do Prazo / Audiência */}
       {selectedDeadlineForDetail && (() => {
         const cleanCnj = selectedDeadlineForDetail.processo_numero.replace(/\D/g, '');
         const matchedLawsuit = lawsuitsList.find(
@@ -6061,6 +6106,16 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
               setSelectedDeadlineForDetail(null);
               setSelectedDeadline(dl);
               setShowCompleteModal(true);
+            }}
+            onNotifyClient={(dl) => {
+              setNotifyDeadlineTarget(dl);
+            }}
+            onOpenLawsuit={(ls) => {
+              setSelectedDeadlineForDetail(null);
+              setSelectedLawsuitForDetail(ls);
+              setDetailActiveTab('resumo');
+              setShowDetailDrawer(true);
+              fetchDrawerData(ls.id);
             }}
           />
         );
