@@ -239,7 +239,7 @@ export function buildDpsXml(params: {
   const infDpsInnerXml = `<infDPS Id="${idDps}">${infDpsBody}</infDPS>`;
   // Inclusive C14N (REC-xml-c14n-20010315): default namespace xmlns é herdado do elemento pai <DPS>
   const infDpsCanonicalXml = `<infDPS xmlns="${NFSE_NAMESPACE}" Id="${idDps}">${infDpsBody}</infDPS>`;
-  const unsignedDpsXml = `<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="${NFSE_NAMESPACE}" versao="1.01">${infDpsInnerXml}</DPS>`;
+  const unsignedDpsXml = `<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="${NFSE_NAMESPACE}" versao="1.00">${infDpsInnerXml}</DPS>`;
 
   return {
     idDps,
@@ -306,7 +306,7 @@ export function signDpsXmlAndCompress(params: {
 
   const signedXml =
     `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<DPS xmlns="${NFSE_NAMESPACE}" versao="1.01">${built.infDpsInnerXml}${signatureXml}</DPS>`;
+    `<DPS xmlns="${NFSE_NAMESPACE}" versao="1.00">${built.infDpsInnerXml}${signatureXml}</DPS>`;
 
   // 5. Compacta em GZip e codifica em Base64 (campo dpsXmlGZipB64)
   const gzipped = zlib.gzipSync(Buffer.from(signedXml, 'utf8'));
