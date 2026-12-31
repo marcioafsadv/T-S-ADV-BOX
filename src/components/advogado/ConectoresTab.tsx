@@ -28,6 +28,9 @@ import {
   Clock,
   Play,
   Eye,
+  Receipt,
+  Upload,
+  Trash2,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 
@@ -106,6 +109,39 @@ interface ConnectorStatusResponse {
       lastAutoRunAt: string | null;
       lastAutoRunSummary: string | null;
     };
+  };
+  nfseNacional?: {
+    enabled: boolean;
+    environment: 'homologacao' | 'producao';
+    prestadorCnpj: string;
+    prestadorRazaoSocial: string;
+    prestadorIm: string;
+    prestadorMunicipioIbge: string;
+    prestadorMunicipioNome: string;
+    prestadorUf: string;
+    prestadorEndereco: string;
+    prestadorCep: string;
+    prestadorTelefone: string;
+    prestadorEmail: string;
+    opSimpNac: 1 | 2 | 3;
+    regApTribSN: 1 | 2 | 3;
+    regEspTrib: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+    cTribNac: string;
+    cTribMun: string;
+    cNbs: string;
+    pTotTribSN: number;
+    dpsSerie: string;
+    nextDpsNumber: number;
+    certUploaded: boolean;
+    certFileName: string | null;
+    certSubjectCn: string | null;
+    certCnpj: string | null;
+    certIssuer: string | null;
+    certValidFrom: string | null;
+    certValidTo: string | null;
+    lastTestedAt: string | null;
+    lastTestOk: boolean | null;
+    lastTestMessage: string | null;
   };
 }
 
@@ -229,6 +265,24 @@ export default function ConectoresTab() {
     }>;
   } | null>(null);
 
+  // NFS-e Nacional (Gov.br — Sefin Nacional direto com e-CNPJ A1)
+  const [nfseEnv, setNfseEnv] = useState<'homologacao' | 'producao'>('homologacao');
+  const [nfseCnpj, setNfseCnpj] = useState('55698582000113');
+  const [nfseIm, setNfseIm] = useState('');
+  const [nfseIbge, setNfseIbge] = useState('3523909');
+  const [nfseCtribNac, setNfseCtribNac] = useState('171401');
+  const [nfseCtribMun, setNfseCtribMun] = useState('001');
+  const [nfseNbs, setNfseNbs] = useState('113019000');
+  const [nfseAliqSn, setNfseAliqSn] = useState('4.50');
+  const [nfseSerie, setNfseSerie] = useState('00001');
+  const [nfseNextNum, setNfseNextNum] = useState('1');
+  const [nfsePfxFile, setNfsePfxFile] = useState<File | null>(null);
+  const [nfsePfxPassword, setNfsePfxPassword] = useState('');
+  const [uploadingNfseCert, setUploadingNfseCert] = useState(false);
+  const [savingNfseCfg, setSavingNfseCfg] = useState(false);
+  const [testingNfse, setTestingNfse] = useState(false);
+  const [nfseTestResult, setNfseTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+
   const getToken = async (): Promise<string | null> => {
     const { data } = await supabase.auth.getSession();
     return data.session?.access_token || null;
@@ -259,6 +313,18 @@ export default function ConectoresTab() {
             'contato@torresesilvaadvocacia.com.br'
         );
       }
+    }
+    if (data.nfseNacional) {
+      setNfseEnv(data.nfseNacional.environment || 'homologacao');
+      setNfseCnpj(data.nfseNacional.prestadorCnpj || '55698582000113');
+      setNfseIm(data.nfseNacional.prestadorIm || '');
+      setNfseIbge(data.nfseNacional.prestadorMunicipioIbge || '3523909');
+      setNfseCtribNac(data.nfseNacional.cTribNac || '171401');
+      setNfseCtribMun(data.nfseNacional.cTribMun || '001');
+      setNfseNbs(data.nfseNacional.cNbs || '113019000');
+      setNfseAliqSn(Number(data.nfseNacional.pTotTribSN ?? 4.5).toFixed(2));
+      setNfseSerie(data.nfseNacional.dpsSerie || '00001');
+      setNfseNextNum(String(data.nfseNacional.nextDpsNumber || 1));
     }
     if (!data.googleDrive.configuredOnServer && !data.googleDrive.connected) {
       setShowGoogleGuide(true);
@@ -1831,6 +1897,409 @@ export default function ConectoresTab() {
                 <span>{savingAuto ? 'Salvando...' : 'Salvar Regras do Robô'}</span>
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* CARD NFS-e NACIONAL (GOV.BR — EMISSÃO DIRETA COM e-CNPJ A1, ZERO MENSALIDADE) */}
+        <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                <Receipt className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div>
+                <h4 className="text-sm font-serif font-bold text-slate-900 dark:text-white">
+                  NFS-e Nacional (Gov.br — Emissão Direta sem Mensalidade)
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Conecta diretamente na API oficial da Sefin Nacional (<code>sefin.nfse.gov.br</code>) com seu certificado e-CNPJ A1 (.pfx) para emitir notas fiscais no Controle de Honorários.
+                </p>
+              </div>
+            </div>
+
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+                status?.nfseNacional?.certUploaded
+                  ? nfseEnv === 'producao'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                  : 'bg-slate-100 dark:bg-slate-900 text-slate-500 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {status?.nfseNacional?.certUploaded
+                ? nfseEnv === 'producao'
+                  ? 'A1 Ativo · Produção'
+                  : 'A1 Ativo · Homologação'
+                : 'Aguardando e-CNPJ A1 (.pfx)'}
+            </span>
+          </div>
+
+          {/* Bloco 1: Certificado Digital A1 (.pfx) */}
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <span>Certificado Digital e-CNPJ A1 (.pfx / .p12)</span>
+              </span>
+              {status?.nfseNacional?.certUploaded && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!confirm('Remover o certificado A1 armazenado no cofre?')) return;
+                    const token = await getToken();
+                    if (!token) return;
+                    const res = await fetch('/api/connectors/nfse', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${token}`,
+                      },
+                      body: JSON.stringify({ action: 'clear_cert' }),
+                    });
+                    const j = (await res.json()) as { success?: boolean; message?: string; error?: string };
+                    setToast({
+                      type: j.success ? 'success' : 'error',
+                      text: j.message || j.error || 'Certificado removido.',
+                    });
+                    setNfseTestResult(null);
+                    await fetchStatus();
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Remover A1</span>
+                </button>
+              )}
+            </div>
+
+            {status?.nfseNacional?.certUploaded && (
+              <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <span className="block text-[10px] uppercase opacity-70 font-bold">Titular (CN)</span>
+                  <span className="font-semibold break-words">
+                    {status.nfseNacional.certSubjectCn || status.nfseNacional.certFileName}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase opacity-70 font-bold">CNPJ / Emissor</span>
+                  <span className="font-mono">{status.nfseNacional.certCnpj || nfseCnpj}</span>
+                  <span className="block text-[10px] opacity-80">{status.nfseNacional.certIssuer}</span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase opacity-70 font-bold">Validade</span>
+                  <span className="font-semibold">
+                    {status.nfseNacional.certValidTo
+                      ? `Válido até ${new Date(status.nfseNacional.certValidTo).toLocaleDateString('pt-BR')}`
+                      : 'Ativo'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+              <div className="md:col-span-5">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  {status?.nfseNacional?.certUploaded
+                    ? 'Substituir arquivo .pfx / .p12'
+                    : 'Selecionar arquivo e-CNPJ A1 (.pfx / .p12)'}
+                </label>
+                <input
+                  type="file"
+                  accept=".pfx,.p12"
+                  onChange={(e) => setNfsePfxFile(e.target.files?.[0] || null)}
+                  className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#0f172a] file:text-[#e2c690] file:text-xs file:font-bold text-slate-600 dark:text-slate-300"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Senha do Certificado A1
+                </label>
+                <input
+                  type="password"
+                  value={nfsePfxPassword}
+                  onChange={(e) => setNfsePfxPassword(e.target.value)}
+                  placeholder="Senha do .pfx"
+                  className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-[#14171f] border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <button
+                  type="button"
+                  disabled={uploadingNfseCert || !nfsePfxFile || !nfsePfxPassword}
+                  onClick={async () => {
+                    if (!nfsePfxFile || !nfsePfxPassword) return;
+                    setUploadingNfseCert(true);
+                    setNfseTestResult(null);
+                    try {
+                      const token = await getToken();
+                      if (!token) throw new Error('Sessão expirada.');
+                      const fd = new FormData();
+                      fd.append('certFile', nfsePfxFile);
+                      fd.append('certPassword', nfsePfxPassword);
+                      const res = await fetch('/api/connectors/nfse', {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${token}` },
+                        body: fd,
+                      });
+                      const json = (await res.json()) as {
+                        success?: boolean;
+                        message?: string;
+                        error?: string;
+                      };
+                      if (!res.ok || !json.success) {
+                        throw new Error(json.error || 'Falha ao validar certificado A1.');
+                      }
+                      setToast({ type: 'success', text: json.message || 'Certificado A1 salvo!' });
+                      setNfsePfxFile(null);
+                      setNfsePfxPassword('');
+                      await fetchStatus();
+                    } catch (err: unknown) {
+                      setToast({
+                        type: 'error',
+                        text: err instanceof Error ? err.message : 'Erro ao enviar certificado A1.',
+                      });
+                    } finally {
+                      setUploadingNfseCert(false);
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {uploadingNfseCert ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  <span>{uploadingNfseCert ? 'Validando...' : 'Validar e Salvar A1'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Bloco 2: Ambiente + Parâmetros Fiscais (pré-preenchidos conforme DANFSe Itu/SP) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Ambiente Gov.br
+              </label>
+              <select
+                value={nfseEnv}
+                onChange={(e) => setNfseEnv(e.target.value as 'homologacao' | 'producao')}
+                className="w-full px-3 py-2 text-xs font-bold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              >
+                <option value="homologacao">
+                  Homologação (Produção Restrita — Testes sem imposto)
+                </option>
+                <option value="producao">
+                  Produção (Validade Fiscal Real — Emissão Oficial)
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                CNPJ Prestador
+              </label>
+              <input
+                type="text"
+                value={nfseCnpj}
+                onChange={(e) => setNfseCnpj(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                IBGE Município (Itu/SP)
+              </label>
+              <input
+                type="text"
+                value={nfseIbge}
+                onChange={(e) => setNfseIbge(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Cód. Trib. Nacional (LC 116)
+              </label>
+              <input
+                type="text"
+                value={nfseCtribNac}
+                onChange={(e) => setNfseCtribNac(e.target.value)}
+                placeholder="171401"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Cód. Trib. Municipal
+              </label>
+              <input
+                type="text"
+                value={nfseCtribMun}
+                onChange={(e) => setNfseCtribMun(e.target.value)}
+                placeholder="001"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Código NBS
+              </label>
+              <input
+                type="text"
+                value={nfseNbs}
+                onChange={(e) => setNfseNbs(e.target.value)}
+                placeholder="113019000"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Alíq. Simples Nacional (%)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                value={nfseAliqSn}
+                onChange={(e) => setNfseAliqSn(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Inscrição Municipal (opcional)
+              </label>
+              <input
+                type="text"
+                value={nfseIm}
+                onChange={(e) => setNfseIm(e.target.value)}
+                placeholder="Deixe vazio se isento"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Série DPS (API)
+              </label>
+              <input
+                type="text"
+                value={nfseSerie}
+                onChange={(e) => setNfseSerie(e.target.value)}
+                placeholder="00001"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Próximo Nº DPS
+              </label>
+              <input
+                type="number"
+                min="1"
+                value={nfseNextNum}
+                onChange={(e) => setNfseNextNum(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-[#b8975a]"
+              />
+            </div>
+          </div>
+
+          {(nfseTestResult || status?.nfseNacional?.lastTestMessage) && (
+            <div
+              className={`p-3 rounded-xl border text-xs ${
+                (nfseTestResult ? nfseTestResult.ok : status?.nfseNacional?.lastTestOk)
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+              }`}
+            >
+              {nfseTestResult?.text || status?.nfseNacional?.lastTestMessage}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              disabled={testingNfse || !status?.nfseNacional?.certUploaded}
+              onClick={async () => {
+                setTestingNfse(true);
+                setNfseTestResult(null);
+                try {
+                  const token = await getToken();
+                  if (!token) throw new Error('Sessão expirada.');
+                  const res = await fetch('/api/connectors/nfse', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ action: 'test', environment: nfseEnv }),
+                  });
+                  const json = (await res.json()) as {
+                    success?: boolean;
+                    message?: string;
+                    error?: string;
+                  };
+                  setNfseTestResult({
+                    ok: Boolean(json.success),
+                    text: json.message || json.error || 'Teste finalizado.',
+                  });
+                  await fetchStatus();
+                } catch (err: unknown) {
+                  setNfseTestResult({
+                    ok: false,
+                    text: err instanceof Error ? err.message : 'Erro ao testar conexão Gov.br.',
+                  });
+                } finally {
+                  setTestingNfse(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 hover:border-emerald-500 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {testingNfse ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+              )}
+              <span>{testingNfse ? 'Testando mTLS Gov.br...' : 'Testar Conexão mTLS Gov.br'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingNfseCfg}
+              onClick={async () => {
+                setSavingNfseCfg(true);
+                await patchConnectors(
+                  {
+                    nfseNacional: {
+                      environment: nfseEnv,
+                      prestadorCnpj: nfseCnpj,
+                      prestadorIm: nfseIm,
+                      prestadorMunicipioIbge: nfseIbge,
+                      cTribNac: nfseCtribNac,
+                      cTribMun: nfseCtribMun,
+                      cNbs: nfseNbs,
+                      pTotTribSN: Number(nfseAliqSn) || 4.5,
+                      dpsSerie: nfseSerie,
+                      nextDpsNumber: Number(nfseNextNum) || 1,
+                      enabled: Boolean(status?.nfseNacional?.certUploaded),
+                    },
+                  },
+                  `Parâmetros fiscais NFS-e (${nfseEnv === 'producao' ? 'Produção' : 'Homologação'}) salvos!`
+                );
+                setSavingNfseCfg(false);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{savingNfseCfg ? 'Salvando...' : 'Salvar Parâmetros NFS-e'}</span>
+            </button>
           </div>
         </div>
       </div>

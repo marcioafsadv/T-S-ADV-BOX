@@ -18,12 +18,19 @@ import {
   Calendar,
   Repeat,
   Landmark,
+  Receipt,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import { loadOfficeConfig, TORRES_SILVA_FULL_CONFIG } from '@/lib/officeConfig';
 import ContratosMensaisTab from '@/components/advogado/ContratosMensaisTab';
 import BankStatementImportModal from '@/components/advogado/BankStatementImportModal';
+import NfseEmitModal from '@/components/advogado/NfseEmitModal';
+import {
+  attachEntryNfse,
+  parseEntryNfse,
+  type IssuedNfseRecord,
+} from '@/lib/nfse/types';
 import {
   buildBankTxTag,
   type ReconciledTransactionItem,
@@ -37,6 +44,7 @@ import {
 import {
   buildSuggestedFeeDescription,
   loadUnifiedClientDirectory,
+  normalizeClientName,
   type UnifiedClientRecord,
 } from '@/lib/unifiedClientDirectory';
 import type { FinancialEntry, FinancialEntryType } from '@/lib/types';
@@ -186,6 +194,7 @@ export default function HonorariosManager() {
   const [retainerStorageMode, setRetainerStorageMode] = useState<'supabase' | 'local'>('local');
   const [openNewContractModal, setOpenNewContractModal] = useState(false);
   const [showBankImportModal, setShowBankImportModal] = useState(false);
+  const [nfseModalEntry, setNfseModalEntry] = useState<FinancialEntry | null>(null);
   const [officeName, setOfficeName] = useState(TORRES_SILVA_FULL_CONFIG.office_name);
   const [unifiedClients, setUnifiedClients] = useState<UnifiedClientRecord[]>([]);
   const [selectedClientKey, setSelectedClientKey] = useState('');
@@ -518,6 +527,7 @@ export default function HonorariosManager() {
   };
 
   const openEditModal = (entry: FinancialEntry) => {
+    const { cleanNotes } = parseEntryNfse(entry.notes);
     setEditingEntry(entry);
     setForm({
       client_name: entry.client_name,
@@ -529,7 +539,7 @@ export default function HonorariosManager() {
       due_date: entry.due_date,
       status: entry.status,
       installmentsCount: '1',
-      notes: entry.notes || '',
+      notes: cleanNotes,
     });
     setShowModal(true);
   };
@@ -544,6 +554,10 @@ export default function HonorariosManager() {
 
     try {
       if (editingEntry) {
+        const existingNfse = parseEntryNfse(editingEntry.notes).nfse;
+        const mergedNotes = existingNfse
+          ? attachEntryNfse(form.notes.trim(), existingNfse)
+          : form.notes.trim();
         const updatePayload = {
           client_name: form.client_name.trim(),
           client_whatsapp: form.client_whatsapp.trim(),
@@ -560,7 +574,7 @@ export default function HonorariosManager() {
               : editingEntry.installment_label === 'Alvará (MLE)'
                 ? TYPE_LABELS[form.entry_type]
                 : editingEntry.installment_label || TYPE_LABELS[form.entry_type],
-          notes: form.notes.trim(),
+          notes: mergedNotes,
           updated_at: nowIso,
         };
 
@@ -1415,6 +1429,7 @@ export default function HonorariosManager() {
                     const isExpense = entry.entry_type === 'despesa';
                     const isOverdue = st === 'atrasado';
                     const waUrl = formatWhatsAppUrl(entry.client_whatsapp, buildBillingMessage(entry));
+                    const { nfse: entryNfse } = parseEntryNfse(entry.notes);
 
                     return (
                       <tr
@@ -1499,6 +1514,33 @@ export default function HonorariosManager() {
                         </td>
                         <td className="py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            {!isExpense && (
+                              <button
+                                type="button"
+                                onClick={() => setNfseModalEntry(entry)}
+                                title={
+                                  entryNfse
+                                    ? `NFS-e nº ${entryNfse.numeroNfse} emitida (${entryNfse.environment}) — clique para ver DANFSe/XML`
+                                    : 'Emitir NFS-e Nacional (Gov.br)'
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                                  entryNfse
+                                    ? entryNfse.environment === 'homologacao'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-500/25'
+                                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25'
+                                    : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-[#0f172a] hover:text-[#e2c690] border border-slate-200 dark:border-slate-700'
+                                }`}
+                              >
+                                <Receipt className="h-3 w-3" />
+                                <span>
+                                  {entryNfse
+                                    ? entryNfse.environment === 'homologacao'
+                                      ? `NF #${entryNfse.numeroNfse} (T)`
+                                      : `NF #${entryNfse.numeroNfse}`
+                                    : 'NF'}
+                                </span>
+                              </button>
+                            )}
                             {!isExpense && entry.status === 'pendente' && (
                               <>
                                 <button
@@ -2016,6 +2058,41 @@ export default function HonorariosManager() {
           unifiedClients={unifiedClients}
           onClose={() => setShowBankImportModal(false)}
           onConfirmReconciliation={handleConfirmBankReconciliation}
+        />
+      )}
+      {nfseModalEntry && (
+        <NfseEmitModal
+          entry={nfseModalEntry}
+          existingNfse={parseEntryNfse(nfseModalEntry.notes).nfse}
+          matchedClient={
+            unifiedClients.find((c) => {
+              const target = normalizeClientName(nfseModalEntry.client_name);
+              const cand = normalizeClientName(c.fullName);
+              return (
+                Boolean(target && cand) &&
+                (cand === target || cand.includes(target) || target.includes(cand))
+              );
+            }) || null
+          }
+          onClose={() => setNfseModalEntry(null)}
+          onIssued={async (nfseRec: IssuedNfseRecord) => {
+            const targetId = nfseModalEntry.id;
+            const nextNotes = attachEntryNfse(nfseModalEntry.notes, nfseRec);
+            setEntries((prev) => {
+              const updated = prev.map((e) =>
+                e.id === targetId ? { ...e, notes: nextNotes } : e
+              );
+              if (storageMode !== 'supabase') saveLocal(updated);
+              return updated;
+            });
+            setNfseModalEntry((prev) => (prev ? { ...prev, notes: nextNotes } : null));
+            if (storageMode === 'supabase' && !targetId.startsWith('fin-')) {
+              await supabase
+                .from('financial_entries')
+                .update({ notes: nextNotes })
+                .eq('id', targetId);
+            }
+          }}
         />
       )}
     </main>

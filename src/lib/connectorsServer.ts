@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { DEFAULT_NFSE_CONFIG, type NfseStoredConfig } from '@/lib/nfse/types';
 
 export interface GoogleDriveStoredConfig {
   connected: boolean;
@@ -78,6 +79,7 @@ export interface StoredConnectorsVault {
   asaas: AsaasStoredConfig;
   whatsapp: WhatsappStoredConfig;
   emailSmtp: EmailSmtpStoredConfig;
+  nfseNacional: NfseStoredConfig;
 }
 
 export const DEFAULT_CONNECTORS_VAULT: StoredConnectorsVault = {
@@ -118,6 +120,9 @@ export const DEFAULT_CONNECTORS_VAULT: StoredConnectorsVault = {
       hearingDaysBefore: [2, 0],
       copyOfficeEmail: 'contato@torresesilvaadvocacia.com.br',
     },
+  },
+  nfseNacional: {
+    ...DEFAULT_NFSE_CONFIG,
   },
 };
 
@@ -276,6 +281,10 @@ function mergeVaultDefaults(partial?: Partial<StoredConnectorsVault> | null): St
         ...DEFAULT_CONNECTORS_VAULT.emailSmtp.autoReminders!,
         ...(partial?.emailSmtp?.autoReminders || {}),
       },
+    },
+    nfseNacional: {
+      ...DEFAULT_CONNECTORS_VAULT.nfseNacional,
+      ...(partial?.nfseNacional || {}),
     },
   };
 }

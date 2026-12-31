@@ -132,6 +132,43 @@ export async function GET(request: Request) {
           lastAutoRunSummary: vault.emailSmtp.autoReminders?.lastAutoRunSummary || null,
         },
       },
+      nfseNacional: {
+        enabled: Boolean(vault.nfseNacional.enabled && vault.nfseNacional.certUploaded),
+        environment: vault.nfseNacional.environment || 'homologacao',
+        prestadorCnpj: vault.nfseNacional.prestadorCnpj || '55698582000113',
+        prestadorRazaoSocial:
+          vault.nfseNacional.prestadorRazaoSocial || 'Torres & Silva Advogados Associados',
+        prestadorIm: vault.nfseNacional.prestadorIm || '',
+        prestadorMunicipioIbge: vault.nfseNacional.prestadorMunicipioIbge || '3523909',
+        prestadorMunicipioNome: vault.nfseNacional.prestadorMunicipioNome || 'Itu',
+        prestadorUf: vault.nfseNacional.prestadorUf || 'SP',
+        prestadorEndereco:
+          vault.nfseNacional.prestadorEndereco ||
+          'R CARLOS SCALET, 58, PARQUE RESIDENCIAL PRESIDENTE MEDICI',
+        prestadorCep: vault.nfseNacional.prestadorCep || '13310131',
+        prestadorTelefone: vault.nfseNacional.prestadorTelefone || '11955996164',
+        prestadorEmail:
+          vault.nfseNacional.prestadorEmail || 'contato@torresesilvaadvocacia.com.br',
+        opSimpNac: vault.nfseNacional.opSimpNac || 3,
+        regApTribSN: vault.nfseNacional.regApTribSN || 1,
+        regEspTrib: vault.nfseNacional.regEspTrib ?? 0,
+        cTribNac: vault.nfseNacional.cTribNac || '171401',
+        cTribMun: vault.nfseNacional.cTribMun || '001',
+        cNbs: vault.nfseNacional.cNbs || '113019000',
+        pTotTribSN: Number(vault.nfseNacional.pTotTribSN ?? 4.5),
+        dpsSerie: vault.nfseNacional.dpsSerie || '00001',
+        nextDpsNumber: Number(vault.nfseNacional.nextDpsNumber || 1),
+        certUploaded: Boolean(vault.nfseNacional.certUploaded && vault.nfseNacional.certPassword),
+        certFileName: vault.nfseNacional.certFileName || null,
+        certSubjectCn: vault.nfseNacional.certSubjectCn || null,
+        certCnpj: vault.nfseNacional.certCnpj || null,
+        certIssuer: vault.nfseNacional.certIssuer || null,
+        certValidFrom: vault.nfseNacional.certValidFrom || null,
+        certValidTo: vault.nfseNacional.certValidTo || null,
+        lastTestedAt: vault.nfseNacional.lastTestedAt || null,
+        lastTestOk: vault.nfseNacional.lastTestOk ?? null,
+        lastTestMessage: vault.nfseNacional.lastTestMessage || null,
+      },
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erro ao ler status dos conectores.';
@@ -187,6 +224,29 @@ export async function PATCH(request: Request) {
           hearingDaysBefore?: number[];
           copyOfficeEmail?: string;
         };
+      };
+      nfseNacional?: {
+        enabled?: boolean;
+        environment?: 'homologacao' | 'producao';
+        prestadorCnpj?: string;
+        prestadorRazaoSocial?: string;
+        prestadorIm?: string;
+        prestadorMunicipioIbge?: string;
+        prestadorMunicipioNome?: string;
+        prestadorUf?: string;
+        prestadorEndereco?: string;
+        prestadorCep?: string;
+        prestadorTelefone?: string;
+        prestadorEmail?: string;
+        opSimpNac?: 1 | 2 | 3;
+        regApTribSN?: 1 | 2 | 3;
+        regEspTrib?: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+        cTribNac?: string;
+        cTribMun?: string;
+        cNbs?: string;
+        pTotTribSN?: number;
+        dpsSerie?: string;
+        nextDpsNumber?: number;
       };
     };
 
@@ -330,6 +390,79 @@ export async function PATCH(request: Request) {
         };
       }
       next.emailSmtp = nextSmtp;
+    }
+
+    if (body.nfseNacional) {
+      const n = body.nfseNacional;
+      const cur = current.nfseNacional;
+      const cleanDigits = (v?: string) => String(v || '').replace(/\D/g, '');
+      next.nfseNacional = {
+        ...cur,
+        ...(n.environment === 'homologacao' || n.environment === 'producao'
+          ? { environment: n.environment }
+          : {}),
+        ...(typeof n.prestadorCnpj === 'string' && cleanDigits(n.prestadorCnpj).length >= 11
+          ? { prestadorCnpj: cleanDigits(n.prestadorCnpj).slice(0, 14) }
+          : {}),
+        ...(typeof n.prestadorRazaoSocial === 'string' && n.prestadorRazaoSocial.trim()
+          ? { prestadorRazaoSocial: n.prestadorRazaoSocial.trim().slice(0, 150) }
+          : {}),
+        ...(typeof n.prestadorIm === 'string'
+          ? { prestadorIm: n.prestadorIm.trim().slice(0, 20) }
+          : {}),
+        ...(typeof n.prestadorMunicipioIbge === 'string' &&
+        cleanDigits(n.prestadorMunicipioIbge).length === 7
+          ? { prestadorMunicipioIbge: cleanDigits(n.prestadorMunicipioIbge) }
+          : {}),
+        ...(typeof n.prestadorMunicipioNome === 'string' && n.prestadorMunicipioNome.trim()
+          ? { prestadorMunicipioNome: n.prestadorMunicipioNome.trim().slice(0, 80) }
+          : {}),
+        ...(typeof n.prestadorUf === 'string' && n.prestadorUf.trim().length === 2
+          ? { prestadorUf: n.prestadorUf.trim().toUpperCase() }
+          : {}),
+        ...(typeof n.prestadorEndereco === 'string' && n.prestadorEndereco.trim()
+          ? { prestadorEndereco: n.prestadorEndereco.trim().slice(0, 200) }
+          : {}),
+        ...(typeof n.prestadorCep === 'string' && cleanDigits(n.prestadorCep).length === 8
+          ? { prestadorCep: cleanDigits(n.prestadorCep) }
+          : {}),
+        ...(typeof n.prestadorTelefone === 'string'
+          ? { prestadorTelefone: cleanDigits(n.prestadorTelefone).slice(0, 15) }
+          : {}),
+        ...(typeof n.prestadorEmail === 'string' && n.prestadorEmail.trim()
+          ? { prestadorEmail: n.prestadorEmail.trim().slice(0, 120) }
+          : {}),
+        ...(n.opSimpNac === 1 || n.opSimpNac === 2 || n.opSimpNac === 3
+          ? { opSimpNac: n.opSimpNac }
+          : {}),
+        ...(n.regApTribSN === 1 || n.regApTribSN === 2 || n.regApTribSN === 3
+          ? { regApTribSN: n.regApTribSN }
+          : {}),
+        ...(typeof n.regEspTrib === 'number' && n.regEspTrib >= 0 && n.regEspTrib <= 6
+          ? { regEspTrib: n.regEspTrib as 0 | 1 | 2 | 3 | 4 | 5 | 6 }
+          : {}),
+        ...(typeof n.cTribNac === 'string' && cleanDigits(n.cTribNac).length === 6
+          ? { cTribNac: cleanDigits(n.cTribNac) }
+          : {}),
+        ...(typeof n.cTribMun === 'string'
+          ? { cTribMun: n.cTribMun.trim().slice(0, 20) }
+          : {}),
+        ...(typeof n.cNbs === 'string'
+          ? { cNbs: cleanDigits(n.cNbs).slice(0, 9) }
+          : {}),
+        ...(typeof n.pTotTribSN === 'number' && Number.isFinite(n.pTotTribSN)
+          ? { pTotTribSN: Math.max(0, Math.min(99.99, Number(n.pTotTribSN.toFixed(2)))) }
+          : {}),
+        ...(typeof n.dpsSerie === 'string' && cleanDigits(n.dpsSerie).length >= 1
+          ? { dpsSerie: cleanDigits(n.dpsSerie).padStart(5, '0').slice(0, 5) }
+          : {}),
+        ...(typeof n.nextDpsNumber === 'number' && Number.isFinite(n.nextDpsNumber) && n.nextDpsNumber >= 1
+          ? { nextDpsNumber: Math.floor(n.nextDpsNumber) }
+          : {}),
+        ...(typeof n.enabled === 'boolean'
+          ? { enabled: n.enabled && Boolean(cur.certUploaded) }
+          : {}),
+      };
     }
 
     await writeConnectorsVault(auth.adminClient, auth.serviceKey, next);
