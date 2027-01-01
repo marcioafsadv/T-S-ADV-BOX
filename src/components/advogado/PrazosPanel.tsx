@@ -28,7 +28,9 @@ import {
 import type { PrazoFatal, DocumentoRecebido, LawyerOption, ProcessoAtivo } from '@/lib/types';
 import { diffFromToday, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import {
+  computeSettlementSplit,
   formatAuditDateTime,
+  isClaimantSettlement,
   openReceiptDocument,
   parseDossier,
   resolveFulfillment,
@@ -633,16 +635,103 @@ export default function PrazosPanel({
                 </p>
               )}
 
+            {/* Split 70/30 + Status de Depósito Reclamada & Repasse Cliente (Acordo Reclamante) */}
+            {dossier.isSettlementPayment && isClaimantSettlement(dossier) && (() => {
+              const split = computeSettlementSplit(
+                dossier.settlementAmount,
+                dossier.settlementFeePercent ?? 30
+              );
+              const depositUrl = dossier.settlementDepositReceiptUrl || '';
+              const transferUrl =
+                dossier.settlementClientTransferReceiptUrl ||
+                (item.status === 'CONCLUIDO' ? fulfillment?.receiptUrl || '' : '');
+              const depositOk = Boolean(dossier.settlementDepositReceived || depositUrl);
+              const transferOk = Boolean(dossier.settlementClientTransferred || transferUrl);
+
+              return (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 pt-1"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {split.gross > 0 && (
+                    <>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
+                        Cliente ({split.clientPercent}%): {split.clientNetFormatted}
+                      </span>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/35 text-[10px] font-extrabold">
+                        Escritório ({split.feePercent}%): {split.officeFeeFormatted}
+                      </span>
+                    </>
+                  )}
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                      depositOk
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                    }`}
+                  >
+                    {depositOk ? '✓ Depósito Reclamada' : '⏳ Aguard. Depósito'}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                      transferOk
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                    }`}
+                  >
+                    {transferOk ? '✓ Repasse Cliente' : '⏳ Aguard. Repasse'}
+                  </span>
+
+                  {depositUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openReceiptDocument(
+                          depositUrl,
+                          dossier.settlementDepositReceiptName || 'comprovante-reclamada.pdf'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold cursor-pointer"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>Comp. Reclamada</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+
+                  {transferUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openReceiptDocument(
+                          transferUrl,
+                          dossier.settlementClientTransferReceiptName ||
+                            fulfillment?.receiptFileName ||
+                            'comprovante-repasse-cliente.pdf'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold cursor-pointer"
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span>Comp. Repasse</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
             {item.legacySummary && (
               <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-1">
                 {item.legacySummary}
               </p>
             )}
 
-            {/* Protocolo e Comprovante (exibe apenas se tiver sido informado opcionalmente) */}
+            {/* Protocolo e Comprovante genérico (para prazos que NÃO são acordo reclamante com duplo comprovante) */}
             {item.status === 'CONCLUIDO' &&
               fulfillment &&
-              (fulfillment.protocolNumber || fulfillment.receiptUrl) && (
+              (fulfillment.protocolNumber ||
+                (fulfillment.receiptUrl && !isClaimantSettlement(dossier))) && (
                 <div
                   className="flex flex-wrap items-center gap-1.5 pt-1"
                   onClick={(e) => e.stopPropagation()}
@@ -665,7 +754,7 @@ export default function PrazosPanel({
                     </button>
                   )}
 
-                  {fulfillment.receiptUrl && (
+                  {fulfillment.receiptUrl && !isClaimantSettlement(dossier) && (
                     <button
                       type="button"
                       onClick={() =>

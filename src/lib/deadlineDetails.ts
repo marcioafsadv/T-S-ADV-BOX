@@ -74,10 +74,23 @@ export interface DeadlineDossier {
   clientWhatsapp: string;
   clientEmail?: string;
   isSettlementPayment?: boolean;
+  settlementSide?: 'reclamada' | 'reclamante';
+  settlementFeePercent?: number;
   settlementAmount?: string;
   settlementBeneficiary?: string;
   settlementInstallment?: string;
   settlementPaymentInfo?: string;
+  settlementClientPix?: string;
+  // Duplo comprovante para acordos de Reclamante (Depósito da Reclamada + Repasse ao Cliente)
+  settlementDepositReceived?: boolean;
+  settlementDepositReceivedAt?: string;
+  settlementDepositReceiptUrl?: string;
+  settlementDepositReceiptName?: string;
+  settlementClientTransferred?: boolean;
+  settlementClientTransferredAt?: string;
+  settlementClientTransferReceiptUrl?: string;
+  settlementClientTransferReceiptName?: string;
+  settlementFeeLaunched?: boolean;
   notifications?: ClientNotificationLogItem[];
   fulfillment?: DeadlineFulfillmentAudit | null;
 }
@@ -120,10 +133,22 @@ export function createEmptyDossier(tipo: 'PRAZO' | 'AUDIENCIA'): DeadlineDossier
     clientWhatsapp: '',
     clientEmail: '',
     isSettlementPayment: false,
+    settlementSide: undefined,
+    settlementFeePercent: 30,
     settlementAmount: '',
     settlementBeneficiary: '',
     settlementInstallment: '',
     settlementPaymentInfo: '',
+    settlementClientPix: '',
+    settlementDepositReceived: false,
+    settlementDepositReceivedAt: '',
+    settlementDepositReceiptUrl: '',
+    settlementDepositReceiptName: '',
+    settlementClientTransferred: false,
+    settlementClientTransferredAt: '',
+    settlementClientTransferReceiptUrl: '',
+    settlementClientTransferReceiptName: '',
+    settlementFeeLaunched: false,
     notifications: [],
     fulfillment: null,
   };
@@ -443,6 +468,106 @@ export function buildClientPublicationMessage(params: {
     cleanSummary || 'Nossa equipe jurídica já analisou a publicação e adotou as providências cabíveis.',
     '',
     'Nossa equipe já está acompanhando e tratando todas as providências necessárias. Caso tenha alguma dúvida, basta responder esta mensagem.',
+  ];
+  return lines.join('\n');
+}
+
+export function parseBrlAmount(raw?: string | null): number {
+  if (!raw) return 0;
+  const cleaned = String(raw)
+    .replace(/R\$/gi, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!cleaned) return 0;
+  // Formato brasileiro: 2.500,00 -> 2500.00
+  if (cleaned.includes(',')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function formatBrlAmount(value: number): string {
+  return value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+export interface SettlementSplitResult {
+  gross: number;
+  feePercent: number;
+  clientPercent: number;
+  officeFee: number;
+  clientNet: number;
+  grossFormatted: string;
+  officeFeeFormatted: string;
+  clientNetFormatted: string;
+}
+
+export function computeSettlementSplit(
+  amountRaw?: string | null,
+  feePercentRaw?: number | null
+): SettlementSplitResult {
+  const gross = Math.max(0, parseBrlAmount(amountRaw));
+  const feePercent =
+    typeof feePercentRaw === 'number' && Number.isFinite(feePercentRaw)
+      ? Math.max(0, Math.min(100, feePercentRaw))
+      : 30;
+  const clientPercent = Math.max(0, Math.round((100 - feePercent) * 100) / 100);
+  const officeFee = Math.round(gross * (feePercent / 100) * 100) / 100;
+  const clientNet = Math.round((gross - officeFee) * 100) / 100;
+
+  return {
+    gross,
+    feePercent,
+    clientPercent,
+    officeFee,
+    clientNet,
+    grossFormatted: formatBrlAmount(gross),
+    officeFeeFormatted: formatBrlAmount(officeFee),
+    clientNetFormatted: formatBrlAmount(clientNet),
+  };
+}
+
+/**
+ * Identifica se o acordo é do lado Reclamante (Reclamada deposita na conta do escritório e repassamos ao cliente).
+ * Também reconhece automaticamente acordos já cadastrados cuja conta de recebimento seja da Torres & Silva.
+ */
+export function isClaimantSettlement(dossier: DeadlineDossier): boolean {
+  if (!dossier.isSettlementPayment) return false;
+  if (dossier.settlementSide === 'reclamante') return true;
+  if (dossier.settlementSide === 'reclamada') return false;
+  const combined = `${dossier.settlementBeneficiary || ''} ${dossier.settlementPaymentInfo || ''}`;
+  return (
+    /torres\s*(?:&|e)\s*silva/i.test(combined) ||
+    /55\.?698\.?582/i.test(combined) ||
+    /262729597/i.test(combined) ||
+    /conta\s+do\s+escrit[oó]rio/i.test(combined)
+  );
+}
+
+export function buildClientTransferWhatsAppMessage(params: {
+  clientName: string;
+  processNumber: string;
+  installmentLabel?: string;
+  amountRaw?: string;
+  feePercent?: number;
+}): string {
+  const firstName = (params.clientName || 'Cliente').split(' ')[0];
+  const split = computeSettlementSplit(params.amountRaw, params.feePercent ?? 30);
+  const parcelaPart = params.installmentLabel ? ` (*Parcela ${params.installmentLabel}*)` : '';
+
+  const lines: string[] = [
+    `Olá, ${firstName}! Tudo bem?`,
+    `Aqui é do escritório *Torres & Silva Advogados*.`,
+    ``,
+    `Confirmamos o recebimento do depósito do seu acordo judicial${parcelaPart} — Processo nº ${params.processNumber}:`,
+    ``,
+    `• Valor depositado pela empresa: *${split.grossFormatted}*`,
+    `• Honorários advocatícios (${split.feePercent}%): *${split.officeFeeFormatted}*`,
+    `• *Valor líquido repassado a você (${split.clientPercent}%): ${split.clientNetFormatted}*`,
+    ``,
+    `O repasse já foi realizado na sua conta/PIX. Seguem os comprovantes para sua conferência e total transparência. Qualquer dúvida, estamos à disposição!`,
   ];
   return lines.join('\n');
 }

@@ -57,9 +57,12 @@ import { parseFolderProfile } from '@/lib/clientFolderProfile';
 import {
   buildClientAgreementMessage,
   buildClientHearingWhatsAppMessage,
+  buildClientTransferWhatsAppMessage,
   computeFileSha256,
+  computeSettlementSplit,
   createEmptyDossier,
   fileToDataUrl,
+  isClaimantSettlement,
   parseDossier,
   resolveFulfillment,
   serializeDossier,
@@ -147,6 +150,9 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [newResponsavel, setNewResponsavel] = useState('');
   const [newTipoPrazo, setNewTipoPrazo] = useState<'PRAZO' | 'AUDIENCIA'>('PRAZO');
   const [newIsAcordo, setNewIsAcordo] = useState(false);
+  const [newAcordoSide, setNewAcordoSide] = useState<'reclamante' | 'reclamada'>('reclamante');
+  const [newAcordoFeePercent, setNewAcordoFeePercent] = useState('30');
+  const [newAcordoClientPix, setNewAcordoClientPix] = useState('');
   const [newAcordoValor, setNewAcordoValor] = useState('');
   const [newAcordoBeneficiario, setNewAcordoBeneficiario] = useState('');
   const [newAcordoParcela, setNewAcordoParcela] = useState('');
@@ -195,6 +201,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [selectedDeadline, setSelectedDeadline] = useState<PrazoFatal | null>(null);
   const [protocoloNum, setProtocoloNum] = useState('');
   const [comprovanteFile, setComprovanteFile] = useState<File | null>(null);
+  const [depositReceiptFile, setDepositReceiptFile] = useState<File | null>(null);
+  const [transferReceiptFile, setTransferReceiptFile] = useState<File | null>(null);
+  const [completeFeePercent, setCompleteFeePercent] = useState('30');
+  const [launchOfficeFeeInFinancials, setLaunchOfficeFeeInFinancials] = useState(true);
   const [completionNotes, setCompletionNotes] = useState('');
   const [allowWithoutReceipt, setAllowWithoutReceipt] = useState(false);
   const [completionError, setCompletionError] = useState('');
@@ -663,6 +673,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       if (d.defendant) setNewReu(nextDefendant);
       if (d.beneficiary) setNewAcordoBeneficiario(d.beneficiary);
       if (d.payment_info) setNewAcordoPix(d.payment_info);
+      // Detecta automaticamente se o pagamento cai na conta do escritório (lado Reclamante)
+      const detectedClaimant =
+        /torres\s*(?:&|e)\s*silva|55\.?698\.?582|262729597|conta\s+do\s+escrit[oó]rio/i.test(
+          `${d.beneficiary || ''} ${d.payment_info || ''}`
+        );
+      setNewAcordoSide(detectedClaimant ? 'reclamante' : 'reclamada');
       if (d.penalty_clause) setNewAcordoMulta(d.penalty_clause);
       if (d.summary) {
         setNewAcordoAiSummary(
@@ -795,6 +811,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             : new Date(`${p.due_date}T18:00:00`).toISOString();
           const acordoDossier = createEmptyDossier('PRAZO');
           acordoDossier.isSettlementPayment = true;
+          acordoDossier.settlementSide = newAcordoSide;
+          acordoDossier.settlementFeePercent = Math.max(
+            0,
+            Math.min(100, Number(newAcordoFeePercent) || 30)
+          );
+          acordoDossier.settlementClientPix = newAcordoClientPix.trim();
           acordoDossier.settlementAmount = (p.amount || newAcordoValor).trim();
           acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
           acordoDossier.settlementInstallment = p.label.trim();
@@ -844,6 +866,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           if (newIsAcordo) {
             const acordoDossier = createEmptyDossier('PRAZO');
             acordoDossier.isSettlementPayment = true;
+            acordoDossier.settlementSide = newAcordoSide;
+            acordoDossier.settlementFeePercent = Math.max(
+              0,
+              Math.min(100, Number(newAcordoFeePercent) || 30)
+            );
+            acordoDossier.settlementClientPix = newAcordoClientPix.trim();
             acordoDossier.settlementAmount = newAcordoValor.trim();
             acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
             acordoDossier.settlementInstallment = newAcordoParcela.trim();
@@ -935,6 +963,9 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       setNewResponsavel('');
       setNewTipoPrazo('PRAZO');
       setNewIsAcordo(false);
+      setNewAcordoSide('reclamante');
+      setNewAcordoFeePercent('30');
+      setNewAcordoClientPix('');
       setNewAcordoValor('');
       setNewAcordoBeneficiario('');
       setNewAcordoParcela('');
@@ -1073,9 +1104,27 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     setSelectedDeadline(null);
     setProtocoloNum('');
     setComprovanteFile(null);
+    setDepositReceiptFile(null);
+    setTransferReceiptFile(null);
+    setCompleteFeePercent('30');
+    setLaunchOfficeFeeInFinancials(true);
     setCompletionNotes('');
     setAllowWithoutReceipt(false);
     setCompletionError('');
+  };
+
+  const openCompleteModalForDeadline = (dl: PrazoFatal) => {
+    const parsed = parseDossier(dl.observacoes, dl.tipo || 'PRAZO');
+    setSelectedDeadline(dl);
+    setProtocoloNum('');
+    setComprovanteFile(null);
+    setDepositReceiptFile(null);
+    setTransferReceiptFile(null);
+    setCompleteFeePercent(String(parsed.settlementFeePercent ?? 30));
+    setLaunchOfficeFeeInFinancials(!parsed.settlementFeeLaunched);
+    setCompletionNotes('');
+    setCompletionError('');
+    setShowCompleteModal(true);
   };
 
   const handleCompleteDeadline = async (e: React.FormEvent) => {
@@ -1087,13 +1136,96 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     setIsCompleting(true);
 
     try {
+      const nowIso = new Date().toISOString();
+      const existingDossier = parseDossier(
+        selectedDeadline.observacoes,
+        selectedDeadline.tipo || 'PRAZO'
+      );
+      const isClaimantAcordo = isClaimantSettlement(existingDossier);
+
       let receiptUrl = '';
       let receiptStoragePath = '';
       let receiptFileName = '';
       let receiptSizeKb = 0;
       let receiptSha256 = '';
 
-      if (comprovanteFile) {
+      let nextDepositUrl = existingDossier.settlementDepositReceiptUrl || '';
+      let nextDepositName = existingDossier.settlementDepositReceiptName || '';
+      let nextTransferUrl = existingDossier.settlementClientTransferReceiptUrl || '';
+      let nextTransferName = existingDossier.settlementClientTransferReceiptName || '';
+      let nextFeeLaunched = Boolean(existingDossier.settlementFeeLaunched);
+      const appliedFeePercent = Math.max(
+        0,
+        Math.min(100, Number(completeFeePercent) || existingDossier.settlementFeePercent || 30)
+      );
+
+      if (isClaimantAcordo) {
+        if (depositReceiptFile) {
+          const upDep = await uploadProtocolReceipt(
+            `${selectedDeadline.id}-reclamada`,
+            depositReceiptFile
+          );
+          nextDepositUrl = upDep.receiptUrl;
+          nextDepositName = depositReceiptFile.name;
+          receiptUrl = upDep.receiptUrl;
+          receiptStoragePath = upDep.receiptStoragePath;
+          receiptFileName = depositReceiptFile.name;
+          receiptSizeKb = upDep.receiptSizeKb;
+          receiptSha256 = upDep.receiptSha256;
+        }
+        if (transferReceiptFile) {
+          const upTrf = await uploadProtocolReceipt(
+            `${selectedDeadline.id}-repasse`,
+            transferReceiptFile
+          );
+          nextTransferUrl = upTrf.receiptUrl;
+          nextTransferName = transferReceiptFile.name;
+          receiptUrl = upTrf.receiptUrl;
+          receiptStoragePath = upTrf.receiptStoragePath;
+          receiptFileName = transferReceiptFile.name;
+          receiptSizeKb = upTrf.receiptSizeKb;
+          receiptSha256 = upTrf.receiptSha256;
+        }
+        if (!receiptUrl) {
+          receiptUrl = nextTransferUrl || nextDepositUrl || '';
+          receiptFileName = nextTransferName || nextDepositName || '';
+        }
+
+        // Lança automaticamente a cota de honorários do escritório (30%) em Controle de Honorários
+        const split = computeSettlementSplit(existingDossier.settlementAmount, appliedFeePercent);
+        if (launchOfficeFeeInFinancials && !nextFeeLaunched && split.officeFee > 0) {
+          const todayDateKey = toDateKey(new Date());
+          const clientLabel =
+            selectedDeadline.cliente_nome ||
+            existingDossier.settlementBeneficiary ||
+            'Cliente';
+          const parcelaTxt = existingDossier.settlementInstallment
+            ? ` — Parcela ${existingDossier.settlementInstallment}`
+            : '';
+          const feeRow = {
+            client_name: clientLabel,
+            client_whatsapp: existingDossier.clientWhatsapp || '',
+            process_number: selectedDeadline.processo_numero,
+            description: `Honorários de Acordo (${split.feePercent}%)${parcelaTxt}`,
+            entry_type: 'exito',
+            amount: split.officeFee,
+            due_date: todayDateKey,
+            paid_at: todayDateKey,
+            status: 'pago',
+            installment_label: `Acordo ${split.feePercent}%`,
+            notes: `Depósito bruto ${split.grossFormatted} • Repasse cliente (${split.clientPercent}%): ${split.clientNetFormatted}`,
+          };
+
+          if (isSupabaseConfigured) {
+            const { error: finErr } = await supabase
+              .from('financial_entries')
+              .insert(feeRow);
+            if (!finErr) nextFeeLaunched = true;
+          } else {
+            nextFeeLaunched = true;
+          }
+        }
+      } else if (comprovanteFile) {
         const uploaded = await uploadProtocolReceipt(selectedDeadline.id, comprovanteFile);
         receiptUrl = uploaded.receiptUrl;
         receiptStoragePath = uploaded.receiptStoragePath;
@@ -1102,14 +1234,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         receiptSha256 = uploaded.receiptSha256;
       }
 
-      const nowIso = new Date().toISOString();
-      const existingDossier = parseDossier(selectedDeadline.observacoes, selectedDeadline.tipo || 'PRAZO');
       const previousFulfillment = resolveFulfillment(selectedDeadline);
       const previousHistory = previousFulfillment?.history || [];
 
       const eventDetails = [
         cleanProtocol ? `Protocolo: ${cleanProtocol}` : '',
-        receiptFileName
+        isClaimantAcordo && nextDepositName ? `Reclamada: ${nextDepositName}` : '',
+        isClaimantAcordo && nextTransferName ? `Repasse: ${nextTransferName}` : '',
+        !isClaimantAcordo && receiptFileName
           ? `Anexo: ${receiptFileName} (${receiptSizeKb} KB${receiptSha256 ? `, SHA-256 ${receiptSha256.slice(0, 10)}…` : ''})`
           : '',
         completionNotes.trim() ? `Obs.: ${completionNotes.trim()}` : '',
@@ -1128,7 +1260,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         completedByEmail: lawyerEmail || '',
         completedAt: nowIso,
         completionNotes: completionNotes.trim(),
-        declaredWithoutReceipt: !comprovanteFile,
+        declaredWithoutReceipt: !receiptUrl,
         auditStatus: 'auditado_ok',
         auditedBy: '',
         auditedByEmail: '',
@@ -1149,6 +1281,21 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
 
       const nextObservacoes = serializeDossier({
         ...existingDossier,
+        ...(isClaimantAcordo
+          ? {
+              settlementSide: 'reclamante' as const,
+              settlementFeePercent: appliedFeePercent,
+              settlementDepositReceived: true,
+              settlementDepositReceivedAt: existingDossier.settlementDepositReceivedAt || nowIso,
+              settlementDepositReceiptUrl: nextDepositUrl,
+              settlementDepositReceiptName: nextDepositName,
+              settlementClientTransferred: true,
+              settlementClientTransferredAt: existingDossier.settlementClientTransferredAt || nowIso,
+              settlementClientTransferReceiptUrl: nextTransferUrl,
+              settlementClientTransferReceiptName: nextTransferName,
+              settlementFeeLaunched: nextFeeLaunched,
+            }
+          : {}),
         fulfillment,
       });
 
@@ -2969,8 +3116,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           onSelectDeadline={(deadline) => setSelectedDeadlineForDetail(deadline)}
           onNotifyClient={(deadline) => setNotifyDeadlineTarget(deadline)}
           onOpenCompleteModal={(deadline) => {
-            setSelectedDeadline(deadline);
-            setShowCompleteModal(true);
+            openCompleteModalForDeadline(deadline);
           }}
           onReopenDeadline={handleReopenDeadline}
           onDeleteDeadline={handleDeleteDeadline}
@@ -3716,6 +3862,118 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
 
               {newIsAcordo && (
                 <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-300/70 dark:border-emerald-800 space-y-3">
+                  {/* Modalidade do Acordo: Reclamante (Receber p/ Repasse 70/30) vs Reclamada (Cliente Paga) */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[10px] font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                      Polo do Escritório neste Acordo
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setNewAcordoSide('reclamante')}
+                        className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                          newAcordoSide === 'reclamante'
+                            ? 'bg-[#0f172a] text-white border-[#b8975a]/60 shadow-xs'
+                            : 'bg-white dark:bg-[#14171f] text-slate-600 dark:text-slate-300 border-emerald-200 dark:border-emerald-900'
+                        }`}
+                      >
+                        <span
+                          className={`block text-[11px] font-extrabold ${
+                            newAcordoSide === 'reclamante' ? 'text-[#e2c690]' : ''
+                          }`}
+                        >
+                          Reclamante — Receber &amp; Repassar
+                        </span>
+                        <span
+                          className={`block text-[10px] mt-0.5 ${
+                            newAcordoSide === 'reclamante' ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        >
+                          Reclamada deposita • separa {newAcordoFeePercent || 30}% escritório + repasse ao cliente
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setNewAcordoSide('reclamada')}
+                        className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                          newAcordoSide === 'reclamada'
+                            ? 'bg-[#0f172a] text-white border-[#b8975a]/60 shadow-xs'
+                            : 'bg-white dark:bg-[#14171f] text-slate-600 dark:text-slate-300 border-emerald-200 dark:border-emerald-900'
+                        }`}
+                      >
+                        <span
+                          className={`block text-[11px] font-extrabold ${
+                            newAcordoSide === 'reclamada' ? 'text-[#e2c690]' : ''
+                          }`}
+                        >
+                          Reclamada — Cliente Paga
+                        </span>
+                        <span
+                          className={`block text-[10px] mt-0.5 ${
+                            newAcordoSide === 'reclamada' ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        >
+                          Lembrete de pagamento p/ nosso cliente quitar a parcela
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {newAcordoSide === 'reclamante' && (() => {
+                    const sampleAmount =
+                      newAcordoParcelas[0]?.amount || newAcordoValor || '';
+                    const previewSplit = computeSettlementSplit(
+                      sampleAmount,
+                      Number(newAcordoFeePercent) || 30
+                    );
+                    return (
+                      <div className="p-3 rounded-xl bg-white dark:bg-[#14171f] border border-[#b8975a]/40 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-4">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Honorários (%)
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              value={newAcordoFeePercent}
+                              onChange={(e) => setNewAcordoFeePercent(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs font-extrabold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-8">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Chave PIX / Conta do Cliente (p/ repasse)
+                            </label>
+                            <input
+                              type="text"
+                              value={newAcordoClientPix}
+                              onChange={(e) => setNewAcordoClientPix(e.target.value)}
+                              placeholder="CPF, celular ou e-mail PIX da cliente (opcional)"
+                              className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+
+                        {previewSplit.gross > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+                            <span className="font-bold text-slate-500">
+                              Prévia (1ª parcela):
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-extrabold">
+                              Cliente ({previewSplit.clientPercent}%): {previewSplit.clientNetFormatted}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] font-extrabold">
+                              Escritório ({previewSplit.feePercent}%): {previewSplit.officeFeeFormatted}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Leitor IA de Ata / Termo de Acordo (PDF ou Print) */}
                   <div className="p-3 rounded-xl bg-[#0f172a] text-white border border-[#b8975a]/40 space-y-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#e2c690]">
@@ -4843,12 +5101,29 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         </div>
       )}
 
-      {/* Modal Executivo: Confirmar Conclusão de Prazo */}
-      {showCompleteModal && selectedDeadline && (
+      {/* Modal Executivo: Confirmar Conclusão de Prazo (com fluxo especial Duplo Comprovante + Split 70/30 p/ Acordo Reclamante) */}
+      {showCompleteModal && selectedDeadline && (() => {
+        const completeDossier = parseDossier(
+          selectedDeadline.observacoes,
+          selectedDeadline.tipo || 'PRAZO'
+        );
+        const isClaimantAcordo = isClaimantSettlement(completeDossier);
+        const completeSplit = computeSettlementSplit(
+          completeDossier.settlementAmount,
+          Number(completeFeePercent) || completeDossier.settlementFeePercent || 30
+        );
+        const existingDepositName = completeDossier.settlementDepositReceiptName || '';
+        const existingTransferName = completeDossier.settlementClientTransferReceiptName || '';
+
+        return (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-6 bg-slate-950/65 backdrop-blur-md transition-all duration-300">
           <div className="absolute inset-0 cursor-default" onClick={resetCompleteModal} />
 
-          <div className="relative w-full max-w-lg max-h-[92vh] bg-white dark:bg-[#13161e] rounded-3xl shadow-[0_30px_90px_-15px_rgba(15,23,42,0.6)] border border-slate-200/80 dark:border-[#b8975a]/25 flex flex-col overflow-hidden z-10">
+          <div
+            className={`relative w-full ${
+              isClaimantAcordo ? 'max-w-2xl' : 'max-w-lg'
+            } max-h-[92vh] bg-white dark:bg-[#13161e] rounded-3xl shadow-[0_30px_90px_-15px_rgba(15,23,42,0.6)] border border-slate-200/80 dark:border-[#b8975a]/25 flex flex-col overflow-hidden z-10`}
+          >
             {/* Header Executivo Escuro + Dourado */}
             <div className="relative px-6 py-5 bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white border-b border-[#b8975a]/30 shrink-0">
               <div className="flex items-start justify-between gap-3">
@@ -4856,11 +5131,13 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[10px] uppercase font-extrabold text-[#e2c690] tracking-[0.14em]">
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                      Cumprimento de Prazo
+                      {isClaimantAcordo
+                        ? 'Fechamento de Acordo • Depósito & Repasse'
+                        : 'Cumprimento de Prazo'}
                     </span>
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      Baixa Rápida
+                      {isClaimantAcordo ? 'Duplo Comprovante' : 'Baixa Rápida'}
                     </span>
                   </div>
                   <h3 className="text-lg font-mono font-bold tracking-tight text-white">
@@ -4882,7 +5159,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
               </div>
             </div>
 
-            <form onSubmit={handleCompleteDeadline} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 bg-slate-50/70 dark:bg-[#0f1218]">
+            <form
+              onSubmit={handleCompleteDeadline}
+              className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 bg-slate-50/70 dark:bg-[#0f1218]"
+            >
               {completionError && (
                 <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -4890,87 +5170,295 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                 </div>
               )}
 
-              <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
-                <div>
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Número de Protocolo <span className="font-medium lowercase text-slate-400">(opcional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Ex: PROTOCOLO-123456"
-                    value={protocoloNum}
-                    onChange={(e) => setProtocoloNum(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-mono outline-none focus:border-[#b8975a] text-slate-900 dark:text-white transition-colors"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Comprovante de Protocolo <span className="font-medium lowercase text-slate-400">(PDF ou imagem — opcional)</span>
-                  </label>
-                  <div
-                    className={`border-2 border-dashed rounded-2xl p-5 text-center transition-colors ${
-                      comprovanteFile
-                        ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
-                        : 'border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 hover:border-[#b8975a]'
-                    }`}
-                  >
-                    <input
-                      type="file"
-                      accept="application/pdf,image/png,image/jpeg,image/webp"
-                      id="pdf_file"
-                      className="hidden"
-                      onChange={(e) => setComprovanteFile(e.target.files ? e.target.files[0] : null)}
-                    />
-                    {comprovanteFile ? (
-                      <div className="space-y-1.5">
-                        <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" />
-                        <p className="text-xs font-bold text-slate-900 dark:text-white break-all">
-                          {comprovanteFile.name}
-                        </p>
-                        <div className="flex items-center justify-center gap-3 pt-1">
-                          <label
-                            htmlFor="pdf_file"
-                            className="text-xs font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
-                          >
-                            Trocar arquivo
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setComprovanteFile(null)}
-                            className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
-                          >
-                            Remover
-                          </button>
-                        </div>
+              {isClaimantAcordo ? (
+                <>
+                  {/* Card de Divisão 70% Cliente / 30% Escritório */}
+                  <div className="bg-white dark:bg-[#161a24] p-4 rounded-2xl border border-[#b8975a]/40 shadow-xs space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
+                        Separação da Parcela {completeDossier.settlementInstallment || ''}
+                      </span>
+                      <div className="inline-flex items-center gap-1.5 text-xs">
+                        <span className="text-slate-400 font-semibold">Honorários:</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={completeFeePercent}
+                          onChange={(e) => setCompleteFeePercent(e.target.value)}
+                          className="w-14 px-2 py-1 text-xs font-extrabold text-center rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                        />
+                        <span className="font-bold text-[#8c6b39] dark:text-[#e2c690]">%</span>
                       </div>
-                    ) : (
-                      <label htmlFor="pdf_file" className="cursor-pointer space-y-1.5 block">
-                        <Upload className="h-7 w-7 text-[#b8975a] mx-auto" />
-                        <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                          Clique para anexar o comprovante de protocolo
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800">
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">
+                          Depositado (100%)
                         </span>
-                        <span className="block text-[11px] text-slate-400">
-                          PDF, PNG, JPG ou WEBP
+                        <span className="block text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
+                          {completeSplit.gross > 0
+                            ? completeSplit.grossFormatted
+                            : completeDossier.settlementAmount || '—'}
                         </span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/60">
+                        <span className="block text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                          Repasse Cliente ({completeSplit.clientPercent}%)
+                        </span>
+                        <span className="block text-base font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          {completeSplit.gross > 0 ? completeSplit.clientNetFormatted : '—'}
+                        </span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-[#b8975a]/40">
+                        <span className="block text-[10px] font-bold uppercase text-[#8c6b39] dark:text-[#e2c690]">
+                          Escritório ({completeSplit.feePercent}%)
+                        </span>
+                        <span className="block text-base font-extrabold text-[#8c6b39] dark:text-[#e2c690] mt-0.5">
+                          {completeSplit.gross > 0 ? completeSplit.officeFeeFormatted : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Duplo Upload: 1. Comprovante da Reclamada + 2. Comprovante de Repasse ao Cliente */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* Upload 1: Depósito pela Reclamada */}
+                    <div className="bg-white dark:bg-[#161a24] p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
+                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                        1. Comprovante da Reclamada
                       </label>
-                    )}
+                      <div
+                        className={`border-2 border-dashed rounded-xl p-4 text-center transition-colors ${
+                          depositReceiptFile || existingDepositName
+                            ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                            : 'border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 hover:border-[#b8975a]'
+                        }`}
+                      >
+                        <input
+                          type="file"
+                          accept="application/pdf,image/png,image/jpeg,image/webp"
+                          id="deposit_receipt_file"
+                          className="hidden"
+                          onChange={(e) =>
+                            setDepositReceiptFile(e.target.files ? e.target.files[0] : null)
+                          }
+                        />
+                        {depositReceiptFile ? (
+                          <div className="space-y-1">
+                            <CheckCircle2 className="h-6 w-6 text-emerald-600 mx-auto" />
+                            <p className="text-[11px] font-bold text-slate-900 dark:text-white break-all">
+                              {depositReceiptFile.name}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setDepositReceiptFile(null)}
+                              className="text-[11px] font-semibold text-red-600 hover:underline cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        ) : existingDepositName ? (
+                          <div className="space-y-1">
+                            <CheckCircle2 className="h-6 w-6 text-emerald-600 mx-auto" />
+                            <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                              Já anexado: {existingDepositName}
+                            </p>
+                            <label
+                              htmlFor="deposit_receipt_file"
+                              className="text-[11px] font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                            >
+                              Substituir arquivo
+                            </label>
+                          </div>
+                        ) : (
+                          <label htmlFor="deposit_receipt_file" className="cursor-pointer space-y-1 block">
+                            <Upload className="h-6 w-6 text-[#b8975a] mx-auto" />
+                            <span className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                              Subir depósito da empresa
+                            </span>
+                            <span className="block text-[10px] text-slate-400">PDF ou Print</span>
+                          </label>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Upload 2: Repasse ao Cliente */}
+                    <div className="bg-white dark:bg-[#161a24] p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-2.5">
+                      <label className="block text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        2. Comprovante de Repasse ({completeSplit.clientPercent}%)
+                      </label>
+                      <div
+                        className={`border-2 border-dashed rounded-xl p-4 text-center transition-colors ${
+                          transferReceiptFile || existingTransferName
+                            ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                            : 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/20 dark:bg-emerald-950/10 hover:border-emerald-500'
+                        }`}
+                      >
+                        <input
+                          type="file"
+                          accept="application/pdf,image/png,image/jpeg,image/webp"
+                          id="transfer_receipt_file"
+                          className="hidden"
+                          onChange={(e) =>
+                            setTransferReceiptFile(e.target.files ? e.target.files[0] : null)
+                          }
+                        />
+                        {transferReceiptFile ? (
+                          <div className="space-y-1">
+                            <CheckCircle2 className="h-6 w-6 text-emerald-600 mx-auto" />
+                            <p className="text-[11px] font-bold text-slate-900 dark:text-white break-all">
+                              {transferReceiptFile.name}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setTransferReceiptFile(null)}
+                              className="text-[11px] font-semibold text-red-600 hover:underline cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        ) : existingTransferName ? (
+                          <div className="space-y-1">
+                            <CheckCircle2 className="h-6 w-6 text-emerald-600 mx-auto" />
+                            <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                              Já anexado: {existingTransferName}
+                            </p>
+                            <label
+                              htmlFor="transfer_receipt_file"
+                              className="text-[11px] font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                            >
+                              Substituir arquivo
+                            </label>
+                          </div>
+                        ) : (
+                          <label htmlFor="transfer_receipt_file" className="cursor-pointer space-y-1 block">
+                            <Upload className="h-6 w-6 text-emerald-600 mx-auto" />
+                            <span className="block text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                              Subir PIX/repasse ao cliente
+                            </span>
+                            <span className="block text-[10px] text-slate-400">PDF ou Print</span>
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Integração automática com Controle de Honorários */}
+                  {completeSplit.officeFee > 0 && !completeDossier.settlementFeeLaunched && (
+                    <label className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-white dark:bg-[#161a24] border border-[#b8975a]/40 shadow-xs cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={launchOfficeFeeInFinancials}
+                        onChange={(e) => setLaunchOfficeFeeInFinancials(e.target.checked)}
+                        className="mt-0.5 accent-[#b8975a] h-4 w-4 shrink-0 cursor-pointer"
+                      />
+                      <span className="text-slate-700 dark:text-slate-200 leading-snug">
+                        <strong className="block text-slate-900 dark:text-white">
+                          Lançar honorários do escritório ({completeSplit.officeFeeFormatted}) em Controle de Honorários
+                        </strong>
+                        Registra automaticamente como <em>Êxito recebido</em> no mês atual para já entrar no Saldo Disponível e na Prestação de Contas (50/50).
+                      </span>
+                    </label>
+                  )}
+
+                  <div className="bg-white dark:bg-[#161a24] p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Observações do Repasse <span className="font-medium lowercase text-slate-400">(opcional)</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="Ex: Depósito conferido no Nubank e repasse enviado via PIX à cliente..."
+                      value={completionNotes}
+                      onChange={(e) => setCompletionNotes(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+                  <div>
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Número de Protocolo <span className="font-medium lowercase text-slate-400">(opcional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ex: PROTOCOLO-123456"
+                      value={protocoloNum}
+                      onChange={(e) => setProtocoloNum(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-mono outline-none focus:border-[#b8975a] text-slate-900 dark:text-white transition-colors"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Comprovante de Protocolo <span className="font-medium lowercase text-slate-400">(PDF ou imagem — opcional)</span>
+                    </label>
+                    <div
+                      className={`border-2 border-dashed rounded-2xl p-5 text-center transition-colors ${
+                        comprovanteFile
+                          ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/40 hover:border-[#b8975a]'
+                      }`}
+                    >
+                      <input
+                        type="file"
+                        accept="application/pdf,image/png,image/jpeg,image/webp"
+                        id="pdf_file"
+                        className="hidden"
+                        onChange={(e) => setComprovanteFile(e.target.files ? e.target.files[0] : null)}
+                      />
+                      {comprovanteFile ? (
+                        <div className="space-y-1.5">
+                          <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" />
+                          <p className="text-xs font-bold text-slate-900 dark:text-white break-all">
+                            {comprovanteFile.name}
+                          </p>
+                          <div className="flex items-center justify-center gap-3 pt-1">
+                            <label
+                              htmlFor="pdf_file"
+                              className="text-xs font-semibold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                            >
+                              Trocar arquivo
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setComprovanteFile(null)}
+                              className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <label htmlFor="pdf_file" className="cursor-pointer space-y-1.5 block">
+                          <Upload className="h-7 w-7 text-[#b8975a] mx-auto" />
+                          <span className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            Clique para anexar o comprovante de protocolo
+                          </span>
+                          <span className="block text-[11px] text-slate-400">
+                            PDF, PNG, JPG ou WEBP
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Observações do Cumprimento <span className="font-medium lowercase text-slate-400">(opcional)</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="Ex: Peça protocolada no PJe com guia de custas anexa..."
+                      value={completionNotes}
+                      onChange={(e) => setCompletionNotes(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white transition-colors"
+                    />
                   </div>
                 </div>
-
-                <div>
-                  <label className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Observações do Cumprimento <span className="font-medium lowercase text-slate-400">(opcional)</span>
-                  </label>
-                  <textarea
-                    rows={2}
-                    placeholder="Ex: Peça protocolada no PJe com guia de custas anexa..."
-                    value={completionNotes}
-                    onChange={(e) => setCompletionNotes(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs outline-none focus:border-[#b8975a] text-slate-900 dark:text-white transition-colors"
-                  />
-                </div>
-              </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
@@ -4986,13 +5474,20 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs shadow-sm transition-all disabled:opacity-50 cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>{isCompleting ? 'Finalizando...' : 'Confirmar Cumprimento'}</span>
+                  <span>
+                    {isCompleting
+                      ? 'Finalizando...'
+                      : isClaimantAcordo
+                        ? 'Confirmar Depósito & Repasse'
+                        : 'Confirmar Cumprimento'}
+                  </span>
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal: Validar & Vincular Documento */}
       {showValidateModal && selectedDoc && (
@@ -6104,8 +6599,11 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             onReopenDeadline={handleReopenDeadline}
             onOpenCompleteModal={(dl) => {
               setSelectedDeadlineForDetail(null);
-              setSelectedDeadline(dl);
-              setShowCompleteModal(true);
+              openCompleteModalForDeadline(dl);
+            }}
+            onUploadReceiptFile={async (dlId, file) => {
+              const up = await uploadProtocolReceipt(dlId, file);
+              return { receiptUrl: up.receiptUrl, fileName: file.name };
             }}
             onNotifyClient={(dl) => {
               setNotifyDeadlineTarget(dl);
@@ -6154,16 +6652,31 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
 
         if (dossier.isSettlementPayment) {
           category = 'acordo';
-          defaultSubject = `Lembrete de Pagamento de Acordo (${dateBr}${dossier.settlementAmount ? ` — ${dossier.settlementAmount}` : ''}) — Torres & Silva Advogados`;
-          defaultMessage = buildClientAgreementMessage({
-            clientName: resolvedClientName,
-            processNumber: notifyDeadlineTarget.processo_numero,
-            dateBr,
-            amountLabel: dossier.settlementAmount,
-            beneficiary: dossier.settlementBeneficiary,
-            installmentLabel: dossier.settlementInstallment,
-            paymentInfo: dossier.settlementPaymentInfo,
-          });
+          if (isClaimantSettlement(dossier)) {
+            const split = computeSettlementSplit(
+              dossier.settlementAmount,
+              dossier.settlementFeePercent ?? 30
+            );
+            defaultSubject = `Prestação de Repasse de Acordo (${dossier.settlementInstallment ? `Parcela ${dossier.settlementInstallment}` : dateBr} — ${split.clientNetFormatted}) — Torres & Silva Advogados`;
+            defaultMessage = buildClientTransferWhatsAppMessage({
+              clientName: resolvedClientName,
+              processNumber: notifyDeadlineTarget.processo_numero,
+              installmentLabel: dossier.settlementInstallment,
+              amountRaw: dossier.settlementAmount,
+              feePercent: dossier.settlementFeePercent ?? 30,
+            });
+          } else {
+            defaultSubject = `Lembrete de Pagamento de Acordo (${dateBr}${dossier.settlementAmount ? ` — ${dossier.settlementAmount}` : ''}) — Torres & Silva Advogados`;
+            defaultMessage = buildClientAgreementMessage({
+              clientName: resolvedClientName,
+              processNumber: notifyDeadlineTarget.processo_numero,
+              dateBr,
+              amountLabel: dossier.settlementAmount,
+              beneficiary: dossier.settlementBeneficiary,
+              installmentLabel: dossier.settlementInstallment,
+              paymentInfo: dossier.settlementPaymentInfo,
+            });
+          }
         } else if (dlTipo === 'AUDIENCIA') {
           category = 'audiencia';
           defaultSubject = `Lembrete de Audiência (${dateBr}${notifyDeadlineTarget.horario ? ` às ${notifyDeadlineTarget.horario}` : ''}) — Processo ${notifyDeadlineTarget.processo_numero}`;
