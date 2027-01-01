@@ -334,15 +334,22 @@ export async function GET(request: Request) {
       }
     }
 
-    // Filtra SOMENTE arquivos explicitamente marcados como visíveis ao cliente (excluindo cálculos internos e pré-processos)
+    // Documentos regulares da Pasta do Cliente e Notas Fiscais são visíveis por padrão (`clientVisible !== false`).
+    // Cálculos trabalhistas, pré-processos e controles internos de assessoria permanecem sempre ocultos do cliente.
     const folderFiles: FolderFileItem[] = Array.isArray(matchedFolder?.files)
       ? matchedFolder!.files
       : [];
-    const sharedFiles = folderFiles
+    const folderSharedFiles = folderFiles
       .filter((f) => {
-        if (!f.clientVisible) return false;
-        if (f.kind === 'clt_calculation' || f.kind === 'pre_lawsuit_case') return false;
-        return true;
+        if (
+          f.kind === 'clt_calculation' ||
+          f.kind === 'pre_lawsuit_case' ||
+          f.kind === 'contract_advisory' ||
+          f.kind === 'contract_deadline'
+        ) {
+          return false;
+        }
+        return f.clientVisible !== false;
       })
       .map((f) => ({
         id: f.id,
@@ -357,6 +364,41 @@ export async function GET(request: Request) {
         downloadUrl: f.driveWebViewLink || null,
         nfseSnapshot: f.kind === 'nfse_invoice' ? f.nfseSnapshot || null : null,
       }));
+
+    // Também inclui documentos vinculados diretamente aos processos do cliente em `public.documents`
+    const lawsuitDocs: typeof folderSharedFiles = [];
+    if (lawsuitIds.length > 0) {
+      const { data: dbLawsuitDocs } = await adminClient
+        .from('documents')
+        .select('id, lawsuit_id, file_name, file_url, file_type, file_size, uploaded_at')
+        .in('lawsuit_id', lawsuitIds);
+
+      const existingNames = new Set(
+        folderSharedFiles.map((x) => (x.originalName || x.standardName || '').trim().toLowerCase())
+      );
+
+      for (const d of dbLawsuitDocs || []) {
+        const fname = String(d.file_name || 'Documento do processo');
+        if (existingNames.has(fname.trim().toLowerCase())) continue;
+        const sizeNum = parseInt(String(d.file_size || '0').replace(/\D/g, ''), 10) || 0;
+        const matchedLs = lawsuits.find((l) => l.id === String(d.lawsuit_id));
+        lawsuitDocs.push({
+          id: `ldoc-${d.id}`,
+          standardName: fname,
+          originalName: fname,
+          sizeKb: sizeNum,
+          checklistItemId: null,
+          uploadedAt: String(d.uploaded_at || ''),
+          kind: 'document',
+          lawsuitNumber: matchedLs?.process_number || null,
+          docTag: 'Autos / Processo',
+          downloadUrl: d.file_url ? String(d.file_url) : null,
+          nfseSnapshot: null,
+        });
+      }
+    }
+
+    const sharedFiles = [...folderSharedFiles, ...lawsuitDocs];
 
     // Documentos já enviados pelo cliente em `documentos_recebidos`
     const { data: uploadedRaw } = await adminClient

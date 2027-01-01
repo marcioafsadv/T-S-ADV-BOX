@@ -1294,6 +1294,31 @@ export default function PastaClienteOrganizer() {
           }
         }
 
+        // Fallback para Supabase Storage quando o Google Drive não está conectado,
+        // garantindo download permanente na Pasta e na Área do Cliente
+        if (!driveMeta.driveWebViewLink && isSupabaseConfigured) {
+          try {
+            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+            const storagePath = `pastas-clientes/${targetFolder.id}/${Date.now()}_${idx}_${safeName}`;
+            const { error: sbUpErr } = await supabase.storage
+              .from('process-documents')
+              .upload(storagePath, file, { upsert: false });
+            if (!sbUpErr) {
+              const { data: pubData } = supabase.storage
+                .from('process-documents')
+                .getPublicUrl(storagePath);
+              if (pubData?.publicUrl) {
+                driveMeta = {
+                  ...driveMeta,
+                  driveWebViewLink: pubData.publicUrl,
+                };
+              }
+            }
+          } catch {
+            // mantém fallback local
+          }
+        }
+
         newFiles.push({
           id: fileId,
           originalName: file.name,
@@ -1301,6 +1326,7 @@ export default function PastaClienteOrganizer() {
           sizeKb: Math.max(1, Math.round(file.size / 1024)),
           checklistItemId,
           uploadedAt: new Date().toISOString(),
+          clientVisible: true,
           ...driveMeta,
         });
       }
@@ -1355,7 +1381,7 @@ export default function PastaClienteOrganizer() {
   const handleToggleFileClientVisibility = (fileId: string) => {
     if (!selectedFolder) return;
     const nextFiles = selectedFolder.files.map((f) =>
-      f.id === fileId ? { ...f, clientVisible: !f.clientVisible } : f
+      f.id === fileId ? { ...f, clientVisible: f.clientVisible === false ? true : false } : f
     );
     persistFolderUpdate({ ...selectedFolder, files: nextFiles });
   };
@@ -3013,7 +3039,7 @@ export default function PastaClienteOrganizer() {
                                               NFS-e Oficial
                                             </span>
                                           )}
-                                          {fileItem.clientVisible && (
+                                          {fileItem.clientVisible !== false && (
                                             <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20">
                                               <ShieldCheck className="h-2.5 w-2.5" />
                                               Área do Cliente
@@ -3079,17 +3105,17 @@ export default function PastaClienteOrganizer() {
                                             type="button"
                                             onClick={() => handleToggleFileClientVisibility(fileItem.id)}
                                             title={
-                                              fileItem.clientVisible
+                                              fileItem.clientVisible !== false
                                                 ? 'Visível na Área do Cliente (clique para tornar interno)'
                                                 : 'Interno do escritório (clique para liberar na Área do Cliente)'
                                             }
                                             className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
-                                              fileItem.clientVisible
+                                              fileItem.clientVisible !== false
                                                 ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30 hover:bg-indigo-500/25'
                                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-indigo-400 hover:text-indigo-600'
                                             }`}
                                           >
-                                            {fileItem.clientVisible ? (
+                                            {fileItem.clientVisible !== false ? (
                                               <>
                                                 <Eye className="h-3 w-3" />
                                                 <span className="hidden md:inline">Portal</span>
