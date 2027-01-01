@@ -915,7 +915,11 @@ export default function PrazoDetailDrawer({
               {dossier.isSettlementPayment && (() => {
                 const claimantMode = isClaimantSettlement(dossier);
                 const feePct = dossier.settlementFeePercent ?? 30;
-                const split = computeSettlementSplit(dossier.settlementAmount, feePct);
+                const split = computeSettlementSplit(dossier.settlementAmount, feePct, {
+                  feeMode: dossier.settlementFeeMode,
+                  fixedFeeRaw: dossier.settlementFixedFeeAmount,
+                  feeLabel: dossier.settlementFeeLabel,
+                });
                 const depositUrl = dossier.settlementDepositReceiptUrl || '';
                 const depositName =
                   dossier.settlementDepositReceiptName || 'comprovante-reclamada.pdf';
@@ -939,6 +943,9 @@ export default function PrazoDetailDrawer({
                   installmentLabel: dossier.settlementInstallment,
                   amountRaw: dossier.settlementAmount,
                   feePercent: feePct,
+                  feeMode: dossier.settlementFeeMode,
+                  fixedFeeRaw: dossier.settlementFixedFeeAmount,
+                  feeLabel: dossier.settlementFeeLabel,
                 });
                 const transferWaUrl = formatWhatsAppUrl(dossier.clientWhatsapp, transferWaMsg);
 

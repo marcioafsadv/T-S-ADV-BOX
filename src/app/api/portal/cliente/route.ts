@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { parseDossier } from '@/lib/deadlineDetails';
+import {
+  computeSettlementSplit,
+  isClaimantSettlement,
+  parseDossier,
+  resolveFulfillment,
+} from '@/lib/deadlineDetails';
 import { parseEntryNfse } from '@/lib/nfse/types';
 import {
   mergeWithOfficeDefaults,
@@ -270,7 +275,7 @@ export async function GET(request: Request) {
       }
     }
 
-    // 4. Próximas Audiências (SOMENTE audiências pendentes dos processos do cliente; sem estratégia/dados internos)
+    // 4. Próximas Audiências (pendentes) + Acordos & Repasses ao Cliente (pendentes e concluídos)
     const hearingsByProcDigits = new Map<
       string,
       Array<{
@@ -286,35 +291,110 @@ export async function GET(request: Request) {
       }>
     >();
 
+    const settlementsByProcDigits = new Map<
+      string,
+      Array<{
+        id: string;
+        titulo: string;
+        data_fatal: string;
+        status: string;
+        installment: string;
+        payerName: string;
+        grossFormatted: string;
+        officeFeeFormatted: string;
+        clientNetFormatted: string;
+        feeMode: 'percentual' | 'valor_fixo';
+        feePercent: number;
+        clientPercent: number;
+        feeLabel: string;
+        depositReceived: boolean;
+        depositReceiptUrl: string | null;
+        depositReceiptName: string;
+        depositDriveFileId: string | null;
+        clientTransferred: boolean;
+        transferReceiptUrl: string | null;
+        transferReceiptName: string;
+        transferDriveFileId: string | null;
+        notes: string;
+      }>
+    >();
+
     if (lawsuitNumbers.length > 0) {
       const { data: prazosData } = await adminClient
         .from('prazos_fatais')
-        .select('id, processo_numero, titulo, data_fatal, horario, status, tipo, observacoes')
-        .eq('status', 'PENDENTE')
-        .order('data_fatal', { ascending: true });
+        .select('id, processo_numero, titulo, data_fatal, horario, status, tipo, protocolo_comprovante_url, observacoes')
+        .neq('status', 'CANCELADO')
+        .order('data_fatal', { ascending: false });
 
       for (const raw of (prazosData || []) as PrazoFatal[]) {
-        if (!isHearingDeadline(raw)) continue;
         const procDigits = String(raw.processo_numero || '').replace(/\D/g, '');
         const matchesProc =
           lawsuitNumbers.includes(raw.processo_numero) ||
           (procDigits.length >= 15 && cleanLawsuitDigits.has(procDigits));
         if (!matchesProc) continue;
 
-        const dossier = parseDossier(raw.observacoes, 'AUDIENCIA');
         const key = procDigits || raw.processo_numero;
-        if (!hearingsByProcDigits.has(key)) hearingsByProcDigits.set(key, []);
-        hearingsByProcDigits.get(key)!.push({
-          id: raw.id,
-          titulo: raw.titulo,
-          data_fatal: raw.data_fatal,
-          horario: raw.horario || null,
-          modality: dossier.modality,
-          meetingLink: dossier.meetingLink || '',
-          meetingId: dossier.meetingId || '',
-          meetingPassword: dossier.meetingPassword || '',
-          locationAddress: dossier.locationAddress || '',
-        });
+
+        if (raw.status === 'PENDENTE' && isHearingDeadline(raw)) {
+          const dossier = parseDossier(raw.observacoes, 'AUDIENCIA');
+          if (!hearingsByProcDigits.has(key)) hearingsByProcDigits.set(key, []);
+          hearingsByProcDigits.get(key)!.push({
+            id: raw.id,
+            titulo: raw.titulo,
+            data_fatal: raw.data_fatal,
+            horario: raw.horario || null,
+            modality: dossier.modality,
+            meetingLink: dossier.meetingLink || '',
+            meetingId: dossier.meetingId || '',
+            meetingPassword: dossier.meetingPassword || '',
+            locationAddress: dossier.locationAddress || '',
+          });
+          continue;
+        }
+
+        const dossier = parseDossier(raw.observacoes, raw.tipo || 'PRAZO');
+        if (dossier.isSettlementPayment && isClaimantSettlement(dossier)) {
+          const split = computeSettlementSplit(
+            dossier.settlementAmount,
+            dossier.settlementFeePercent ?? 30,
+            {
+              feeMode: dossier.settlementFeeMode,
+              fixedFeeRaw: dossier.settlementFixedFeeAmount,
+              feeLabel: dossier.settlementFeeLabel,
+            }
+          );
+          const fulfillment = resolveFulfillment(raw);
+          const depositUrl = dossier.settlementDepositReceiptUrl || null;
+          const transferUrl =
+            dossier.settlementClientTransferReceiptUrl ||
+            (raw.status === 'CONCLUIDO' ? fulfillment?.receiptUrl || null : null);
+
+          if (!settlementsByProcDigits.has(key)) settlementsByProcDigits.set(key, []);
+          settlementsByProcDigits.get(key)!.push({
+            id: raw.id,
+            titulo: raw.titulo,
+            data_fatal: raw.data_fatal,
+            status: raw.status,
+            installment: dossier.settlementInstallment || '',
+            payerName: dossier.settlementBeneficiary || '',
+            grossFormatted: split.grossFormatted,
+            officeFeeFormatted: split.officeFeeFormatted,
+            clientNetFormatted: split.clientNetFormatted,
+            feeMode: split.feeMode,
+            feePercent: split.feePercent,
+            clientPercent: split.clientPercent,
+            feeLabel: split.feeLabel,
+            depositReceived: Boolean(dossier.settlementDepositReceived || depositUrl || raw.status === 'CONCLUIDO'),
+            depositReceiptUrl: depositUrl,
+            depositReceiptName: dossier.settlementDepositReceiptName || 'Comprovante de Depósito',
+            depositDriveFileId: dossier.settlementDepositDriveFileId || null,
+            clientTransferred: Boolean(dossier.settlementClientTransferred || transferUrl || raw.status === 'CONCLUIDO'),
+            transferReceiptUrl: transferUrl,
+            transferReceiptName: dossier.settlementClientTransferReceiptName || 'Comprovante de Repasse',
+            transferDriveFileId: dossier.settlementClientTransferDriveFileId || null,
+            notes: dossier.originNote || '',
+          });
+        }
       }
     }
 
@@ -340,6 +420,7 @@ export async function GET(request: Request) {
         incident_notes: rel?.incident_notes || null,
         timeline: timelineByLawsuit.get(lid) || [],
         hearings: hearingsByProcDigits.get(procDigits) || [],
+        settlements: settlementsByProcDigits.get(procDigits) || [],
       };
     });
 

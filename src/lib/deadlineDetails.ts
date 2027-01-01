@@ -75,21 +75,26 @@ export interface DeadlineDossier {
   clientEmail?: string;
   isSettlementPayment?: boolean;
   settlementSide?: 'reclamada' | 'reclamante';
+  settlementFeeMode?: 'percentual' | 'valor_fixo';
   settlementFeePercent?: number;
+  settlementFixedFeeAmount?: string;
+  settlementFeeLabel?: string;
   settlementAmount?: string;
   settlementBeneficiary?: string;
   settlementInstallment?: string;
   settlementPaymentInfo?: string;
   settlementClientPix?: string;
-  // Duplo comprovante para acordos de Reclamante (Depósito da Reclamada + Repasse ao Cliente)
+  // Duplo comprovante para acordos de Reclamante / Cliente Credor (Depósito da Parte Contrária + Repasse ao Cliente)
   settlementDepositReceived?: boolean;
   settlementDepositReceivedAt?: string;
   settlementDepositReceiptUrl?: string;
   settlementDepositReceiptName?: string;
+  settlementDepositDriveFileId?: string;
   settlementClientTransferred?: boolean;
   settlementClientTransferredAt?: string;
   settlementClientTransferReceiptUrl?: string;
   settlementClientTransferReceiptName?: string;
+  settlementClientTransferDriveFileId?: string;
   settlementFeeLaunched?: boolean;
   notifications?: ClientNotificationLogItem[];
   fulfillment?: DeadlineFulfillmentAudit | null;
@@ -134,7 +139,10 @@ export function createEmptyDossier(tipo: 'PRAZO' | 'AUDIENCIA'): DeadlineDossier
     clientEmail: '',
     isSettlementPayment: false,
     settlementSide: undefined,
+    settlementFeeMode: 'percentual',
     settlementFeePercent: 30,
+    settlementFixedFeeAmount: '',
+    settlementFeeLabel: '',
     settlementAmount: '',
     settlementBeneficiary: '',
     settlementInstallment: '',
@@ -144,10 +152,12 @@ export function createEmptyDossier(tipo: 'PRAZO' | 'AUDIENCIA'): DeadlineDossier
     settlementDepositReceivedAt: '',
     settlementDepositReceiptUrl: '',
     settlementDepositReceiptName: '',
+    settlementDepositDriveFileId: '',
     settlementClientTransferred: false,
     settlementClientTransferredAt: '',
     settlementClientTransferReceiptUrl: '',
     settlementClientTransferReceiptName: '',
+    settlementClientTransferDriveFileId: '',
     settlementFeeLaunched: false,
     notifications: [],
     fulfillment: null,
@@ -495,8 +505,10 @@ export function formatBrlAmount(value: number): string {
 
 export interface SettlementSplitResult {
   gross: number;
+  feeMode: 'percentual' | 'valor_fixo';
   feePercent: number;
   clientPercent: number;
+  feeLabel: string;
   officeFee: number;
   clientNet: number;
   grossFormatted: string;
@@ -506,9 +518,36 @@ export interface SettlementSplitResult {
 
 export function computeSettlementSplit(
   amountRaw?: string | null,
-  feePercentRaw?: number | null
+  feePercentRaw?: number | null,
+  opts?: {
+    feeMode?: 'percentual' | 'valor_fixo';
+    fixedFeeRaw?: string | null;
+    feeLabel?: string | null;
+  }
 ): SettlementSplitResult {
   const gross = Math.max(0, parseBrlAmount(amountRaw));
+  const isFixed = opts?.feeMode === 'valor_fixo';
+
+  if (isFixed) {
+    const rawFixed = Math.max(0, parseBrlAmount(opts?.fixedFeeRaw));
+    const officeFee = Math.round(Math.min(gross > 0 ? gross : rawFixed, rawFixed) * 100) / 100;
+    const clientNet = Math.max(0, Math.round((gross - officeFee) * 100) / 100);
+    const feePercent = gross > 0 ? Math.round((officeFee / gross) * 10000) / 100 : 0;
+    const clientPercent = gross > 0 ? Math.max(0, Math.round((100 - feePercent) * 100) / 100) : 0;
+    return {
+      gross,
+      feeMode: 'valor_fixo',
+      feePercent,
+      clientPercent,
+      feeLabel: String(opts?.feeLabel || '').trim() || 'Honorários Fixos / Tabela OAB',
+      officeFee,
+      clientNet,
+      grossFormatted: formatBrlAmount(gross),
+      officeFeeFormatted: formatBrlAmount(officeFee),
+      clientNetFormatted: formatBrlAmount(clientNet),
+    };
+  }
+
   const feePercent =
     typeof feePercentRaw === 'number' && Number.isFinite(feePercentRaw)
       ? Math.max(0, Math.min(100, feePercentRaw))
@@ -519,8 +558,10 @@ export function computeSettlementSplit(
 
   return {
     gross,
+    feeMode: 'percentual',
     feePercent,
     clientPercent,
+    feeLabel: String(opts?.feeLabel || '').trim() || `Honorários (${feePercent}%)`,
     officeFee,
     clientNet,
     grossFormatted: formatBrlAmount(gross),
@@ -530,7 +571,7 @@ export function computeSettlementSplit(
 }
 
 /**
- * Identifica se o acordo é do lado Reclamante (Reclamada deposita na conta do escritório e repassamos ao cliente).
+ * Identifica se o acordo é do lado Reclamante / Cliente Credor (parte contrária deposita na conta do escritório e repassamos ao cliente).
  * Também reconhece automaticamente acordos já cadastrados cuja conta de recebimento seja da Torres & Silva.
  */
 export function isClaimantSettlement(dossier: DeadlineDossier): boolean {
@@ -552,22 +593,33 @@ export function buildClientTransferWhatsAppMessage(params: {
   installmentLabel?: string;
   amountRaw?: string;
   feePercent?: number;
+  feeMode?: 'percentual' | 'valor_fixo';
+  fixedFeeRaw?: string;
+  feeLabel?: string;
 }): string {
   const firstName = (params.clientName || 'Cliente').split(' ')[0];
-  const split = computeSettlementSplit(params.amountRaw, params.feePercent ?? 30);
-  const parcelaPart = params.installmentLabel ? ` (*Parcela ${params.installmentLabel}*)` : '';
+  const split = computeSettlementSplit(params.amountRaw, params.feePercent ?? 30, {
+    feeMode: params.feeMode,
+    fixedFeeRaw: params.fixedFeeRaw,
+    feeLabel: params.feeLabel,
+  });
+  const parcelaPart = params.installmentLabel ? ` (*${params.installmentLabel}*)` : '';
+  const feeDesc =
+    split.feeMode === 'valor_fixo'
+      ? split.feeLabel
+      : `Honorários advocatícios (${split.feePercent}%)`;
 
   const lines: string[] = [
     `Olá, ${firstName}! Tudo bem?`,
     `Aqui é do escritório *Torres & Silva Advogados*.`,
     ``,
-    `Confirmamos o recebimento do depósito do seu acordo judicial${parcelaPart} — Processo nº ${params.processNumber}:`,
+    `Confirmamos o recebimento do valor do acordo judicial${parcelaPart} — Processo nº ${params.processNumber}:`,
     ``,
-    `• Valor depositado pela empresa: *${split.grossFormatted}*`,
-    `• Honorários advocatícios (${split.feePercent}%): *${split.officeFeeFormatted}*`,
-    `• *Valor líquido repassado a você (${split.clientPercent}%): ${split.clientNetFormatted}*`,
+    `• Valor recebido no acordo: *${split.grossFormatted}*`,
+    `• ${feeDesc}: *${split.officeFeeFormatted}*`,
+    `• *Valor líquido repassado a você: ${split.clientNetFormatted}*`,
     ``,
-    `O repasse já foi realizado na sua conta/PIX. Seguem os comprovantes para sua conferência e total transparência. Qualquer dúvida, estamos à disposição!`,
+    `O repasse já foi realizado na sua conta/PIX. Os comprovantes também estão disponíveis na sua Área do Cliente para conferência e total transparência. Qualquer dúvida, estamos à disposição!`,
   ];
   return lines.join('\n');
 }

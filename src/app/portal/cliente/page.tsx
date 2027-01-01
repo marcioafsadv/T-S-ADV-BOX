@@ -37,6 +37,7 @@ import {
   ChevronUp,
   Eye,
   Download,
+  Handshake,
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
@@ -50,6 +51,31 @@ import {
   formatCentsBRL,
 } from '@/lib/trabalhista/calculatorEngine';
 import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
+
+interface PortalSettlementItem {
+  id: string;
+  titulo: string;
+  data_fatal: string;
+  status: string;
+  installment: string;
+  payerName: string;
+  grossFormatted: string;
+  officeFeeFormatted: string;
+  clientNetFormatted: string;
+  feeMode: 'percentual' | 'valor_fixo';
+  feePercent: number;
+  clientPercent: number;
+  feeLabel: string;
+  depositReceived: boolean;
+  depositReceiptUrl: string | null;
+  depositReceiptName: string;
+  depositDriveFileId: string | null;
+  clientTransferred: boolean;
+  transferReceiptUrl: string | null;
+  transferReceiptName: string;
+  transferDriveFileId: string | null;
+  notes: string;
+}
 
 interface PortalLawsuit {
   id: string;
@@ -67,6 +93,7 @@ interface PortalLawsuit {
   is_secret?: boolean;
   incident_notes?: string | null;
   documents?: PortalSharedFile[];
+  settlements?: PortalSettlementItem[];
   timeline: Array<{
     id: string;
     title: string;
@@ -285,6 +312,31 @@ export default function ClientPortalPage() {
 
   const closeDocPreview = () => {
     setDocPreview(null);
+  };
+
+  const handleOpenDirectReceiptUrl = (title: string, rawUrl: string) => {
+    const driveMatch = rawUrl.match(/drive\.google\.com\/file\/d\/([^/]+)/i);
+    if (driveMatch?.[1]) {
+      const fid = driveMatch[1];
+      setDocPreview({
+        title,
+        previewUrl: `https://drive.google.com/file/d/${fid}/preview`,
+        openUrl: `https://drive.google.com/file/d/${fid}/view`,
+        downloadUrl: `https://drive.google.com/uc?export=download&id=${fid}`,
+        isImage: false,
+        downloadName: title,
+      });
+      return;
+    }
+    const isImageFile = /\.(png|jpe?g|webp|gif)(\?|$)/i.test(rawUrl) || /\.(png|jpe?g|webp|gif)$/i.test(title);
+    setDocPreview({
+      title,
+      previewUrl: rawUrl,
+      openUrl: rawUrl,
+      downloadUrl: rawUrl,
+      isImage: isImageFile,
+      downloadName: title,
+    });
   };
 
   const handleOpenPortalDocument = async (doc: PortalSharedFile) => {
@@ -1074,6 +1126,90 @@ export default function ClientPortalPage() {
                                       </p>
                                     )}
 
+                                    {/* Acordos & Prestação de Contas vinculados a este incidente */}
+                                    {Array.isArray(inc.settlements) && inc.settlements.length > 0 && (
+                                      <div className="pt-2 space-y-2">
+                                        <span className="block text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                                          Acordos &amp; Prestação de Contas ({inc.settlements.length})
+                                        </span>
+                                        {inc.settlements.map((st) => (
+                                          <div
+                                            key={st.id}
+                                            className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 space-y-2"
+                                          >
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                                {st.titulo}
+                                              </span>
+                                              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                                {parseLocalDate(st.data_fatal).toLocaleDateString('pt-BR')}
+                                              </span>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                                              <div className="p-2 rounded-lg bg-white dark:bg-[#161a24] border border-slate-200/70 dark:border-slate-800">
+                                                <span className="block text-[9px] uppercase font-bold text-slate-400">
+                                                  Valor Recebido
+                                                </span>
+                                                <span className="font-extrabold text-slate-900 dark:text-white">
+                                                  {st.grossFormatted}
+                                                </span>
+                                              </div>
+                                              <div className="p-2 rounded-lg bg-white dark:bg-[#161a24] border border-emerald-500/30">
+                                                <span className="block text-[9px] uppercase font-bold text-emerald-600 dark:text-emerald-400">
+                                                  Repasse ao Cliente
+                                                </span>
+                                                <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                                                  {st.clientNetFormatted}
+                                                </span>
+                                              </div>
+                                              <div className="p-2 rounded-lg bg-white dark:bg-[#161a24] border border-[#b8975a]/35">
+                                                <span className="block text-[9px] uppercase font-bold text-[#8c6b39] dark:text-[#e2c690] truncate" title={st.feeLabel}>
+                                                  {st.feeLabel}
+                                                </span>
+                                                <span className="font-extrabold text-[#8c6b39] dark:text-[#e2c690]">
+                                                  {st.officeFeeFormatted}
+                                                </span>
+                                              </div>
+                                            </div>
+                                            {(st.depositReceiptUrl || st.transferReceiptUrl) && (
+                                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                                {st.depositReceiptUrl && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleOpenDirectReceiptUrl(
+                                                        st.depositReceiptName,
+                                                        st.depositReceiptUrl!
+                                                      )
+                                                    }
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                                                  >
+                                                    <Eye className="h-3 w-3 text-[#b8975a]" />
+                                                    <span>Comprovante Depósito</span>
+                                                  </button>
+                                                )}
+                                                {st.transferReceiptUrl && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleOpenDirectReceiptUrl(
+                                                        st.transferReceiptName,
+                                                        st.transferReceiptUrl!
+                                                      )
+                                                    }
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold cursor-pointer"
+                                                  >
+                                                    <Eye className="h-3 w-3" />
+                                                    <span>Comprovante Repasse</span>
+                                                  </button>
+                                                )}
+                                              </div>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
                                     {/* Documentos do GED vinculados a este incidente */}
                                     {Array.isArray(inc.documents) && inc.documents.length > 0 && (
                                       <div className="pt-2 space-y-1.5">
@@ -1189,6 +1325,125 @@ export default function ClientPortalPage() {
                               </div>
                             );
                           })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Acordos & Prestação de Contas vinculados diretamente a esta ação */}
+                    {Array.isArray(selectedLawsuit.settlements) && selectedLawsuit.settlements.length > 0 && (
+                      <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-emerald-500/35 shadow-xs space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                            <Handshake className="h-3.5 w-3.5" />
+                            <span>
+                              Acordos &amp; Prestação de Contas ({selectedLawsuit.settlements.length})
+                            </span>
+                          </h3>
+                          <span className="text-[10px] text-slate-400">
+                            Transparência de recebimentos, honorários e repasses
+                          </span>
+                        </div>
+
+                        <div className="space-y-3">
+                          {selectedLawsuit.settlements.map((st) => (
+                            <div
+                              key={st.id}
+                              className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/15 border border-emerald-200/80 dark:border-emerald-900/50 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <span className="text-xs font-extrabold text-slate-900 dark:text-white block">
+                                    {st.titulo}
+                                  </span>
+                                  {st.payerName && (
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      Origem: {st.payerName}
+                                      {st.installment ? ` • ${st.installment}` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                                      st.status === 'CONCLUIDO'
+                                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {st.status === 'CONCLUIDO' ? 'Repasse Concluído' : 'Previsto / Em Acompanhamento'}
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                    {parseLocalDate(st.data_fatal).toLocaleDateString('pt-BR')}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div className="p-3 rounded-xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800">
+                                  <span className="block text-[9px] font-extrabold uppercase tracking-wider text-slate-400">
+                                    Valor Recebido (Acordo)
+                                  </span>
+                                  <span className="block text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
+                                    {st.grossFormatted}
+                                  </span>
+                                </div>
+                                <div className="p-3 rounded-xl bg-white dark:bg-[#161a24] border border-emerald-500/30">
+                                  <span className="block text-[9px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                                    Repasse Líquido ao Cliente
+                                  </span>
+                                  <span className="block text-sm font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                                    {st.clientNetFormatted}
+                                  </span>
+                                </div>
+                                <div className="p-3 rounded-xl bg-white dark:bg-[#161a24] border border-[#b8975a]/35">
+                                  <span
+                                    className="block text-[9px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690] truncate"
+                                    title={st.feeLabel}
+                                  >
+                                    {st.feeLabel}
+                                  </span>
+                                  <span className="block text-sm font-extrabold text-[#8c6b39] dark:text-[#e2c690] mt-0.5">
+                                    {st.officeFeeFormatted}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {(st.depositReceiptUrl || st.transferReceiptUrl) && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {st.depositReceiptUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenDirectReceiptUrl(
+                                          st.depositReceiptName,
+                                          st.depositReceiptUrl!
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                                    >
+                                      <Eye className="h-3.5 w-3.5 text-[#b8975a]" />
+                                      <span>Comprovante Depósito</span>
+                                    </button>
+                                  )}
+                                  {st.transferReceiptUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenDirectReceiptUrl(
+                                          st.transferReceiptName,
+                                          st.transferReceiptUrl!
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-xs font-bold cursor-pointer"
+                                    >
+                                      <Eye className="h-3.5 w-3.5" />
+                                      <span>Comprovante Repasse</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}

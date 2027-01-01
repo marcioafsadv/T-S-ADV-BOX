@@ -639,7 +639,12 @@ export default function PrazosPanel({
             {dossier.isSettlementPayment && isClaimantSettlement(dossier) && (() => {
               const split = computeSettlementSplit(
                 dossier.settlementAmount,
-                dossier.settlementFeePercent ?? 30
+                dossier.settlementFeePercent ?? 30,
+                {
+                  feeMode: dossier.settlementFeeMode,
+                  fixedFeeRaw: dossier.settlementFixedFeeAmount,
+                  feeLabel: dossier.settlementFeeLabel,
+                }
               );
               const depositUrl = dossier.settlementDepositReceiptUrl || '';
               const transferUrl =

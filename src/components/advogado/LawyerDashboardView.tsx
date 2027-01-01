@@ -39,7 +39,8 @@ import {
   FileDown,
   Calculator,
   GitBranch,
-  Lock
+  Lock,
+  Handshake
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
@@ -47,6 +48,7 @@ import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import LawsuitCalculationsPanel from '@/components/advogado/LawsuitCalculationsPanel';
 import LawsuitIncidentsPanel from '@/components/advogado/LawsuitIncidentsPanel';
+import LawsuitSettlementForm from '@/components/advogado/LawsuitSettlementForm';
 import {
   getEffectiveLawsuitStatus,
   getLawsuitStatusBadgeStyle,
@@ -271,6 +273,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
   const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'incidentes' | 'documentos' | 'calculos' | 'prazos' | 'tarefas' | 'historico'>('resumo');
+  const [drawerPrazoMode, setDrawerPrazoMode] = useState<'prazo' | 'acordo'>('prazo');
   const [drawerDeadlines, setDrawerDeadlines] = useState<any[]>([]);
   const [drawerTasks, setDrawerTasks] = useState<any[]>([]);
   const [drawerEvents, setDrawerEvents] = useState<any[]>([]);
@@ -1246,7 +1249,11 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         }
 
         // Lança automaticamente a cota de honorários do escritório (30%) em Controle de Honorários
-        const split = computeSettlementSplit(existingDossier.settlementAmount, appliedFeePercent);
+        const split = computeSettlementSplit(existingDossier.settlementAmount, appliedFeePercent, {
+          feeMode: existingDossier.settlementFeeMode,
+          fixedFeeRaw: existingDossier.settlementFixedFeeAmount,
+          feeLabel: existingDossier.settlementFeeLabel,
+        });
         if (launchOfficeFeeInFinancials && !nextFeeLaunched && split.officeFee > 0) {
           const todayDateKey = toDateKey(new Date());
           const clientLabel =
@@ -5566,7 +5573,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         const isClaimantAcordo = isClaimantSettlement(completeDossier);
         const completeSplit = computeSettlementSplit(
           completeDossier.settlementAmount,
-          Number(completeFeePercent) || completeDossier.settlementFeePercent || 30
+          Number(completeFeePercent) || completeDossier.settlementFeePercent || 30,
+          {
+            feeMode: completeDossier.settlementFeeMode,
+            fixedFeeRaw: completeDossier.settlementFixedFeeAmount,
+            feeLabel: completeDossier.settlementFeeLabel,
+          }
         );
         const existingDepositName = completeDossier.settlementDepositReceiptName || '';
         const existingTransferName = completeDossier.settlementClientTransferReceiptName || '';
@@ -6620,7 +6632,53 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
 
                     return (
                     <div className="space-y-4">
-                      {/* Form de adicionar prazo (já sincroniza com Prazos & Audiências) */}
+                      {/* Seletor rápido: Prazo / Audiência vs Acordo & Repasse ao Cliente */}
+                      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                        <button
+                          type="button"
+                          onClick={() => setDrawerPrazoMode('prazo')}
+                          className={`flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                            drawerPrazoMode === 'prazo'
+                              ? 'bg-[#0f172a] dark:bg-[#b8975a] text-[#e2c690] dark:text-[#111111] shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Calendar className="h-3.5 w-3.5" />
+                          <span>+ Prazo / Audiência</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerPrazoMode('acordo')}
+                          className={`flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                            drawerPrazoMode === 'acordo'
+                              ? 'bg-[#0f172a] dark:bg-[#b8975a] text-[#e2c690] dark:text-[#111111] shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Handshake className="h-3.5 w-3.5" />
+                          <span>Acordo, Honorários &amp; Repasse</span>
+                        </button>
+                      </div>
+
+                      {drawerPrazoMode === 'acordo' ? (
+                        <LawsuitSettlementForm
+                          key={`settlement-${selectedLawsuitForDetail.id}`}
+                          lawsuit={selectedLawsuitForDetail}
+                          lawyerName={lawyerName}
+                          lawyerEmail={lawyerEmail}
+                          onSaved={async () => {
+                            if (isSupabaseConfigured) {
+                              const { data: freshPrazos } = await supabase
+                                .from('prazos_fatais')
+                                .select('*')
+                                .order('data_fatal', { ascending: true });
+                              if (freshPrazos) setDeadlines(freshPrazos as PrazoFatal[]);
+                            }
+                            await fetchDrawerData(selectedLawsuitForDetail.id);
+                          }}
+                        />
+                      ) : (
+                      /* Form de adicionar prazo (já sincroniza com Prazos & Audiências) */
                       <form onSubmit={handleAddDrawerDeadline} className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h5 className="text-xs font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">Adicionar Novo Prazo</h5>
@@ -6748,6 +6806,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                           </div>
                         </div>
                       </form>
+                      )}
 
                       {/* Lista unificada de prazos do processo */}
                       <div className="space-y-2.5">
@@ -7405,7 +7464,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           if (isClaimantSettlement(dossier)) {
             const split = computeSettlementSplit(
               dossier.settlementAmount,
-              dossier.settlementFeePercent ?? 30
+              dossier.settlementFeePercent ?? 30,
+              {
+                feeMode: dossier.settlementFeeMode,
+                fixedFeeRaw: dossier.settlementFixedFeeAmount,
+                feeLabel: dossier.settlementFeeLabel,
+              }
             );
             defaultSubject = `Prestação de Repasse de Acordo (${dossier.settlementInstallment ? `Parcela ${dossier.settlementInstallment}` : dateBr} — ${split.clientNetFormatted}) — Torres & Silva Advogados`;
             defaultMessage = buildClientTransferWhatsAppMessage({
