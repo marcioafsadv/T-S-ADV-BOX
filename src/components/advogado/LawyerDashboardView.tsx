@@ -36,12 +36,14 @@ import {
   Image as ImageIcon,
   Banknote,
   FileSpreadsheet,
-  FileDown
+  FileDown,
+  Calculator
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
 import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
+import LawsuitCalculationsPanel from '@/components/advogado/LawsuitCalculationsPanel';
 import ClientNotifyModal, { type ClientNotifyModalData } from '@/components/advogado/ClientNotifyModal';
 import BatchLawsuitMigrationModal from '@/components/advogado/BatchLawsuitMigrationModal';
 import { addBusinessDays, parseLocalDate, toDateKey } from '@/lib/businessDays';
@@ -245,7 +247,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   // Estados do Drawer Lateral de Detalhes do Processo
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
-  const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'documentos' | 'prazos' | 'tarefas' | 'historico'>('resumo');
+  const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'documentos' | 'calculos' | 'prazos' | 'tarefas' | 'historico'>('resumo');
   const [drawerDeadlines, setDrawerDeadlines] = useState<any[]>([]);
   const [drawerTasks, setDrawerTasks] = useState<any[]>([]);
   const [drawerEvents, setDrawerEvents] = useState<any[]>([]);
@@ -5748,6 +5750,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         const detailTabs = [
           { id: 'resumo' as const, label: 'Resumo', icon: Scale, count: null as number | null },
           { id: 'documentos' as const, label: 'GED / Docs', icon: FolderOpen, count: null as number | null },
+          { id: 'calculos' as const, label: 'Cálculos', icon: Calculator, count: null as number | null },
           { id: 'prazos' as const, label: 'Prazos', icon: Calendar, count: syncedPrazosCount > 0 ? syncedPrazosCount : null },
           { id: 'tarefas' as const, label: 'Tarefas', icon: CheckCircle2, count: pendingTasksCount > 0 ? pendingTasksCount : null },
           { id: 'historico' as const, label: 'Andamentos', icon: Clock, count: drawerEvents.length > 0 ? drawerEvents.length : null },
@@ -5986,6 +5989,11 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                   {/* TAB 1B: GED / DOCUMENTOS DO PROCESSO */}
                   {detailActiveTab === 'documentos' && (
                     <LawsuitDocumentsPanel lawsuit={selectedLawsuitForDetail} />
+                  )}
+
+                  {/* TAB 1C: CÁLCULOS TRABALHISTAS (PJe-Calc) */}
+                  {detailActiveTab === 'calculos' && (
+                    <LawsuitCalculationsPanel lawsuit={selectedLawsuitForDetail} />
                   )}
 
                   {/* TAB 2: PRAZOS E INTIMAÇÕES (SINCRONIZADA COM PRAZOS & AUDIÊNCIAS) */}

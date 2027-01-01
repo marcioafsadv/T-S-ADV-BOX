@@ -400,6 +400,27 @@ export async function GET(request: Request) {
 
     const sharedFiles = [...folderSharedFiles, ...lawsuitDocs];
 
+    // Cálculos Trabalhistas (PJe-Calc) salvos na Pasta do Cliente (visíveis ao cliente, salvo se ocultados manualmente)
+    const calculations = folderFiles
+      .filter(
+        (f) =>
+          f.kind === 'clt_calculation' &&
+          Boolean(f.calculationSnapshot) &&
+          f.clientVisible !== false
+      )
+      .map((f) => {
+        const snap = f.calculationSnapshot as Record<string, unknown>;
+        return {
+          ...snap,
+          fileId: f.id,
+        };
+      })
+      .sort((a, b) =>
+        String((b as { savedAt?: string }).savedAt || '').localeCompare(
+          String((a as { savedAt?: string }).savedAt || '')
+        )
+      );
+
     // Documentos já enviados pelo cliente em `documentos_recebidos`
     const { data: uploadedRaw } = await adminClient
       .from('documentos_recebidos')
@@ -500,6 +521,7 @@ export async function GET(request: Request) {
             sharedFiles: [],
           },
       clientUploads,
+      calculations,
       financials: clientFinancials,
     });
   } catch (err: unknown) {

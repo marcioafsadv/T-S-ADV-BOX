@@ -29,12 +29,20 @@ import {
   Landmark,
   Search,
   RefreshCw,
+  Calculator,
+  X,
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays';
 import { openDanfsePrintWindow } from '@/lib/nfse/danfseReport';
 import type { IssuedNfseRecord } from '@/lib/nfse/types';
+import type { SavedTrabalhistaCalculation } from '@/lib/trabalhista/calculationHistory';
+import {
+  calculateTrabalhistaLiquidation,
+  formatCentsBRL,
+} from '@/lib/trabalhista/calculatorEngine';
+import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
 
 interface PortalLawsuit {
   id: string;
@@ -142,6 +150,7 @@ interface PortalPayload {
     sharedFiles: PortalSharedFile[];
   };
   clientUploads: PortalUploadItem[];
+  calculations?: SavedTrabalhistaCalculation[];
   financials: PortalFinancialItem[];
 }
 
@@ -167,6 +176,7 @@ export default function ClientPortalPage() {
   const [selectedLawsuitId, setSelectedLawsuitId] = useState<string>('');
   const [timelineSearch, setTimelineSearch] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [pjePreview, setPjePreview] = useState<{ title: string; html: string } | null>(null);
 
   // Upload de documento pelo cliente
   const [uploading, setUploading] = useState(false);
@@ -247,6 +257,42 @@ export default function ClientPortalPage() {
       await supabase.auth.signOut().catch(() => {});
     }
     router.push('/');
+  };
+
+  const handleOpenCalcPreview = (calc: SavedTrabalhistaCalculation) => {
+    if (!calc?.form) return;
+    const res = calculateTrabalhistaLiquidation(calc.form);
+    const html = buildPjeCalcPrintableHtml(calc.form, res, calc.auditLog);
+    setPjePreview({ title: calc.title || 'Planilha PJe-Calc', html });
+  };
+
+  const handlePrintPjeHtml = (html: string) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      return;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (document.body.contains(iframe)) document.body.removeChild(iframe);
+        }, 2000);
+      }
+    }, 350);
   };
 
   const handleUploadFile = async (
@@ -872,6 +918,82 @@ export default function ClientPortalPage() {
                       </div>
                     )}
 
+                    {/* Cálculos Trabalhistas (PJe-Calc) vinculados ao processo */}
+                    {(() => {
+                      const allCalcs = portal.calculations || [];
+                      if (allCalcs.length === 0) return null;
+                      const procDigits = (selectedLawsuit.process_number || '').replace(/\D/g, '');
+                      const matchedCalcs =
+                        portal.lawsuits.length === 1
+                          ? allCalcs
+                          : allCalcs.filter((c) => {
+                              const cDigits = (
+                                c.dadosProcessuais?.numeroProcesso ||
+                                c.title ||
+                                ''
+                              ).replace(/\D/g, '');
+                              return (
+                                !cDigits ||
+                                (procDigits.length >= 15 && cDigits.includes(procDigits))
+                              );
+                            });
+                      if (matchedCalcs.length === 0) return null;
+
+                      return (
+                        <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-[#b8975a]/40 shadow-xs space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                              <Calculator className="h-3.5 w-3.5" />
+                              Cálculos Trabalhistas — Planilha PJe-Calc ({matchedCalcs.length})
+                            </h3>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            {matchedCalcs.map((calc) => (
+                              <div
+                                key={calc.id}
+                                className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              >
+                                <div className="space-y-1 min-w-0">
+                                  <span className="block text-xs font-bold text-slate-900 dark:text-white break-words">
+                                    {calc.title}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                                    <span className="text-slate-600 dark:text-slate-300">
+                                      Bruto:{' '}
+                                      <strong>
+                                        {formatCentsBRL(calc.summary.brutoReclamanteCents)}
+                                      </strong>
+                                    </span>
+                                    <span className="text-emerald-700 dark:text-emerald-400">
+                                      Líquido:{' '}
+                                      <strong>
+                                        {formatCentsBRL(calc.summary.liquidoReclamanteCents)}
+                                      </strong>
+                                    </span>
+                                    <span className="text-slate-900 dark:text-white">
+                                      Total Reclamado:{' '}
+                                      <strong>
+                                        {formatCentsBRL(calc.summary.totalDevidoReclamadoCents)}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenCalcPreview(calc)}
+                                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-xs font-bold shrink-0 cursor-pointer"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  <span>Ver Planilha PJe-Calc</span>
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     {/* Linha do Tempo / Andamentos */}
                     <div className="bg-white dark:bg-[#161a24] p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -1213,6 +1335,58 @@ export default function ClientPortalPage() {
                   )}
                 </div>
 
+                {/* Cálculos Trabalhistas (PJe-Calc) na Pasta do Cliente */}
+                {(portal.calculations || []).length > 0 && (
+                  <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-[#b8975a]/40 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                        <Calculator className="h-3.5 w-3.5" />
+                        Cálculos &amp; Planilhas PJe-Calc ({(portal.calculations || []).length})
+                      </h3>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {(portal.calculations || []).map((calc) => (
+                        <div
+                          key={calc.id}
+                          className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <span className="block text-xs font-bold text-slate-900 dark:text-white break-words">
+                              {calc.title}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                              <span className="text-slate-600 dark:text-slate-300">
+                                Bruto:{' '}
+                                <strong>{formatCentsBRL(calc.summary.brutoReclamanteCents)}</strong>
+                              </span>
+                              <span className="text-emerald-700 dark:text-emerald-400">
+                                Líquido:{' '}
+                                <strong>{formatCentsBRL(calc.summary.liquidoReclamanteCents)}</strong>
+                              </span>
+                              <span className="text-slate-900 dark:text-white">
+                                Total Reclamado:{' '}
+                                <strong>
+                                  {formatCentsBRL(calc.summary.totalDevidoReclamadoCents)}
+                                </strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCalcPreview(calc)}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-xs font-bold shrink-0 cursor-pointer"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span>Ver Planilha</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Envios realizados pelo cliente via Portal */}
                 {portal.clientUploads.length > 0 && (
                   <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
@@ -1469,6 +1643,44 @@ export default function ClientPortalPage() {
       <footer className="py-5 text-center text-[11px] text-slate-400 border-t border-slate-200/70 dark:border-slate-800/80">
         {portal.office.office_name} • Portal do Cliente protegido pela LGPD
       </footer>
+
+      {/* Modal: Visualização & Impressão da Planilha PJe-Calc */}
+      {pjePreview && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-[80] flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white dark:bg-[#13161e] rounded-2xl w-full max-w-6xl h-[90vh] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
+              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2 truncate">
+                <Printer className="h-4 w-4 text-[#b8975a] shrink-0" />
+                <span className="truncate">{pjePreview.title}</span>
+              </h3>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handlePrintPjeHtml(pjePreview.html)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Imprimir / Salvar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPjePreview(null)}
+                  className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-200 dark:bg-slate-950 p-3 overflow-hidden">
+              <iframe
+                title="Planilha PJe-Calc"
+                srcDoc={pjePreview.html}
+                className="w-full h-full rounded-xl bg-white shadow-lg border border-slate-300"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
