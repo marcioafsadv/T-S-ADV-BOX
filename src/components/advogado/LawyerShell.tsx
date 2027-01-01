@@ -199,6 +199,7 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
   const [officeLogoUrl, setOfficeLogoUrl] = useState('/logo-torres-silva.jpg');
   const [officeName, setOfficeName] = useState('Torres & Silva');
   const [appearance, setAppearance] = useState<AppearanceSettings>(DEFAULT_APPEARANCE);
+  const [blockedAsClient, setBlockedAsClient] = useState(false);
 
   // Auto-recuperação quando um novo deploy na Vercel invalida chunks antigos em abas já abertas
   useEffect(() => {
@@ -303,9 +304,16 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
 
         const { data: dbUser } = await supabase
           .from('users')
-          .select('full_name, email')
+          .select('full_name, email, role')
           .eq('id', user.id)
-          .single();
+          .maybeSingle();
+
+        const resolvedRole = String(dbUser?.role || user.user_metadata?.role || 'lawyer');
+        if (resolvedRole === 'client') {
+          setBlockedAsClient(true);
+          router.replace('/portal/cliente');
+          return;
+        }
 
         if (dbUser) {
           setLawyerName(dbUser.full_name || 'Dr. Advogado');
@@ -333,7 +341,7 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener('ts-user-profile-updated', onUserProfileUpdated);
     };
-  }, []);
+  }, [router]);
 
   const handleSignOut = async () => {
     if (isSupabaseConfigured) {
@@ -503,6 +511,14 @@ export default function LawyerShell({ children }: { children: ReactNode }) {
 
   const isCurrentlyDark = resolveEffectiveDark(appearance.mode);
   const isCollapsed = !!appearance.sidebarCollapsed;
+
+  if (blockedAsClient) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-[#070c14] flex items-center justify-center text-sm text-slate-500">
+        Redirecionando para a Área do Cliente...
+      </div>
+    );
+  }
 
   return (
     <EmailSyncProvider>

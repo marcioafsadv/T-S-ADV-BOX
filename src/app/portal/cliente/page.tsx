@@ -1,419 +1,1432 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { 
-  FileText, 
-  Upload, 
-  Download, 
-  CheckCircle2, 
-  Clock, 
-  ArrowLeft, 
-  LogOut, 
-  ShieldCheck, 
+import Link from 'next/link';
+import {
+  Scale,
+  FolderOpen,
+  Wallet,
+  LogOut,
+  ShieldCheck,
   Loader2,
+  Copy,
+  Check,
+  Clock,
+  CheckCircle2,
+  Upload,
+  FileText,
+  ExternalLink,
+  Video,
+  MapPin,
   Calendar,
-  AlertCircle
+  MessageCircle,
+  Receipt,
+  Printer,
+  AlertCircle,
+  ArrowLeft,
+  CheckSquare,
+  Landmark,
 } from 'lucide-react';
-import { mockLawsuits, mockDocuments, mockTimelineEvents, Document } from '@/lib/mockData';
 import Logo from '@/components/Logo';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
+import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays';
+import { openDanfsePrintWindow } from '@/lib/nfse/danfseReport';
+import type { IssuedNfseRecord } from '@/lib/nfse/types';
 
-export default function ClientPortal() {
+interface PortalLawsuit {
+  id: string;
+  process_number: string;
+  court: string;
+  comarca: string;
+  lawsuit_class: string;
+  status: string;
+  value_of_cause: string | null;
+  distribution_date: string | null;
+  active_parties: string | null;
+  passive_parties: string | null;
+  timeline: Array<{
+    id: string;
+    title: string;
+    description_leiga: string;
+    event_date: string;
+    status: string;
+  }>;
+  hearings: Array<{
+    id: string;
+    titulo: string;
+    data_fatal: string;
+    horario: string | null;
+    modality: 'telepresencial' | 'presencial';
+    meetingLink: string;
+    meetingId: string;
+    meetingPassword: string;
+    locationAddress: string;
+  }>;
+}
+
+interface PortalSharedFile {
+  id: string;
+  standardName: string;
+  originalName: string;
+  sizeKb: number;
+  checklistItemId: string | null;
+  uploadedAt: string;
+  kind: string;
+  lawsuitNumber: string | null;
+  docTag: string | null;
+  downloadUrl: string | null;
+  nfseSnapshot: IssuedNfseRecord | null;
+}
+
+interface PortalChecklistItem {
+  id: string;
+  label: string;
+  required: boolean;
+  checked: boolean;
+}
+
+interface PortalUploadItem {
+  id: string;
+  documento_tipo: string;
+  arquivo_url: string;
+  tamanho_kb: number;
+  status_validacao: string;
+  created_at: string;
+}
+
+interface PortalFinancialItem {
+  id: string;
+  description: string;
+  process_number: string;
+  entry_type: string;
+  amount: number;
+  due_date: string;
+  paid_at: string | null;
+  status: 'pago' | 'pendente';
+  installment_label: string;
+  nfse: IssuedNfseRecord | null;
+}
+
+interface PortalPayload {
+  role: string;
+  client: {
+    userId: string;
+    clientId: string | null;
+    fullName: string;
+    email: string;
+    phone: string;
+    cpfCnpj: string;
+    clientType: 'individual' | 'corporate';
+    lgpdConsent: boolean;
+  };
+  office: {
+    office_name: string;
+    phone: string;
+    email: string;
+    website: string;
+    logo_url: string;
+    pix_key: string;
+    bank_name: string;
+    bank_agency: string;
+    bank_account: string;
+    cnpj: string;
+  };
+  lawsuits: PortalLawsuit[];
+  folder: {
+    id: string | null;
+    case_type: string;
+    checklist: PortalChecklistItem[];
+    sharedFiles: PortalSharedFile[];
+  };
+  clientUploads: PortalUploadItem[];
+  financials: PortalFinancialItem[];
+}
+
+type PortalTab = 'processos' | 'pasta' | 'honorarios';
+
+const FEE_TYPE_LABELS: Record<string, string> = {
+  entrada: 'Entrada',
+  parcela: 'Parcela',
+  exito: 'Êxito',
+  alvara: 'Alvará (MLE)',
+};
+
+function formatCurrency(val: number): string {
+  return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+export default function ClientPortalPage() {
   const router = useRouter();
-  const [clientName, setClientName] = useState('Roberto Albuquerque');
-  const [lawsuit, setLawsuit] = useState<any>(mockLawsuits[0]);
-  const [timelineEvents, setTimelineEvents] = useState<any[]>(mockTimelineEvents);
-  const [documents, setDocuments] = useState<Document[]>(mockDocuments);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadSuccess, setUploadSuccess] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [portal, setPortal] = useState<PortalPayload | null>(null);
+  const [activeTab, setActiveTab] = useState<PortalTab>('processos');
+  const [selectedLawsuitId, setSelectedLawsuitId] = useState<string>('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Upload de documento pelo cliente
+  const [uploading, setUploading] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState('');
+  const [uploadError, setUploadError] = useState('');
+  const [pendingUploadTarget, setPendingUploadTarget] = useState<{
+    checklistItemId: string | null;
+    docLabel: string;
+  }>({ checklistItemId: null, docLabel: '' });
+  const checklistFileInputRef = useRef<HTMLInputElement | null>(null);
+  const generalFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const todayKey = useMemo(() => toDateKey(new Date()), []);
+
+  const fetchPortalData = useCallback(async (showSpinner = true) => {
+    if (!isSupabaseConfigured) {
+      setErrorMsg('O portal do cliente requer conexão ativa com o servidor.');
+      setLoading(false);
+      return;
+    }
+
+    if (showSpinner) {
+      setLoading(true);
+      setErrorMsg('');
+    }
+    try {
+      const { data: sessionRes } = await supabase.auth.getSession();
+      const token = sessionRes.session?.access_token;
+      if (!token) {
+        router.replace('/');
+        return;
+      }
+
+      const res = await fetch('/api/portal/cliente', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        router.replace('/');
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || 'Não foi possível carregar os dados do seu portal.');
+      }
+
+      const payload = data as PortalPayload;
+      setPortal(payload);
+      if (payload.lawsuits.length > 0) {
+        setSelectedLawsuitId((prev) =>
+          payload.lawsuits.some((l) => l.id === prev) ? prev : payload.lawsuits[0].id
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [router]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    const timer = setTimeout(() => {
+      void fetchPortalData(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [fetchPortalData]);
 
-    const fetchClientData = async () => {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return;
-        
-        // Busca o nome real do usuário da tabela public.users
-        const { data: dbUser } = await supabase
-          .from('users')
-          .select('full_name')
-          .eq('id', user.id)
-          .single();
+  const copyText = (key: string, value: string) => {
+    if (!value) return;
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
 
-        if (dbUser) {
-          setClientName(dbUser.full_name || 'Cliente');
-        } else {
-          setClientName(user.user_metadata?.full_name || user.email?.split('@')[0] || 'Cliente');
-        }
-
-        const { data: clientData } = await supabase
-          .from('clients')
-          .select('id')
-          .eq('user_id', user.id)
-          .single();
-        
-        if (!clientData) return;
-
-        const { data: lawsuitsData } = await supabase
-          .from('lawsuits')
-          .select('*')
-          .eq('client_id', clientData.id);
-
-        if (lawsuitsData && lawsuitsData.length > 0) {
-          const primaryLawsuit = lawsuitsData[0];
-          setLawsuit({
-            id: primaryLawsuit.id,
-            processNumber: primaryLawsuit.process_number,
-            court: primaryLawsuit.court,
-            comarca: primaryLawsuit.comarca,
-            lawsuitClass: primaryLawsuit.lawsuit_class,
-            status: primaryLawsuit.status,
-          });
-
-          // Buscar Linha do Tempo
-          const { data: timelineData } = await supabase
-            .from('timeline_events')
-            .select('*')
-            .eq('lawsuit_id', primaryLawsuit.id);
-          
-          if (timelineData && timelineData.length > 0) {
-            setTimelineEvents(timelineData.map((e: any) => ({
-              id: e.id,
-              lawsuitId: e.lawsuit_id,
-              title: e.title,
-              descriptionLeiga: e.description_leiga,
-              eventDate: e.event_date,
-              status: e.status
-            })));
-          }
-
-          // Buscar Documentos
-          const { data: docsData } = await supabase
-            .from('documents')
-            .select('*')
-            .eq('lawsuit_id', primaryLawsuit.id);
-
-          if (docsData && docsData.length > 0) {
-            setDocuments(docsData.map((d: any) => ({
-              id: d.id,
-              lawsuitId: d.lawsuit_id,
-              fileName: d.file_name,
-              fileType: d.file_type as any,
-              fileSize: d.file_size,
-              uploadedBy: 'Cliente',
-              uploadedAt: new Date(d.uploaded_at).toLocaleString('pt-BR')
-            })));
-          }
-        }
-      } catch (err) {
-        console.error('Erro ao buscar dados do Supabase:', err);
-      }
-    };
-
-    fetchClientData();
-  }, []);
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
-    setIsUploading(true);
-    setUploadSuccess(false);
-
+  const handleSignOut = async () => {
     if (isSupabaseConfigured) {
-      try {
-        const file = files[0];
-        const fileExt = file.name.split('.').pop();
-        const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-        const filePath = `${lawsuit.id}/${fileName}`;
+      await supabase.auth.signOut().catch(() => {});
+    }
+    router.push('/');
+  };
 
-        // Upload no Storage
-        const { error: uploadError } = await supabase.storage
-          .from('process-documents')
-          .upload(filePath, file);
+  const handleUploadFile = async (
+    file: File | null,
+    opts?: { checklistItemId?: string | null; docLabel?: string }
+  ) => {
+    if (!file) return;
+    setUploading(true);
+    setUploadNotice('');
+    setUploadError('');
 
-        if (uploadError) throw uploadError;
-
-        // Obter URL pública
-        const { data: { publicUrl } } = supabase.storage
-          .from('process-documents')
-          .getPublicUrl(filePath);
-
-        // Inserir registro na tabela documents
-        const { data: docData, error: dbError } = await supabase
-          .from('documents')
-          .insert({
-            lawsuit_id: lawsuit.id,
-            file_name: file.name,
-            file_url: publicUrl,
-            file_type: fileExt,
-            file_size: `${(file.size / 1024).toFixed(0)} KB`,
-          })
-          .select()
-          .single();
-
-        if (dbError) throw dbError;
-
-        const newDoc: Document = {
-          id: docData.id,
-          lawsuitId: lawsuit.id,
-          fileName: docData.file_name,
-          fileType: docData.file_type as any,
-          fileSize: docData.file_size,
-          uploadedBy: 'Roberto Albuquerque (Cliente)',
-          uploadedAt: new Date(docData.uploaded_at).toLocaleString('pt-BR'),
-        };
-
-        setDocuments(prev => [newDoc, ...prev]);
-        setUploadSuccess(true);
-      } catch (err) {
-        console.error('Erro no upload para o Supabase:', err);
-      } finally {
-        setIsUploading(false);
+    try {
+      const { data: sessionRes } = await supabase.auth.getSession();
+      const token = sessionRes.session?.access_token;
+      if (!token) {
+        router.replace('/');
+        return;
       }
-    } else {
-      // Fallback para modo demonstração
-      setTimeout(() => {
-        const newDoc: Document = {
-          id: `doc-${Date.now()}`,
-          lawsuitId: lawsuit.id,
-          fileName: files[0].name,
-          fileType: files[0].name.endsWith('.pdf') ? 'pdf' : files[0].name.endsWith('.png') ? 'png' : 'jpg',
-          fileSize: `${(files[0].size / 1024).toFixed(0)} KB`,
-          uploadedBy: 'Roberto Albuquerque (Cliente)',
-          uploadedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-        };
 
-        setDocuments(prev => [newDoc, ...prev]);
-        setIsUploading(false);
-        setUploadSuccess(true);
+      const fd = new FormData();
+      fd.append('file', file);
+      if (opts?.checklistItemId) fd.append('checklistItemId', opts.checklistItemId);
+      if (opts?.docLabel) fd.append('docLabel', opts.docLabel);
+      if (selectedLawsuitId) fd.append('lawsuitId', selectedLawsuitId);
 
-        setTimeout(() => setUploadSuccess(false), 4000);
-      }, 1500);
+      const res = await fetch('/api/portal/cliente', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao enviar arquivo.');
+
+      setUploadNotice(
+        `Documento "${file.name}" enviado com sucesso para o escritório!`
+      );
+      await fetchPortalData();
+      setTimeout(() => setUploadNotice(''), 5000);
+    } catch (err: unknown) {
+      setUploadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
     }
   };
 
+  const selectedLawsuit = useMemo(
+    () => portal?.lawsuits.find((l) => l.id === selectedLawsuitId) || portal?.lawsuits[0] || null,
+    [portal, selectedLawsuitId]
+  );
+
+  const checklistStats = useMemo(() => {
+    const list = portal?.folder.checklist || [];
+    const total = list.length;
+    const done = list.filter((c) => c.checked).length;
+    const pending = total - done;
+    const pct = total > 0 ? Math.round((done / total) * 100) : 100;
+    return { list, total, done, pending, pct };
+  }, [portal]);
+
+  const financialStats = useMemo(() => {
+    const list = portal?.financials || [];
+    const paid = list.filter((f) => f.status === 'pago');
+    const overdue = list.filter((f) => f.status === 'pendente' && f.due_date < todayKey);
+    const upcoming = list.filter((f) => f.status === 'pendente' && f.due_date >= todayKey);
+    const totalPaid = paid.reduce((s, f) => s + f.amount, 0);
+    const totalOpen = [...overdue, ...upcoming].reduce((s, f) => s + f.amount, 0);
+    const totalOverdue = overdue.reduce((s, f) => s + f.amount, 0);
+    const nextDue = upcoming[0] || overdue[0] || null;
+    return {
+      list,
+      paidCount: paid.length,
+      openCount: overdue.length + upcoming.length,
+      overdueCount: overdue.length,
+      totalPaid,
+      totalOpen,
+      totalOverdue,
+      nextDue,
+    };
+  }, [portal, todayKey]);
+
+  const officeWaUrl = useMemo(() => {
+    if (!portal?.office.phone) return null;
+    const msg = `Olá, equipe ${portal.office.office_name}! Sou ${portal.client.fullName} e estou entrando em contato pela Área do Cliente.`;
+    return formatWhatsAppUrl(portal.office.phone, msg);
+  }, [portal]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#dce2ea] dark:bg-[#070c14] flex flex-col items-center justify-center p-6 gap-3">
+        <Loader2 className="h-9 w-9 text-[#b8975a] animate-spin" />
+        <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+          Carregando sua Área Exclusiva...
+        </p>
+      </div>
+    );
+  }
+
+  if (errorMsg || !portal) {
+    return (
+      <div className="min-h-screen bg-[#dce2ea] dark:bg-[#070c14] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white dark:bg-[#13161e] rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-xl text-center space-y-4">
+          <AlertCircle className="h-10 w-10 text-red-500 mx-auto" />
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+            Não foi possível abrir o Portal do Cliente
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {errorMsg || 'Sua sessão pode ter expirado. Faça login novamente.'}
+          </p>
+          <div className="flex justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void fetchPortalData(true)}
+              className="px-4 py-2 rounded-xl bg-[#b8975a] text-[#111111] text-xs font-bold cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              Voltar ao Login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const tabs: Array<{
+    id: PortalTab;
+    label: string;
+    icon: typeof Scale;
+    count: number | null;
+  }> = [
+    {
+      id: 'processos',
+      label: 'Meus Processos',
+      icon: Scale,
+      count: portal.lawsuits.length,
+    },
+    {
+      id: 'pasta',
+      label: 'Minha Pasta & Documentos',
+      icon: FolderOpen,
+      count: checklistStats.pending > 0 ? checklistStats.pending : portal.folder.sharedFiles.length || null,
+    },
+    {
+      id: 'honorarios',
+      label: 'Meus Honorários',
+      icon: Wallet,
+      count: financialStats.openCount > 0 ? financialStats.openCount : null,
+    },
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#070c14] text-slate-800 dark:text-slate-100 font-sans flex flex-col">
-      {/* Client Header */}
-      <header className="bg-[#111111] text-white border-b border-[#b8975a]/30 sticky top-0 z-50">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Logo className="h-10 w-10" showText={false} />
-            <div className="text-left">
-              <span className="text-base font-serif font-bold tracking-[0.2em] text-[#b8975a] uppercase">Torres & Silva</span>
-              <p className="text-[8px] tracking-wider text-slate-400 uppercase font-medium">Portal do Cliente</p>
+    <div className="min-h-screen bg-[#e8edf3] dark:bg-[#070c14] text-slate-800 dark:text-slate-100 font-sans flex flex-col">
+      {/* Header Executivo Fixo */}
+      <header className="bg-[#0b1120] text-white border-b border-[#b8975a]/30 sticky top-0 z-40 shadow-md">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Logo className="h-10 w-10 shrink-0" showText={false} />
+            <div className="min-w-0">
+              <span className="block text-sm sm:text-base font-serif font-bold tracking-[0.16em] text-[#e2c690] uppercase truncate">
+                {portal.office.office_name || 'Torres & Silva'}
+              </span>
+              <span className="block text-[10px] tracking-widest text-slate-400 uppercase font-semibold">
+                Área Exclusiva do Cliente
+              </span>
             </div>
           </div>
-          <button
-            onClick={() => router.push('/')}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-900/60 hover:bg-slate-900 border border-slate-800 rounded-lg transition-all cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sair</span>
-          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {officeWaUrl && (
+              <a
+                href={officeWaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Falar com o Escritório</span>
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:text-white bg-white/10 hover:bg-white/15 border border-white/10 rounded-xl transition-all cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sair</span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main Container */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8 space-y-8">
-        
-        {/* Welcome Section */}
-        <div className="bg-gradient-to-r from-[#121824] to-[#111111] rounded-2xl p-6 lg:p-8 text-white border border-slate-800 shadow-xl relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-[#b8975a]/5 rounded-full blur-2xl pointer-events-none" />
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <span className="text-xs text-[#b8975a] font-semibold tracking-wider uppercase">Área Exclusiva</span>
-              <h1 className="text-2xl md:text-3xl font-serif font-bold text-white mt-1">
-                Olá, {clientName}
-              </h1>
-              <p className="text-slate-300 text-sm mt-2 max-w-xl">
-                Acompanhe o andamento da sua ação judicial de forma transparente e envie os documentos solicitados diretamente por aqui.
-              </p>
-            </div>
-            <div className="bg-slate-900/60 border border-[#b8975a]/25 rounded-xl p-4 flex flex-col justify-center min-w-[200px]">
-              <span className="text-[10px] text-slate-400 uppercase tracking-widest block">Número do Processo</span>
-              <span className="text-sm font-mono font-bold text-[#b8975a] mt-1">{lawsuit.processNumber}</span>
-              <span className="text-xs text-slate-300 mt-2 block">{lawsuit.lawsuitClass}</span>
-              <span className="text-[11px] text-slate-400 block">{lawsuit.court} - {lawsuit.comarca}</span>
-            </div>
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Aviso caso um advogado abra a Área do Cliente */}
+        {portal.role !== 'client' && (
+          <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+            <span>
+              Você está conectado com perfil de <strong>Advogado / Equipe</strong> visualizando o Portal do Cliente.
+            </span>
+            <Link
+              href="/dashboard/advogado"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0f172a] text-[#e2c690] font-bold"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Voltar ao Painel do Advogado</span>
+            </Link>
           </div>
-        </div>
+        )}
 
-        {/* Content Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          
-          {/* Timeline Column (2/3 width on desktop) */}
-          <div className="lg:col-span-2 space-y-6">
-            <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800 mb-6">
-                <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Clock className="h-5 w-5 text-[#b8975a]" />
-                  <span>Linha do Tempo Simplificada</span>
-                </h2>
-                <span className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-450 text-xs px-2.5 py-1 rounded-full font-medium flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  {lawsuit.status}
+        {/* Cartão Hero Executivo */}
+        <section className="rounded-3xl bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white border border-[#b8975a]/30 shadow-xl p-6 sm:p-7">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[10px] uppercase font-extrabold text-[#e2c690] tracking-[0.14em]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  Acesso Privado • LGPD
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-slate-200 border border-white/10">
+                  {portal.client.clientType === 'corporate' ? 'Pessoa Jurídica' : 'Pessoa Física'}
                 </span>
               </div>
 
-              {/* Simple Leiga Timeline */}
-              <div className="relative border-l-2 border-slate-200 dark:border-slate-800 ml-4 pl-6 space-y-8">
-                {timelineEvents.map((event) => (
-                  <div key={event.id} className="relative">
-                    {/* Marker Indicator */}
-                    <span className={`absolute -left-[35px] top-1.5 flex items-center justify-center rounded-full border-4 border-white dark:border-[#1a1a1a] ${
-                      event.status === 'done'
-                        ? 'bg-emerald-500 text-white h-5 w-5'
-                        : event.status === 'current'
-                        ? 'bg-[#b8975a] text-white h-5 w-5 animate-pulse'
-                        : 'bg-slate-300 dark:bg-slate-700 text-slate-400 h-5 w-5'
-                    }`}>
-                      {event.status === 'done' && <CheckCircle2 className="h-3 w-3" />}
-                    </span>
+              <h1 className="text-2xl sm:text-3xl font-serif font-bold text-white tracking-tight">
+                Olá, {portal.client.fullName}
+              </h1>
 
-                    {/* Content */}
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className={`text-base font-bold ${
-                          event.status === 'current' ? 'text-[#b8975a]' : 'text-slate-900 dark:text-slate-100'
-                        }`}>
-                          {event.title}
-                        </h3>
-                        <span className="text-xs bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 px-2 py-0.5 rounded">
-                          {event.eventDate}
-                        </span>
-                      </div>
-                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {event.descriptionLeiga}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <p className="text-xs text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {portal.client.cpfCnpj && (
+                  <span className="font-mono">Doc.: {portal.client.cpfCnpj}</span>
+                )}
+                {portal.client.email && (
+                  <>
+                    {portal.client.cpfCnpj && <span className="text-[#b8975a]">•</span>}
+                    <span>{portal.client.email}</span>
+                  </>
+                )}
+              </p>
             </div>
 
-            {/* Assistance Box */}
-            <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Dúvidas sobre o andamento?</h3>
-                <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Fale diretamente com seu advogado responsável pelo WhatsApp ou agende uma chamada.
-                </p>
-              </div>
-              <a
-                href="https://wa.me/5511999999999"
-                target="_blank"
-                rel="noreferrer"
-                className="w-full sm:w-auto text-center px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-xl text-sm transition-all"
+            <div className="grid grid-cols-3 gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('processos')}
+                className="text-left p-3.5 rounded-2xl bg-white/8 hover:bg-white/12 border border-white/10 transition-colors cursor-pointer"
               >
-                Falar com Dr. Carlos
-              </a>
+                <span className="block text-[10px] uppercase font-bold text-slate-400">Processos</span>
+                <span className="block text-xl font-extrabold text-white mt-0.5">
+                  {portal.lawsuits.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('pasta')}
+                className="text-left p-3.5 rounded-2xl bg-white/8 hover:bg-white/12 border border-white/10 transition-colors cursor-pointer"
+              >
+                <span className="block text-[10px] uppercase font-bold text-slate-400">Documentos</span>
+                <span className="block text-sm sm:text-base font-extrabold text-[#e2c690] mt-1">
+                  {checklistStats.pending > 0
+                    ? `${checklistStats.pending} pendente(s)`
+                    : 'Em dia'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('honorarios')}
+                className="text-left p-3.5 rounded-2xl bg-white/8 hover:bg-white/12 border border-white/10 transition-colors cursor-pointer"
+              >
+                <span className="block text-[10px] uppercase font-bold text-slate-400">Honorários</span>
+                <span
+                  className={`block text-sm sm:text-base font-extrabold mt-1 ${
+                    financialStats.overdueCount > 0 ? 'text-red-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {financialStats.openCount > 0
+                    ? `${financialStats.openCount} em aberto`
+                    : 'Em dia'}
+                </span>
+              </button>
             </div>
           </div>
+        </section>
 
-          {/* Document Column (1/3 width on desktop) */}
-          <div className="space-y-6">
-            
-            {/* Upload Area */}
-            <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-              <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Upload className="h-5 w-5 text-[#b8975a]" />
-                <span>Enviar Documento</span>
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Envie fotos, comprovantes ou contratos solicitados (Formatos: PDF, JPG, PNG de até 10MB).
-              </p>
+        {/* Barra de Abas (Segmented Pills - mesmo padrão executivo do escritório) */}
+        <div className="bg-white dark:bg-[#13161e] p-2 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-x-auto">
+          <div className="flex items-center gap-1.5 min-w-max">
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0f172a] dark:bg-[#b8975a] text-[#e2c690] dark:text-[#111111] shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 ${
+                      active ? 'text-[#e2c690] dark:text-[#111111]' : 'text-slate-400'
+                    }`}
+                  />
+                  <span>{tab.label}</span>
+                  {tab.count !== null && (
+                    <span
+                      className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                        active
+                          ? 'bg-white/15 dark:bg-black/15 text-[#e2c690] dark:text-[#111111]'
+                          : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-              {/* Upload Drop Zone */}
-              <div className="relative border-2 border-dashed border-slate-300 dark:border-slate-800 rounded-xl p-6 text-center hover:border-[#b8975a]/60 dark:hover:border-[#b8975a]/60 transition-all bg-slate-50/50 dark:bg-slate-900/30">
-                <input 
-                  type="file" 
-                  accept=".pdf,.png,.jpg,.jpeg"
-                  onChange={handleFileUpload}
-                  disabled={isUploading}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" 
-                />
-                
-                {isUploading ? (
-                  <div className="flex flex-col items-center justify-center py-4 space-y-2">
-                    <Loader2 className="h-8 w-8 text-[#b8975a] animate-spin" />
-                    <span className="text-sm font-medium text-slate-600 dark:text-slate-300">Enviando e criptografando arquivo...</span>
+        {/* ============================================================== */}
+        {/* ABA 1: MEUS PROCESSOS                                          */}
+        {/* ============================================================== */}
+        {activeTab === 'processos' && (
+          <div className="space-y-5">
+            {portal.lawsuits.length === 0 ? (
+              <div className="bg-white dark:bg-[#161a24] rounded-3xl p-10 border border-slate-200/80 dark:border-slate-800 text-center space-y-2 shadow-xs">
+                <Scale className="h-10 w-10 text-slate-300 dark:text-slate-700 mx-auto" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Nenhum processo ativo vinculado ainda
+                </h2>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Assim que sua ação for distribuída ou vinculada pelo escritório, todos os dados e andamentos aparecerão automaticamente aqui.
+                </p>
+              </div>
+            ) : (
+              <div
+                className={`grid grid-cols-1 ${
+                  portal.lawsuits.length > 1 ? 'lg:grid-cols-12' : ''
+                } gap-5 items-start`}
+              >
+                {/* Seletor lateral quando o cliente possui mais de 1 processo */}
+                {portal.lawsuits.length > 1 && (
+                  <div className="lg:col-span-4 space-y-2.5">
+                    <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 px-1">
+                      Seus Processos ({portal.lawsuits.length})
+                    </h2>
+                    {portal.lawsuits.map((ls) => {
+                      const active = selectedLawsuit?.id === ls.id;
+                      return (
+                        <button
+                          key={ls.id}
+                          type="button"
+                          onClick={() => setSelectedLawsuitId(ls.id)}
+                          className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+                            active
+                              ? 'bg-[#0f172a] text-white border-[#b8975a]/60 shadow-md'
+                              : 'bg-white dark:bg-[#161a24] border-slate-200/80 dark:border-slate-800 hover:border-[#b8975a]/60 text-slate-800 dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-xs font-mono font-bold truncate ${
+                                active ? 'text-[#e2c690]' : 'text-slate-900 dark:text-white'
+                              }`}
+                            >
+                              {ls.process_number}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                active
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {ls.status}
+                            </span>
+                          </div>
+                          <span
+                            className={`block text-[11px] mt-1 truncate ${
+                              active ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {ls.lawsuit_class || ls.court}
+                          </span>
+                          <span
+                            className={`block text-[10px] mt-0.5 truncate ${
+                              active ? 'text-slate-400' : 'text-slate-400'
+                            }`}
+                          >
+                            {ls.court} {ls.comarca ? `• ${ls.comarca}` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                ) : (
-                  <div className="space-y-2 py-2">
-                    <Upload className="h-8 w-8 text-slate-400 dark:text-slate-500 mx-auto" />
-                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Clique para selecionar</p>
-                    <p className="text-xs text-slate-400 dark:text-slate-500">ou arraste e solte o arquivo aqui</p>
+                )}
+
+                {/* Detalhamento do Processo Selecionado */}
+                {selectedLawsuit && (
+                  <div
+                    className={`${
+                      portal.lawsuits.length > 1 ? 'lg:col-span-8' : ''
+                    } space-y-4`}
+                  >
+                    {/* 3 KPIs do Processo */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                          Status do Processo
+                        </span>
+                        <span className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                          <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                          {selectedLawsuit.status}
+                        </span>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                          Valor da Causa
+                        </span>
+                        <span className="mt-1 block text-sm font-bold text-slate-900 dark:text-white">
+                          {selectedLawsuit.value_of_cause || 'Conforme autos'}
+                        </span>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                        <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                          Data de Distribuição
+                        </span>
+                        <span className="mt-1 block text-sm font-bold text-slate-900 dark:text-white">
+                          {selectedLawsuit.distribution_date
+                            ? parseLocalDate(selectedLawsuit.distribution_date).toLocaleDateString('pt-BR')
+                            : 'Em andamento'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Capa & Partes */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                            <Scale className="h-3.5 w-3.5" />
+                            Capa do Processo
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => copyText('cnj', selectedLawsuit.process_number)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:text-[#8c6b39] cursor-pointer"
+                          >
+                            {copiedKey === 'cnj' ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-500" />
+                                <span>Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copiar CNJ</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="space-y-2.5 text-xs">
+                          <div>
+                            <span className="block text-[10px] text-slate-400 uppercase font-bold">
+                              Número CNJ
+                            </span>
+                            <span className="font-mono font-bold text-sm text-slate-900 dark:text-white mt-0.5 block">
+                              {selectedLawsuit.process_number}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-slate-400 uppercase font-bold">
+                              Tribunal / Vara
+                            </span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                              {selectedLawsuit.court || '—'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                            <div>
+                              <span className="block text-[10px] text-slate-400 uppercase font-bold">
+                                Comarca / Região
+                              </span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                                {selectedLawsuit.comarca || '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px] text-slate-400 uppercase font-bold">
+                                Classe Processual
+                              </span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 block">
+                                {selectedLawsuit.lawsuit_class || '—'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+                        <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider">
+                          Partes Envolvidas
+                        </h3>
+                        <div className="space-y-3 text-xs">
+                          <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
+                            <span className="block text-[10px] text-slate-400 uppercase font-bold">
+                              Polo Ativo (Autor)
+                            </span>
+                            <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                              {selectedLawsuit.active_parties || portal.client.fullName}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-slate-400 uppercase font-bold">
+                              Polo Passivo (Réu)
+                            </span>
+                            <span className="font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
+                              {selectedLawsuit.passive_parties || 'Conforme autos do processo'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Próximas Audiências (quando agendadas) */}
+                    {selectedLawsuit.hearings.length > 0 && (
+                      <div className="bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white p-5 rounded-2xl border border-[#b8975a]/40 shadow-md space-y-3">
+                        <h3 className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#e2c690] flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5" />
+                          Próximas Audiências Agendadas ({selectedLawsuit.hearings.length})
+                        </h3>
+
+                        <div className="space-y-3">
+                          {selectedLawsuit.hearings.map((h) => (
+                            <div
+                              key={h.id}
+                              className="p-4 rounded-xl bg-white/8 border border-white/10 space-y-2.5"
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div>
+                                  <span className="text-xs font-bold text-white block">
+                                    {h.titulo}
+                                  </span>
+                                  <span className="text-xs text-[#e2c690] font-mono font-bold">
+                                    {parseLocalDate(h.data_fatal).toLocaleDateString('pt-BR')}
+                                    {h.horario ? ` às ${h.horario}` : ''}
+                                  </span>
+                                </div>
+
+                                {h.modality === 'telepresencial' && h.meetingLink && (
+                                  <a
+                                    href={h.meetingLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#07140d] text-xs font-extrabold shrink-0"
+                                  >
+                                    <Video className="h-4 w-4" />
+                                    <span>Entrar na Audiência</span>
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                )}
+                              </div>
+
+                              {h.modality === 'telepresencial' ? (
+                                (h.meetingId || h.meetingPassword) && (
+                                  <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
+                                    {h.meetingId && (
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(`mid-${h.id}`, h.meetingId)}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                                      >
+                                        <span>ID:</span>
+                                        <strong className="font-mono">{h.meetingId}</strong>
+                                        {copiedKey === `mid-${h.id}` ? (
+                                          <Check className="h-3 w-3 text-emerald-400" />
+                                        ) : (
+                                          <Copy className="h-3 w-3 text-slate-400" />
+                                        )}
+                                      </button>
+                                    )}
+                                    {h.meetingPassword && (
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(`mpw-${h.id}`, h.meetingPassword)}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                                      >
+                                        <span>Senha:</span>
+                                        <strong className="font-mono">{h.meetingPassword}</strong>
+                                        {copiedKey === `mpw-${h.id}` ? (
+                                          <Check className="h-3 w-3 text-emerald-400" />
+                                        ) : (
+                                          <Copy className="h-3 w-3 text-slate-400" />
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                )
+                              ) : (
+                                h.locationAddress && (
+                                  <p className="text-xs text-slate-300 flex items-center gap-1.5">
+                                    <MapPin className="h-3.5 w-3.5 text-[#e2c690] shrink-0" />
+                                    <span>{h.locationAddress}</span>
+                                  </p>
+                                )
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Linha do Tempo / Andamentos */}
+                    <div className="bg-white dark:bg-[#161a24] p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-5">
+                      <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                        <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                          <Clock className="h-4 w-4 text-[#b8975a]" />
+                          <span>Andamentos do Processo</span>
+                        </h3>
+                        <span className="text-[11px] font-bold text-slate-400">
+                          {selectedLawsuit.timeline.length} registro(s)
+                        </span>
+                      </div>
+
+                      {selectedLawsuit.timeline.length === 0 ? (
+                        <p className="text-xs text-slate-400 py-4 text-center">
+                          Os andamentos do tribunal aparecerão aqui assim que forem sincronizados.
+                        </p>
+                      ) : (
+                        <div className="relative border-l-2 border-slate-200 dark:border-slate-800 ml-3 pl-5 space-y-5 max-h-[460px] overflow-y-auto pr-2">
+                          {selectedLawsuit.timeline.map((ev, idx) => (
+                            <div key={ev.id} className="relative">
+                              <span
+                                className={`absolute -left-[29px] top-1 flex items-center justify-center rounded-full border-4 border-white dark:border-[#161a24] h-4 w-4 ${
+                                  idx === 0
+                                    ? 'bg-[#b8975a]'
+                                    : 'bg-emerald-500'
+                                }`}
+                              />
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                                    {ev.title}
+                                  </h4>
+                                  {ev.event_date && (
+                                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                      {ev.event_date}
+                                    </span>
+                                  )}
+                                </div>
+                                {ev.description_leiga && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                                    {ev.description_leiga}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
+            )}
+          </div>
+        )}
 
-              {uploadSuccess && (
-                <div className="bg-emerald-500/10 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 rounded-lg p-3 text-xs flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>Documento enviado com sucesso! Associado ao seu processo.</span>
-                </div>
-              )}
-            </div>
+        {/* ============================================================== */}
+        {/* ABA 2: MINHA PASTA & DOCUMENTOS                                */}
+        {/* ============================================================== */}
+        {activeTab === 'pasta' && (
+          <div className="space-y-5">
+            {uploadNotice && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{uploadNotice}</span>
+              </div>
+            )}
 
-            {/* Documents List */}
-            <div className="bg-white dark:bg-[#1a1a1a] rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-              <h2 className="text-lg font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <FileText className="h-5 w-5 text-[#b8975a]" />
-                <span>Documentos do Processo</span>
-              </h2>
+            {uploadError && (
+              <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{uploadError}</span>
+              </div>
+            )}
 
-              <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
-                {documents.map((doc) => (
-                  <div 
-                    key={doc.id} 
-                    className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/50 dark:border-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="h-9 w-9 rounded-lg bg-[#121824]/10 dark:bg-[#b8975a]/10 flex items-center justify-center shrink-0">
-                        <FileText className="h-5 w-5 text-[#b8975a]" />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate block">
-                          {doc.fileName}
-                        </span>
-                        <span className="text-[10px] text-slate-400 dark:text-slate-500 block">
-                          {doc.fileSize} • {doc.uploadedAt}
-                        </span>
-                      </div>
+            <input
+              ref={checklistFileInputRef}
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                e.target.value = '';
+                if (f) {
+                  void handleUploadFile(f, pendingUploadTarget);
+                }
+              }}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Coluna Esquerda: Checklist de Documentos Solicitados + Envio Rápido */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                        <CheckSquare className="h-3.5 w-3.5" />
+                        Documentos Solicitados
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {checklistStats.total > 0
+                          ? `${checklistStats.done} de ${checklistStats.total} entregue(s)`
+                          : 'Nenhum item pendente no momento'}
+                      </p>
                     </div>
-                    
+                    {checklistStats.total > 0 && (
+                      <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                        {checklistStats.pct}%
+                      </span>
+                    )}
+                  </div>
+
+                  {checklistStats.total > 0 && (
+                    <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        style={{ width: `${checklistStats.pct}%` }}
+                        className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                      />
+                    </div>
+                  )}
+
+                  {checklistStats.list.length > 0 && (
+                    <div className="space-y-2">
+                      {checklistStats.list.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                            item.checked
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-slate-50/80 dark:bg-slate-900/60 border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {item.checked ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                            ) : (
+                              <Clock className="h-4 w-4 text-amber-500 shrink-0" />
+                            )}
+                            <span className={`font-medium ${item.checked ? 'line-through opacity-75' : ''}`}>
+                              {item.label}
+                            </span>
+                          </div>
+
+                          {!item.checked ? (
+                            <button
+                              type="button"
+                              disabled={uploading}
+                              onClick={() => {
+                                setPendingUploadTarget({
+                                  checklistItemId: item.id,
+                                  docLabel: item.label,
+                                });
+                                checklistFileInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                            >
+                              <Upload className="h-3 w-3" />
+                              <span>Enviar</span>
+                            </button>
+                          ) : (
+                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+                              Recebido
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Envio livre de arquivo */}
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                      Enviar outro documento ao escritório
+                    </span>
+                    <input
+                      ref={generalFileInputRef}
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        e.target.value = '';
+                        if (f) {
+                          void handleUploadFile(f, { checklistItemId: null, docLabel: '' });
+                        }
+                      }}
+                    />
                     <button
                       type="button"
-                      title="Download do documento"
-                      className="p-1.5 text-slate-400 hover:text-[#b8975a] rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+                      disabled={uploading}
+                      onClick={() => generalFileInputRef.current?.click()}
+                      className="w-full py-4 px-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#b8975a] bg-slate-50/50 dark:bg-slate-900/40 text-center space-y-1.5 cursor-pointer transition-colors disabled:opacity-50"
                     >
-                      <Download className="h-4 w-4" />
+                      {uploading ? (
+                        <Loader2 className="h-6 w-6 text-[#b8975a] animate-spin mx-auto" />
+                      ) : (
+                        <Upload className="h-6 w-6 text-[#b8975a] mx-auto" />
+                      )}
+                      <span className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                        {uploading ? 'Enviando documento...' : 'Clique para anexar PDF, foto ou comprovante'}
+                      </span>
+                      <span className="block text-[10px] text-slate-400">
+                        PDF, JPG, PNG ou DOCX (até 12 MB)
+                      </span>
                     </button>
                   </div>
-                ))}
+                </div>
+              </div>
+
+              {/* Coluna Direita: Documentos Disponibilizados pelo Escritório (clientVisible) + Envios do Cliente */}
+              <div className="lg:col-span-7 space-y-4">
+                <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Documentos da Sua Pasta ({portal.folder.sharedFiles.length})
+                    </h3>
+                    <span className="text-[10px] text-slate-400">
+                      Notas Fiscais, contratos e arquivos compartilhados
+                    </span>
+                  </div>
+
+                  {portal.folder.sharedFiles.length === 0 ? (
+                    <div className="p-8 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                      Nenhum documento compartilhado pelo escritório na sua pasta ainda.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {portal.folder.sharedFiles.map((file) => {
+                        const isNfse = file.kind === 'nfse_invoice' && file.nfseSnapshot;
+                        return (
+                          <div
+                            key={file.id}
+                            className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              isNfse
+                                ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/80 dark:border-emerald-800/60'
+                                : 'bg-slate-50/70 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              {isNfse ? (
+                                <Receipt className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <FileText className="h-4 w-4 text-[#b8975a] shrink-0 mt-0.5" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-bold text-slate-900 dark:text-white break-words">
+                                    {file.standardName}
+                                  </span>
+                                  {isNfse && (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                                      NFS-e Oficial
+                                    </span>
+                                  )}
+                                  {file.docTag && !isNfse && (
+                                    <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                      {file.docTag}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="block text-[10px] text-slate-400 mt-0.5">
+                                  {file.sizeKb > 0 ? `${file.sizeKb} KB • ` : ''}
+                                  {file.uploadedAt
+                                    ? new Date(file.uploadedAt).toLocaleDateString('pt-BR')
+                                    : ''}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {isNfse && file.nfseSnapshot ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDanfsePrintWindow(file.nfseSnapshot!)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-xs font-bold cursor-pointer"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                  <span>Ver DANFSe</span>
+                                </button>
+                              ) : file.downloadUrl ? (
+                                <a
+                                  href={file.downloadUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5 text-[#b8975a]" />
+                                  <span>Abrir</span>
+                                </a>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  Registrado na pasta
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Envios realizados pelo cliente via Portal */}
+                {portal.clientUploads.length > 0 && (
+                  <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+                    <h3 className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
+                      Documentos Enviados por Você ({portal.clientUploads.length})
+                    </h3>
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {portal.clientUploads.map((up) => (
+                        <div
+                          key={up.id}
+                          className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-800 dark:text-slate-100 block truncate">
+                              {up.documento_tipo}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {up.tamanho_kb} KB •{' '}
+                              {up.created_at
+                                ? new Date(up.created_at).toLocaleDateString('pt-BR')
+                                : ''}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                              up.status_validacao === 'VALIDADO'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                : up.status_validacao === 'REJEITADO'
+                                  ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {up.status_validacao === 'VALIDADO'
+                              ? 'Validado ✓'
+                              : up.status_validacao === 'REJEITADO'
+                                ? 'Reenviar'
+                                : 'Em análise'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* ABA 3: MEUS HONORÁRIOS & PARCELAS                              */}
+        {/* ============================================================== */}
+        {activeTab === 'honorarios' && (
+          <div className="space-y-5">
+            {/* 3 KPIs Financeiros do Cliente */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  Total Pago
+                </span>
+                <span className="mt-1 block text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                  {formatCurrency(financialStats.totalPaid)}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {financialStats.paidCount} parcela(s) quitada(s)
+                </span>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  Em Aberto
+                </span>
+                <span className="mt-1 block text-2xl font-bold text-slate-900 dark:text-white">
+                  {formatCurrency(financialStats.totalOpen)}
+                </span>
+                <span className="text-xs text-slate-400">
+                  {financialStats.openCount} lançamento(s) pendente(s)
+                </span>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  {financialStats.overdueCount > 0 ? 'Em Atraso' : 'Próximo Vencimento'}
+                </span>
+                {financialStats.overdueCount > 0 ? (
+                  <>
+                    <span className="mt-1 block text-2xl font-bold text-red-600 dark:text-red-400">
+                      {formatCurrency(financialStats.totalOverdue)}
+                    </span>
+                    <span className="text-xs text-red-500">
+                      {financialStats.overdueCount} parcela(s) vencida(s)
+                    </span>
+                  </>
+                ) : financialStats.nextDue ? (
+                  <>
+                    <span className="mt-1 block text-2xl font-bold text-[#8c6b39] dark:text-[#e2c690]">
+                      {formatCurrency(financialStats.nextDue.amount)}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      Vence em{' '}
+                      {parseLocalDate(financialStats.nextDue.due_date).toLocaleDateString('pt-BR')}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="mt-1 block text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                      Em dia
+                    </span>
+                    <span className="text-xs text-slate-400">Nenhum vencimento pendente</span>
+                  </>
+                )}
               </div>
             </div>
 
+            {/* Dados PIX do Escritório */}
+            {portal.office.pix_key && (
+              <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-[#b8975a]/40 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="p-2.5 rounded-xl bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] shrink-0">
+                    <Landmark className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
+                      Dados PIX para Pagamento de Honorários
+                    </span>
+                    <span className="block text-sm font-mono font-bold text-slate-900 dark:text-white mt-0.5 break-all">
+                      Chave PIX: {portal.office.pix_key}
+                    </span>
+                    {portal.office.bank_name && (
+                      <span className="block text-[11px] text-slate-500 mt-0.5">
+                        {portal.office.office_name} • {portal.office.bank_name}
+                        {portal.office.bank_agency ? ` • Ag. ${portal.office.bank_agency}` : ''}
+                        {portal.office.bank_account ? ` • Conta ${portal.office.bank_account}` : ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => copyText('pix', portal.office.pix_key)}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  {copiedKey === 'pix' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Chave PIX Copiada!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copiar Chave PIX</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Tabela de Parcelas & Notas Fiscais */}
+            <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-[#b8975a]" />
+                <span>Histórico de Honorários &amp; Notas Fiscais</span>
+              </h3>
+
+              {financialStats.list.length === 0 ? (
+                <p className="text-xs text-slate-400 py-6 text-center">
+                  Nenhum lançamento financeiro vinculado ao seu cadastro no momento.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2.5 pr-3">Vencimento</th>
+                        <th className="py-2.5 pr-3">Descrição</th>
+                        <th className="py-2.5 pr-3">Tipo</th>
+                        <th className="py-2.5 pr-3 text-right">Valor</th>
+                        <th className="py-2.5 pr-3">Situação</th>
+                        <th className="py-2.5 text-right">Nota Fiscal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {financialStats.list.map((item) => {
+                        const isPaid = item.status === 'pago';
+                        const isOverdue = !isPaid && item.due_date < todayKey;
+                        return (
+                          <tr
+                            key={item.id}
+                            className={isOverdue ? 'bg-red-50/50 dark:bg-red-950/15' : ''}
+                          >
+                            <td className="py-3 pr-3 font-mono whitespace-nowrap text-slate-600 dark:text-slate-300">
+                              {parseLocalDate(item.due_date).toLocaleDateString('pt-BR')}
+                            </td>
+                            <td className="py-3 pr-3 min-w-[180px]">
+                              <span className="font-bold text-slate-900 dark:text-white block">
+                                {item.description}
+                              </span>
+                              {item.process_number && (
+                                <span className="text-[10px] font-mono text-slate-400">
+                                  Proc. {item.process_number}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 pr-3 whitespace-nowrap">
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]">
+                                {FEE_TYPE_LABELS[item.entry_type] || item.installment_label || 'Honorários'}
+                              </span>
+                            </td>
+                            <td className="py-3 pr-3 text-right font-bold whitespace-nowrap text-slate-900 dark:text-white">
+                              {formatCurrency(item.amount)}
+                            </td>
+                            <td className="py-3 pr-3 whitespace-nowrap">
+                              {isPaid ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  Pago
+                                </span>
+                              ) : isOverdue ? (
+                                <span className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                                  • Vencido
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                  A vencer
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 text-right whitespace-nowrap">
+                              {item.nfse ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDanfsePrintWindow(item.nfse!)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <Receipt className="h-3 w-3" />
+                                  <span>NF #{item.nfse.numeroNfse}</span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
-
-        </div>
-
+        )}
       </main>
 
-      {/* LGPD Conformity Footer */}
-      <footer className="bg-white dark:bg-[#111111] border-t border-slate-200 dark:border-slate-900 py-6 mt-12">
-        <div className="max-w-6xl mx-auto px-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-400 dark:text-slate-500">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-[#b8975a]" />
-            <span>Dados protegidos nos termos da LGPD (Lei nº 13.709/2018). Canal do DPO: dpo@torressilva.com.br</span>
-          </div>
-          <span>© {new Date().getFullYear()} Torres & Silva Advogados. Todos os direitos reservados.</span>
-        </div>
+      <footer className="py-5 text-center text-[11px] text-slate-400 border-t border-slate-200/70 dark:border-slate-800/80">
+        {portal.office.office_name} • Portal do Cliente protegido pela LGPD
       </footer>
     </div>
   );

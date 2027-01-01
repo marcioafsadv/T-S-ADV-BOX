@@ -36,6 +36,9 @@ import {
   HardDrive,
   Loader2,
   Receipt,
+  KeyRound,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate } from '@/lib/businessDays';
@@ -59,6 +62,7 @@ import { buildPjeCalcPrintableHtml } from '@/lib/trabalhista/pjeCalcReport';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import ClientContractsPanel from '@/components/advogado/ClientContractsPanel';
 import PreLawsuitsPanel from '@/components/advogado/PreLawsuitsPanel';
+import ClientPortalAccessModal from '@/components/advogado/ClientPortalAccessModal';
 import { parseEntryNfse, type IssuedNfseRecord } from '@/lib/nfse/types';
 import { openDanfsePrintWindow } from '@/lib/nfse/danfseReport';
 import type {
@@ -349,6 +353,7 @@ export default function PastaClienteOrganizer() {
 
   // Modal: Novo Cliente / Pasta Unificado
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showPortalAccessModal, setShowPortalAccessModal] = useState(false);
   const [newClientType, setNewClientType] = useState<'individual' | 'corporate'>('individual');
   const [newClientName, setNewClientName] = useState('');
   const [newClientCpfCnpj, setNewClientCpfCnpj] = useState('');
@@ -1347,6 +1352,14 @@ export default function PastaClienteOrganizer() {
     persistFolderUpdate({ ...selectedFolder, files: nextFiles });
   };
 
+  const handleToggleFileClientVisibility = (fileId: string) => {
+    if (!selectedFolder) return;
+    const nextFiles = selectedFolder.files.map((f) =>
+      f.id === fileId ? { ...f, clientVisible: !f.clientVisible } : f
+    );
+    persistFolderUpdate({ ...selectedFolder, files: nextFiles });
+  };
+
   const handleDownloadRenamed = (fileItem: FolderFileItem) => {
     if (fileItem.driveWebViewLink) {
       window.open(fileItem.driveWebViewLink, '_blank', 'noopener,noreferrer');
@@ -1982,6 +1995,16 @@ export default function PastaClienteOrganizer() {
                         <span>WhatsApp</span>
                       </a>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowPortalAccessModal(true)}
+                      title="Liberar ou gerenciar login deste cliente na Área do Cliente"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] border border-[#b8975a]/45 shadow-xs transition-all cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>Acesso Portal</span>
+                    </button>
 
                     <Link
                       href={selectedContractHref}
@@ -3054,6 +3077,32 @@ export default function PastaClienteOrganizer() {
                                           </select>
                                           <button
                                             type="button"
+                                            onClick={() => handleToggleFileClientVisibility(fileItem.id)}
+                                            title={
+                                              fileItem.clientVisible
+                                                ? 'Visível na Área do Cliente (clique para tornar interno)'
+                                                : 'Interno do escritório (clique para liberar na Área do Cliente)'
+                                            }
+                                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                                              fileItem.clientVisible
+                                                ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30 hover:bg-indigo-500/25'
+                                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-indigo-400 hover:text-indigo-600'
+                                            }`}
+                                          >
+                                            {fileItem.clientVisible ? (
+                                              <>
+                                                <Eye className="h-3 w-3" />
+                                                <span className="hidden md:inline">Portal</span>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <EyeOff className="h-3 w-3" />
+                                                <span className="hidden md:inline">Interno</span>
+                                              </>
+                                            )}
+                                          </button>
+                                          <button
+                                            type="button"
                                             onClick={() => handleDownloadRenamed(fileItem)}
                                             title="Baixar com nome padronizado"
                                             className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-[#b8975a] cursor-pointer"
@@ -3583,6 +3632,19 @@ export default function PastaClienteOrganizer() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Modal: Liberar / Gerenciar Acesso à Área do Cliente */}
+      {showPortalAccessModal && selectedItem && activeProfile && (
+        <ClientPortalAccessModal
+          clientId={selectedItem.client?.id || null}
+          clientName={activeProfile.fullName || selectedItem.displayName}
+          clientEmail={activeProfile.email || selectedItem.client?.client_email || ''}
+          clientPhone={activeProfile.phone || selectedItem.client?.client_phone || ''}
+          cpfCnpj={activeProfile.cpfCnpj || selectedItem.client?.cpf_cnpj || ''}
+          clientType={activeProfile.clientType}
+          onClose={() => setShowPortalAccessModal(false)}
+        />
       )}
 
       {/* Modal: Visualização & Impressão da Planilha PJe-Calc salva na Pasta */}

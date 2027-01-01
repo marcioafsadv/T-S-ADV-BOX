@@ -1,0 +1,576 @@
+import { NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
+import { parseDossier } from '@/lib/deadlineDetails';
+import { parseEntryNfse } from '@/lib/nfse/types';
+import {
+  mergeWithOfficeDefaults,
+  TORRES_SILVA_FULL_CONFIG,
+} from '@/lib/officeConfig';
+import { parseFolderProfile } from '@/lib/clientFolderProfile';
+import { isCashOutflowType } from '@/lib/partnerAdvances';
+import { normalizeClientName } from '@/lib/unifiedClientDirectory';
+import type { ClientFolder, FolderFileItem, PrazoFatal } from '@/lib/types';
+
+function getSupabaseClients() {
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://jeupiqasngjfdurrdbjs.supabase.co';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!serviceKey || !anonKey) {
+    throw new Error('Variáveis do Supabase não configuradas no servidor.');
+  }
+
+  const anonClient = createClient(supabaseUrl, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const adminClient = createClient(supabaseUrl, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+
+  return { anonClient, adminClient };
+}
+
+function isHearingDeadline(d: Pick<PrazoFatal, 'tipo' | 'titulo'>): boolean {
+  if (d.tipo === 'AUDIENCIA') return true;
+  return /audi[êe]ncia|concilia[çc][ãa]o|instru[çc][ãa]o|per[íi]cia/i.test(d.titulo || '');
+}
+
+function normalizeDigits(val?: string | null): string {
+  return String(val || '').replace(/\D/g, '');
+}
+
+function namesMatchClient(a?: string | null, b?: string | null): boolean {
+  const na = normalizeClientName(a || '');
+  const nb = normalizeClientName(b || '');
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 8 && nb.length >= 8 && (na.includes(nb) || nb.includes(na))) {
+    return true;
+  }
+  return false;
+}
+
+async function resolveAuthenticatedClient(request: Request) {
+  const { anonClient, adminClient } = getSupabaseClients();
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!token) {
+    return { error: NextResponse.json({ error: 'Sessão não autenticada.' }, { status: 401 }) };
+  }
+
+  const { data: authData, error: authErr } = await anonClient.auth.getUser(token);
+  if (authErr || !authData?.user) {
+    return { error: NextResponse.json({ error: 'Sessão expirada ou inválida.' }, { status: 401 }) };
+  }
+
+  const authUser = authData.user;
+
+  const { data: dbUser } = await adminClient
+    .from('users')
+    .select('id, full_name, email, phone, role')
+    .eq('id', authUser.id)
+    .maybeSingle();
+
+  const role = String(dbUser?.role || authUser.user_metadata?.role || 'client');
+  const userEmail = String(authUser.email || dbUser?.email || '').trim().toLowerCase();
+  const userFullName = String(
+    dbUser?.full_name || authUser.user_metadata?.full_name || userEmail.split('@')[0] || 'Cliente'
+  ).trim();
+  const userPhone = String(dbUser?.phone || authUser.user_metadata?.phone || '').trim();
+  const userCpfCnpj = String(authUser.user_metadata?.cpf_cnpj || '').trim();
+
+  // 1. Busca direta em public.clients pelo user_id
+  let clientRow: {
+    id: string;
+    user_id?: string | null;
+    cpf_cnpj?: string | null;
+    client_type?: string | null;
+    lgpd_consent?: boolean | null;
+  } | null = null;
+
+  const { data: directClient } = await adminClient
+    .from('clients')
+    .select('id, user_id, cpf_cnpj, client_type, lgpd_consent')
+    .eq('user_id', authUser.id)
+    .maybeSingle();
+
+  if (directClient) {
+    clientRow = directClient;
+  } else if (userEmail) {
+    // 2. Fallback: busca usuário por e-mail em public.users que possua registro em clients
+    const { data: sameEmailUsers } = await adminClient
+      .from('users')
+      .select('id')
+      .ilike('email', userEmail);
+    const candidateIds = (sameEmailUsers || []).map((u) => u.id);
+    if (candidateIds.length > 0) {
+      const { data: fallbackClient } = await adminClient
+        .from('clients')
+        .select('id, user_id, cpf_cnpj, client_type, lgpd_consent')
+        .in('user_id', candidateIds)
+        .limit(1)
+        .maybeSingle();
+      if (fallbackClient) clientRow = fallbackClient;
+    }
+  }
+
+  // 3. Fallback por CPF/CNPJ se ainda não encontrado
+  if (!clientRow && normalizeDigits(userCpfCnpj).length >= 11) {
+    const targetDigits = normalizeDigits(userCpfCnpj);
+    const { data: allClients } = await adminClient
+      .from('clients')
+      .select('id, user_id, cpf_cnpj, client_type, lgpd_consent');
+    const matchedByDoc = (allClients || []).find(
+      (c) => normalizeDigits(c.cpf_cnpj) === targetDigits
+    );
+    if (matchedByDoc) clientRow = matchedByDoc;
+  }
+
+  return {
+    adminClient,
+    authUser,
+    role,
+    clientProfile: {
+      userId: authUser.id,
+      clientId: clientRow?.id || null,
+      fullName: userFullName,
+      email: userEmail,
+      phone: userPhone,
+      cpfCnpj: String(clientRow?.cpf_cnpj || userCpfCnpj || '').trim(),
+      clientType: clientRow?.client_type === 'corporate' ? 'corporate' : 'individual',
+      lgpdConsent: Boolean(clientRow?.lgpd_consent ?? true),
+    },
+  };
+}
+
+export async function GET(request: Request) {
+  try {
+    const resolved = await resolveAuthenticatedClient(request);
+    if ('error' in resolved) return resolved.error;
+
+    const { adminClient, role, clientProfile } = resolved;
+
+    // 1. Configurações do escritório (apenas campos públicos/contato/PIX)
+    const { data: officeRow } = await adminClient
+      .from('office_settings')
+      .select('*')
+      .limit(1)
+      .maybeSingle();
+    const officeCfg = mergeWithOfficeDefaults(officeRow || TORRES_SILVA_FULL_CONFIG);
+
+    // 2. Processos exclusivos do cliente
+    let lawsuitsRaw: Array<Record<string, unknown>> = [];
+    if (clientProfile.clientId) {
+      const { data } = await adminClient
+        .from('lawsuits')
+        .select('*')
+        .eq('client_id', clientProfile.clientId)
+        .order('created_at', { ascending: false });
+      lawsuitsRaw = (data || []) as Array<Record<string, unknown>>;
+    }
+
+    const lawsuitIds = lawsuitsRaw.map((l) => String(l.id));
+    const lawsuitNumbers = lawsuitsRaw.map((l) => String(l.process_number || '')).filter(Boolean);
+    const cleanLawsuitDigits = new Set(
+      lawsuitNumbers.map((n) => n.replace(/\D/g, '')).filter((d) => d.length >= 15)
+    );
+
+    // 3. Andamentos (timeline_events) apenas dos processos do cliente
+    const timelineByLawsuit = new Map<
+      string,
+      Array<{
+        id: string;
+        title: string;
+        description_leiga: string;
+        event_date: string;
+        status: string;
+      }>
+    >();
+
+    if (lawsuitIds.length > 0) {
+      const { data: eventsData } = await adminClient
+        .from('timeline_events')
+        .select('id, lawsuit_id, title, description_leiga, event_date, status, created_at')
+        .in('lawsuit_id', lawsuitIds)
+        .order('created_at', { ascending: false });
+
+      for (const ev of eventsData || []) {
+        const lid = String(ev.lawsuit_id);
+        if (!timelineByLawsuit.has(lid)) timelineByLawsuit.set(lid, []);
+        timelineByLawsuit.get(lid)!.push({
+          id: String(ev.id),
+          title: String(ev.title || 'Movimentação processual'),
+          description_leiga: String(ev.description_leiga || ''),
+          event_date: String(ev.event_date || ''),
+          status: String(ev.status || 'done'),
+        });
+      }
+    }
+
+    // 4. Próximas Audiências (SOMENTE audiências pendentes dos processos do cliente; sem estratégia/dados internos)
+    const hearingsByProcDigits = new Map<
+      string,
+      Array<{
+        id: string;
+        titulo: string;
+        data_fatal: string;
+        horario: string | null;
+        modality: 'telepresencial' | 'presencial';
+        meetingLink: string;
+        meetingId: string;
+        meetingPassword: string;
+        locationAddress: string;
+      }>
+    >();
+
+    if (lawsuitNumbers.length > 0) {
+      const { data: prazosData } = await adminClient
+        .from('prazos_fatais')
+        .select('id, processo_numero, titulo, data_fatal, horario, status, tipo, observacoes')
+        .eq('status', 'PENDENTE')
+        .order('data_fatal', { ascending: true });
+
+      for (const raw of (prazosData || []) as PrazoFatal[]) {
+        if (!isHearingDeadline(raw)) continue;
+        const procDigits = String(raw.processo_numero || '').replace(/\D/g, '');
+        const matchesProc =
+          lawsuitNumbers.includes(raw.processo_numero) ||
+          (procDigits.length >= 15 && cleanLawsuitDigits.has(procDigits));
+        if (!matchesProc) continue;
+
+        const dossier = parseDossier(raw.observacoes, 'AUDIENCIA');
+        const key = procDigits || raw.processo_numero;
+        if (!hearingsByProcDigits.has(key)) hearingsByProcDigits.set(key, []);
+        hearingsByProcDigits.get(key)!.push({
+          id: raw.id,
+          titulo: raw.titulo,
+          data_fatal: raw.data_fatal,
+          horario: raw.horario || null,
+          modality: dossier.modality,
+          meetingLink: dossier.meetingLink || '',
+          meetingId: dossier.meetingId || '',
+          meetingPassword: dossier.meetingPassword || '',
+          locationAddress: dossier.locationAddress || '',
+        });
+      }
+    }
+
+    const lawsuits = lawsuitsRaw.map((l) => {
+      const lid = String(l.id);
+      const procNumber = String(l.process_number || '');
+      const procDigits = procNumber.replace(/\D/g, '') || procNumber;
+      return {
+        id: lid,
+        process_number: procNumber,
+        court: String(l.court || ''),
+        comarca: String(l.comarca || ''),
+        lawsuit_class: String(l.lawsuit_class || ''),
+        status: String(l.status || 'Ativo'),
+        value_of_cause: l.value_of_cause ? String(l.value_of_cause) : null,
+        distribution_date: l.distribution_date ? String(l.distribution_date) : null,
+        active_parties: l.active_parties ? String(l.active_parties) : null,
+        passive_parties: l.passive_parties ? String(l.passive_parties) : null,
+        timeline: timelineByLawsuit.get(lid) || [],
+        hearings: hearingsByProcDigits.get(procDigits) || [],
+      };
+    });
+
+    // 5. Pasta do Cliente exclusiva (match por email/CPF no profile ou nome exato normalizado)
+    const { data: foldersData } = await adminClient
+      .from('client_folders')
+      .select('*')
+      .order('updated_at', { ascending: false });
+
+    const targetDocDigits = normalizeDigits(clientProfile.cpfCnpj);
+    let matchedFolder: ClientFolder | null = null;
+    for (const rawFolder of (foldersData || []) as ClientFolder[]) {
+      const profile = parseFolderProfile(rawFolder);
+      const emailMatch =
+        clientProfile.email &&
+        profile.email &&
+        profile.email.trim().toLowerCase() === clientProfile.email;
+      const docMatch =
+        targetDocDigits.length >= 11 &&
+        normalizeDigits(profile.cpfCnpj) === targetDocDigits;
+      const nameMatch = namesMatchClient(rawFolder.client_name, clientProfile.fullName);
+
+      if (emailMatch || docMatch || nameMatch) {
+        matchedFolder = rawFolder;
+        break;
+      }
+    }
+
+    // Filtra SOMENTE arquivos explicitamente marcados como visíveis ao cliente (excluindo cálculos internos e pré-processos)
+    const folderFiles: FolderFileItem[] = Array.isArray(matchedFolder?.files)
+      ? matchedFolder!.files
+      : [];
+    const sharedFiles = folderFiles
+      .filter((f) => {
+        if (!f.clientVisible) return false;
+        if (f.kind === 'clt_calculation' || f.kind === 'pre_lawsuit_case') return false;
+        return true;
+      })
+      .map((f) => ({
+        id: f.id,
+        standardName: f.standardName || f.originalName,
+        originalName: f.originalName,
+        sizeKb: Number(f.sizeKb || 0),
+        checklistItemId: f.checklistItemId || null,
+        uploadedAt: f.uploadedAt,
+        kind: f.kind || 'document',
+        lawsuitNumber: f.lawsuitNumber || null,
+        docTag: f.docTag || null,
+        downloadUrl: f.driveWebViewLink || null,
+        nfseSnapshot: f.kind === 'nfse_invoice' ? f.nfseSnapshot || null : null,
+      }));
+
+    // Documentos já enviados pelo cliente em `documentos_recebidos`
+    const { data: uploadedRaw } = await adminClient
+      .from('documentos_recebidos')
+      .select('id, cliente_nome, documento_tipo, arquivo_url, tamanho_kb, status_validacao, processo_vinculado_id, created_at')
+      .order('created_at', { ascending: false });
+
+    const clientUploads = (uploadedRaw || [])
+      .filter((doc) => {
+        const matchesLawsuit =
+          doc.processo_vinculado_id && lawsuitIds.includes(String(doc.processo_vinculado_id));
+        const matchesName = namesMatchClient(doc.cliente_nome, clientProfile.fullName);
+        return Boolean(matchesLawsuit || matchesName);
+      })
+      .map((doc) => ({
+        id: String(doc.id),
+        documento_tipo: String(doc.documento_tipo || 'Documento'),
+        arquivo_url: String(doc.arquivo_url || ''),
+        tamanho_kb: Number(doc.tamanho_kb || 0),
+        status_validacao: String(doc.status_validacao || 'PENDENTE'),
+        created_at: String(doc.created_at || ''),
+      }));
+
+    // 6. Honorários & Parcelas exclusivos do cliente (NUNCA despesas do escritório, adiantamentos de sócios ou cartão PJ)
+    const { data: entriesRaw } = await adminClient
+      .from('financial_entries')
+      .select('*')
+      .order('due_date', { ascending: true });
+
+    const clientFinancials = (entriesRaw || [])
+      .filter((row: Record<string, unknown>) => {
+        const rawType = String(row.entry_type || 'parcela');
+        const label = String(row.installment_label || '');
+        // Garante que nenhuma despesa, adiantamento ou desconto de sócio jamais apareça
+        if (
+          rawType === 'despesa' ||
+          rawType === 'adiantamento' ||
+          rawType === 'desconto_cartao' ||
+          /^adiantamento\b/i.test(label) ||
+          /^cart[aã]o\s*pj\b/i.test(label)
+        ) {
+          return false;
+        }
+        const entryType =
+          rawType === 'entrada' || rawType === 'parcela' || rawType === 'exito' || rawType === 'alvara'
+            ? rawType
+            : 'parcela';
+        if (isCashOutflowType(entryType)) return false;
+
+        const rowProcDigits = String(row.process_number || '').replace(/\D/g, '');
+        const byProc = rowProcDigits.length >= 15 && cleanLawsuitDigits.has(rowProcDigits);
+        const byName = namesMatchClient(String(row.client_name || ''), clientProfile.fullName);
+        return byProc || byName;
+      })
+      .map((row: Record<string, unknown>) => {
+        const { nfse } = parseEntryNfse(typeof row.notes === 'string' ? row.notes : '');
+        return {
+          id: String(row.id),
+          description: String(row.description || 'Honorários Advocatícios'),
+          process_number: String(row.process_number || ''),
+          entry_type: String(row.entry_type || 'parcela'),
+          amount: Number(row.amount || 0),
+          due_date: String(row.due_date || ''),
+          paid_at: row.paid_at ? String(row.paid_at) : null,
+          status: row.status === 'pago' ? 'pago' : 'pendente',
+          installment_label: String(row.installment_label || ''),
+          nfse: nfse || null,
+        };
+      });
+
+    return NextResponse.json({
+      success: true,
+      role,
+      client: clientProfile,
+      office: {
+        office_name: officeCfg.office_name,
+        phone: officeCfg.phone,
+        email: officeCfg.email,
+        website: officeCfg.website || '',
+        logo_url: officeCfg.logo_url || '/logo-torres-silva.jpg',
+        pix_key: officeCfg.pix_key || '',
+        bank_name: officeCfg.bank_name || '',
+        bank_agency: officeCfg.bank_agency || '',
+        bank_account: officeCfg.bank_account || '',
+        cnpj: officeCfg.cnpj || '',
+      },
+      lawsuits,
+      folder: matchedFolder
+        ? {
+            id: matchedFolder.id,
+            case_type: matchedFolder.case_type || 'Geral',
+            checklist: Array.isArray(matchedFolder.checklist) ? matchedFolder.checklist : [],
+            sharedFiles,
+          }
+        : {
+            id: null,
+            case_type: 'Geral',
+            checklist: [],
+            sharedFiles: [],
+          },
+      clientUploads,
+      financials: clientFinancials,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const resolved = await resolveAuthenticatedClient(request);
+    if ('error' in resolved) return resolved.error;
+
+    const { adminClient, clientProfile } = resolved;
+    const formData = await request.formData();
+    const file = formData.get('file');
+    const checklistItemId = String(formData.get('checklistItemId') || '').trim() || null;
+    const docLabel = String(formData.get('docLabel') || '').trim();
+    const lawsuitId = String(formData.get('lawsuitId') || '').trim() || null;
+
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: 'Selecione um arquivo para envio.' }, { status: 400 });
+    }
+
+    if (file.size > 12 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'O arquivo ultrapassa o limite máximo de 12 MB.' },
+        { status: 400 }
+      );
+    }
+
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storagePath = `portal-clientes/${clientProfile.clientId || clientProfile.userId}/${Date.now()}_${safeName}`;
+    const arrayBuf = await file.arrayBuffer();
+    const fileBuffer = Buffer.from(arrayBuf);
+
+    // Garante bucket e envia o arquivo
+    let publicUrl = '';
+    const { error: uploadErr } = await adminClient.storage
+      .from('process-documents')
+      .upload(storagePath, fileBuffer, {
+        contentType: file.type || 'application/octet-stream',
+        upsert: false,
+      });
+
+    if (!uploadErr) {
+      const { data: urlData } = adminClient.storage
+        .from('process-documents')
+        .getPublicUrl(storagePath);
+      publicUrl = urlData?.publicUrl || '';
+    }
+
+    const sizeKb = Math.max(1, Math.round(file.size / 1024));
+    const nowIso = new Date().toISOString();
+    const displayLabel = docLabel || file.name;
+
+    // 1. Registra em documentos_recebidos (aparece na fila de validação do advogado)
+    let uploadedRecordId = `up-${Date.now()}`;
+    const { data: insertedDoc } = await adminClient
+      .from('documentos_recebidos')
+      .insert({
+        cliente_nome: clientProfile.fullName,
+        documento_tipo: displayLabel,
+        arquivo_url: publicUrl || file.name,
+        tamanho_kb: sizeKb,
+        status_validacao: 'PENDENTE',
+        processo_vinculado_id: lawsuitId,
+      })
+      .select('id')
+      .maybeSingle();
+
+    if (insertedDoc?.id) {
+      uploadedRecordId = String(insertedDoc.id);
+    }
+
+    // 2. Vincula automaticamente na Pasta do Cliente (`client_folders`) e marca o checklist se aplicável
+    const { data: foldersData } = await adminClient
+      .from('client_folders')
+      .select('*')
+      .order('updated_at', { ascending: false });
+
+    const targetDocDigits = normalizeDigits(clientProfile.cpfCnpj);
+    const matchedFolder =
+      ((foldersData || []) as ClientFolder[]).find((rawFolder) => {
+        const profile = parseFolderProfile(rawFolder);
+        const emailMatch =
+          clientProfile.email &&
+          profile.email &&
+          profile.email.trim().toLowerCase() === clientProfile.email;
+        const docMatch =
+          targetDocDigits.length >= 11 &&
+          normalizeDigits(profile.cpfCnpj) === targetDocDigits;
+        return Boolean(
+          emailMatch || docMatch || namesMatchClient(rawFolder.client_name, clientProfile.fullName)
+        );
+      }) || null;
+
+    if (matchedFolder) {
+      const existingFiles: FolderFileItem[] = Array.isArray(matchedFolder.files)
+        ? matchedFolder.files
+        : [];
+      const existingChecklist = Array.isArray(matchedFolder.checklist)
+        ? matchedFolder.checklist
+        : [];
+
+      const newFileItem: FolderFileItem = {
+        id: `cli-file-${Date.now()}`,
+        originalName: file.name,
+        standardName: docLabel ? `${docLabel} — ${file.name}` : file.name,
+        sizeKb,
+        checklistItemId,
+        uploadedAt: nowIso,
+        kind: 'document',
+        clientVisible: true,
+        driveWebViewLink: publicUrl || undefined,
+        storageProvider: 'local',
+        docTag: 'Enviado pelo Cliente',
+      };
+
+      const nextChecklist = checklistItemId
+        ? existingChecklist.map((c) => (c.id === checklistItemId ? { ...c, checked: true } : c))
+        : existingChecklist;
+
+      await adminClient
+        .from('client_folders')
+        .update({
+          files: [newFileItem, ...existingFiles],
+          checklist: nextChecklist,
+          updated_at: nowIso,
+        })
+        .eq('id', matchedFolder.id);
+    }
+
+    return NextResponse.json({
+      success: true,
+      uploaded: {
+        id: uploadedRecordId,
+        documento_tipo: displayLabel,
+        arquivo_url: publicUrl || file.name,
+        tamanho_kb: sizeKb,
+        status_validacao: 'PENDENTE',
+        created_at: nowIso,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
