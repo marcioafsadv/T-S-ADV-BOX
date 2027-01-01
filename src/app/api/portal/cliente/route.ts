@@ -88,16 +88,23 @@ async function resolveAuthenticatedClient(request: Request) {
     user_id?: string | null;
     cpf_cnpj?: string | null;
     client_type?: string | null;
-    lgpd_consent?: boolean | null;
   } | null = null;
 
-  const { data: allClientsData } = await adminClient
+  const { data: allClientsData, error: clientsErr } = await adminClient
     .from('clients')
-    .select('id, user_id, cpf_cnpj, client_type, lgpd_consent');
+    .select('id, user_id, cpf_cnpj, client_type');
 
-  const { data: allUsersData } = await adminClient
+  if (clientsErr) {
+    console.error('Erro ao buscar clients no portal do cliente:', clientsErr);
+  }
+
+  const { data: allUsersData, error: usersErr } = await adminClient
     .from('users')
     .select('id, full_name, email, phone, role');
+
+  if (usersErr) {
+    console.error('Erro ao buscar users no portal do cliente:', usersErr);
+  }
 
   const usersById = new Map<
     string,
@@ -147,7 +154,7 @@ async function resolveAuthenticatedClient(request: Request) {
       phone: userPhone,
       cpfCnpj: String(primaryClientRow?.cpf_cnpj || userCpfCnpj || '').trim(),
       clientType: primaryClientRow?.client_type === 'corporate' ? 'corporate' : 'individual',
-      lgpdConsent: Boolean(primaryClientRow?.lgpd_consent ?? true),
+      lgpdConsent: Boolean(authUser.user_metadata?.lgpd_consent ?? true),
     },
   };
 }
@@ -518,7 +525,7 @@ export async function GET(request: Request) {
             id: null,
             case_type: 'Geral',
             checklist: [],
-            sharedFiles: [],
+            sharedFiles,
           },
       clientUploads,
       calculations,

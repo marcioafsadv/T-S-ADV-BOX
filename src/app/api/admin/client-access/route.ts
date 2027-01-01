@@ -283,12 +283,14 @@ export async function POST(request: Request) {
           .eq('user_id', finalUserId)
           .maybeSingle();
         if (!hasCli) {
-          await adminClient.from('clients').insert({
+          const { error: cliInsErr } = await adminClient.from('clients').insert({
             user_id: finalUserId,
             cpf_cnpj: cpfCnpj || '',
             client_type: clientType,
-            lgpd_consent: true,
           });
+          if (cliInsErr) {
+            console.error('Erro ao inserir registro em public.clients:', cliInsErr);
+          }
         }
       }
     }
