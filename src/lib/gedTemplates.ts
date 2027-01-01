@@ -1,3 +1,5 @@
+import { buildCorporateAdvisoryGedTemplateContent } from '@/lib/corporateAdvisoryPlans';
+
 export type GedCategory =
   | 'peca'
   | 'contrato_procuracao'
@@ -281,9 +283,31 @@ export function buildWordDocHtml(title: string, renderedBody: string): string {
 </html>`;
 }
 
+export function buildOfficialCorporateAdvisoryGedDoc(nowIso = new Date().toISOString()): GedDocument {
+  return {
+    id: 'starter-ged-contrato-assessoria-pj',
+    titulo: 'CONTRATO DE ASSESSORIA JURÍDICA EMPRESARIAL — PLANOS T&S (CLASSIC AO PRIME)',
+    categoria: 'contrato_procuracao',
+    subtipo: 'Contrato de Honorários',
+    area: 'Empresarial',
+    status_governanca: 'aprovado',
+    versao: 'v1.0',
+    resumo:
+      'Contrato padrão de Assessoria e Consultoria Jurídica Empresarial (PJ) da Torres & Silva com os 6 Planos oficiais (T&S Classic 10h até T&S Prime Ilimitado), tabela de consumo de horas, LGPD, vigência, renovação e assinatura eletrônica T&Sadvbox.',
+    conteudo_texto: buildCorporateAdvisoryGedTemplateContent(),
+    tags: ['assessoria-empresarial', 'pj', 'planos-ts', 'budget-horas', 'lgpd', 'oab'],
+    favorito: true,
+    vezes_usado: 1,
+    autor_nome: 'Torres & Silva Advogados',
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+}
+
 export function getStarterGedDocuments(): GedDocument[] {
   const nowIso = new Date().toISOString();
   return [
+    buildOfficialCorporateAdvisoryGedDoc(nowIso),
     {
       id: 'starter-ged-template-2027',
       titulo: 'Papel Timbrado Oficial — TORRES & SILVA TEMPLATE 2027 (.docx)',

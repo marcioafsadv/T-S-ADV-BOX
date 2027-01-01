@@ -142,11 +142,22 @@ export interface DocumentFormPayload {
   clientPhone: string;
   clientAddress: string;
   // Campos específicos de Pessoa Jurídica
+  companyType?: string;
   legalRepName?: string;
   legalRepRole?: string;
+  legalRepNationality?: string;
+  legalRepMaritalStatus?: string;
   legalRepCpf?: string;
   legalRepRg?: string;
+  legalRepAddress?: string;
   stateRegistration?: string;
+  // Modalidade do Contrato PJ (Ação Pontual vs Assessoria Empresarial Planos T&S)
+  contractSubtype?: 'acao_pontual' | 'assessoria_empresarial';
+  advisoryPlanId?: 'classic' | 'bronze' | 'silver' | 'gold' | 'platinum' | 'prime';
+  advisoryTermMonths?: number;
+  advisoryStartDate?: string; // YYYY-MM-DD
+  advisoryDueDay?: number;
+  advisoryExtraHourOverride?: string;
   // Escritório
   office: OfficeSettings;
   // Caso e Honorários

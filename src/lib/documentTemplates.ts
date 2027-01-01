@@ -1,4 +1,5 @@
 import type { DocumentFormPayload, OfficeSettings } from '@/lib/types';
+import { renderCorporateAdvisoryContractPlainText } from '@/lib/corporateAdvisoryPlans';
 
 export const TORRES_SILVA_OFFICE_DEFAULTS: OfficeSettings = {
   office_name: 'TORRES & SILVA ADVOGADOS ASSOCIADOS',
@@ -198,6 +199,9 @@ export function buildClientQualificationPlainText(
 
 export function renderContractPlainText(data: DocumentFormPayload): string {
   const isCorp = data.clientType === 'corporate';
+  if (isCorp && data.contractSubtype === 'assessoria_empresarial') {
+    return renderCorporateAdvisoryContractPlainText(data);
+  }
   const clientName = v(data.clientName, isCorp ? '[RAZÃO SOCIAL DA EMPRESA]' : '[NOME COMPLETO DO CLIENTE]');
   const repName = (data.legalRepName || '').trim();
 

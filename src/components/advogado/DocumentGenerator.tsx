@@ -49,6 +49,12 @@ import {
   buildPixBlockLines,
   buildSpecialPowersList,
 } from '@/lib/documentTemplates';
+import {
+  COMPANY_TYPE_OPTIONS,
+  getCorporatePlanById,
+  TS_CORPORATE_PLANS,
+} from '@/lib/corporateAdvisoryPlans';
+import CorporateAdvisoryContractPreview from '@/components/advogado/CorporateAdvisoryContractPreview';
 import type {
   ClienteCadastrado,
   ClientFolder,
@@ -100,8 +106,11 @@ const AREAS = [
 ];
 
 function buildInitialPayload(office: OfficeSettings): DocumentFormPayload {
+  const today = toDateKey(new Date());
   return {
     clientType: 'individual',
+    contractSubtype: 'assessoria_empresarial',
+    companyType: 'Sociedade Limitada (Ltda.)',
     clientName: '',
     nationality: 'brasileiro(a)',
     maritalStatus: 'casado(a)',
@@ -112,10 +121,18 @@ function buildInitialPayload(office: OfficeSettings): DocumentFormPayload {
     clientPhone: '',
     clientAddress: '',
     legalRepName: '',
-    legalRepRole: 'sócio(a) administrador(a)',
+    legalRepRole: 'sócio(a) e administrador(a)',
+    legalRepNationality: 'brasileiro(a)',
+    legalRepMaritalStatus: 'casado(a)',
     legalRepCpf: '',
     legalRepRg: '',
+    legalRepAddress: '',
     stateRegistration: '',
+    advisoryPlanId: 'classic',
+    advisoryTermMonths: 3,
+    advisoryStartDate: today,
+    advisoryDueDay: 10,
+    advisoryExtraHourOverride: '',
     office,
     area: 'Cível',
     opposingParty: '',
@@ -131,7 +148,7 @@ function buildInitialPayload(office: OfficeSettings): DocumentFormPayload {
     oabTableRef: 'Item 4.1 (Procedimento Ordinário) da Tabela de Honorários da OAB/SP vigente em 2026',
     limitSuccessToAward: true,
     forum: office.city_uf || 'Itu/SP',
-    documentDate: toDateKey(new Date()),
+    documentDate: today,
     specialPowers: {
       acordo: true,
       receberQuitar: true,
@@ -149,6 +166,16 @@ export default function DocumentGenerator() {
   const [docType, setDocType] = useState<'contrato' | 'procuracao' | 'hipossuficiencia'>('contrato');
   const [form, setForm] = useState<DocumentFormPayload>(() => {
     const base = buildInitialPayload(DEFAULT_OFFICE);
+    const tplParam = searchParams.get('template');
+    if (tplParam === 'assessoria_pj') {
+      return {
+        ...base,
+        clientType: 'corporate',
+        contractSubtype: 'assessoria_empresarial',
+        area: 'Empresarial',
+        forum: 'São Paulo/SP',
+      };
+    }
     const leadName = searchParams.get('leadName');
     if (leadName) {
       const leadCpf = searchParams.get('leadCpf') || '';
@@ -485,9 +512,16 @@ export default function DocumentGenerator() {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token;
 
+      const isCorporateAdvisory =
+        docType === 'contrato' &&
+        isCorp &&
+        form.contractSubtype === 'assessoria_empresarial';
+      const activePlan = getCorporatePlanById(form.advisoryPlanId);
       const docTitlePrefix =
         docType === 'contrato'
-          ? 'Contrato de Honorários'
+          ? isCorporateAdvisory
+            ? `Contrato de Assessoria Empresarial (${activePlan.displayName})`
+            : 'Contrato de Honorários'
           : docType === 'procuracao'
             ? 'Procuração Ad Judicia'
             : 'Declaração de Hipossuficiência';
@@ -564,9 +598,16 @@ export default function DocumentGenerator() {
     setExportingDocx(true);
     try {
       const clientSlug = (form.clientName.trim() || 'Cliente').replace(/\s+/g, '_');
+      const isCorporateAdvisory =
+        docType === 'contrato' &&
+        form.clientType === 'corporate' &&
+        form.contractSubtype === 'assessoria_empresarial';
+      const activePlan = getCorporatePlanById(form.advisoryPlanId);
       const docLabel =
         docType === 'contrato'
-          ? 'Contrato_Honorarios'
+          ? isCorporateAdvisory
+            ? `Contrato_Assessoria_${activePlan.shortName}`
+            : 'Contrato_Honorarios'
           : docType === 'procuracao'
             ? 'Procuracao_Ad_Judicia'
             : 'Declaracao_Hipossuficiencia';
@@ -842,7 +883,14 @@ export default function DocumentGenerator() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setForm({ ...form, clientType: 'corporate' })}
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      clientType: 'corporate',
+                      contractSubtype: form.contractSubtype || 'assessoria_empresarial',
+                      area: form.area === 'Cível' ? 'Empresarial' : form.area,
+                    })
+                  }
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition-all cursor-pointer ${
                     form.clientType === 'corporate'
                       ? 'bg-[#111111] text-[#e2c690] shadow-xs'
@@ -857,17 +905,35 @@ export default function DocumentGenerator() {
 
             {form.clientType === 'corporate' ? (
               <>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    Razão Social / Nome Empresarial
-                  </label>
-                  <input
-                    type="text"
-                    value={form.clientName}
-                    onChange={(e) => setForm({ ...form, clientName: e.target.value })}
-                    placeholder="Ex: Costa & Fonseca Serviços Ltda."
-                    className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-7">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Razão Social / Nome Empresarial
+                    </label>
+                    <input
+                      type="text"
+                      value={form.clientName}
+                      onChange={(e) => setForm({ ...form, clientName: e.target.value })}
+                      placeholder="Ex: Costa & Fonseca Serviços Ltda."
+                      className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Tipo de Sociedade
+                    </label>
+                    <select
+                      value={form.companyType || 'Sociedade Limitada (Ltda.)'}
+                      onChange={(e) => setForm({ ...form, companyType: e.target.value })}
+                      className="w-full px-2.5 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                    >
+                      {COMPANY_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -883,13 +949,13 @@ export default function DocumentGenerator() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                      IE / Registro (opcional)
+                      NIRE (JUCESP) / IE (opc.)
                     </label>
                     <input
                       type="text"
                       value={form.stateRegistration || ''}
                       onChange={(e) => setForm({ ...form, stateRegistration: e.target.value })}
-                      placeholder="Isento ou nº IE / NIRE"
+                      placeholder="Nº NIRE na JUCESP ou IE"
                       className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                     />
                   </div>
@@ -919,9 +985,39 @@ export default function DocumentGenerator() {
                         type="text"
                         value={form.legalRepRole || ''}
                         onChange={(e) => setForm({ ...form, legalRepRole: e.target.value })}
-                        placeholder="sócio(a) administrador(a)"
+                        placeholder="sócio(a) e administrador(a)"
                         className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                       />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                        Nacionalidade
+                      </label>
+                      <input
+                        type="text"
+                        value={form.legalRepNationality || ''}
+                        onChange={(e) => setForm({ ...form, legalRepNationality: e.target.value })}
+                        placeholder="brasileiro(a)"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                        Estado Civil
+                      </label>
+                      <select
+                        value={form.legalRepMaritalStatus || 'casado(a)'}
+                        onChange={(e) => setForm({ ...form, legalRepMaritalStatus: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                      >
+                        <option value="solteiro(a)">solteiro(a)</option>
+                        <option value="casado(a)">casado(a)</option>
+                        <option value="divorciado(a)">divorciado(a)</option>
+                        <option value="viúvo(a)">viúvo(a)</option>
+                        <option value="em união estável">em união estável</option>
+                      </select>
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -939,7 +1035,7 @@ export default function DocumentGenerator() {
                     </div>
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                        RG do Representante (opc.)
+                        RG do Representante
                       </label>
                       <input
                         type="text"
@@ -949,6 +1045,18 @@ export default function DocumentGenerator() {
                         className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
                       />
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Endereço Residencial do Representante (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.legalRepAddress || ''}
+                      onChange={(e) => setForm({ ...form, legalRepAddress: e.target.value })}
+                      placeholder="Rua, nº, bairro, cidade/SP, CEP"
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                    />
                   </div>
                 </div>
 
@@ -1257,7 +1365,169 @@ export default function DocumentGenerator() {
               </div>
             </div>
 
-            {docType === 'contrato' && (
+            {docType === 'contrato' && form.clientType === 'corporate' && (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-[#b8975a]/40 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690]">
+                    Tipo de Contrato PJ
+                  </span>
+                  <div className="inline-flex p-0.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, contractSubtype: 'assessoria_empresarial' })}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                        form.contractSubtype === 'assessoria_empresarial'
+                          ? 'bg-[#0f172a] text-[#e2c690]'
+                          : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Assessoria Empresarial (Planos T&amp;S)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, contractSubtype: 'acao_pontual' })}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                        form.contractSubtype !== 'assessoria_empresarial'
+                          ? 'bg-[#0f172a] text-[#e2c690]'
+                          : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Ação Pontual
+                    </button>
+                  </div>
+                </div>
+
+                {form.contractSubtype === 'assessoria_empresarial' && (
+                  <div className="space-y-3">
+                    <div>
+                      <span className="block text-[10px] font-bold uppercase text-slate-500 mb-1.5">
+                        Selecione o Plano T&amp;S Contratado (preenche cláusulas e valores automaticamente)
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {TS_CORPORATE_PLANS.map((plan) => {
+                          const selected = (form.advisoryPlanId || 'classic') === plan.id;
+                          return (
+                            <button
+                              key={plan.id}
+                              type="button"
+                              onClick={() =>
+                                setForm({
+                                  ...form,
+                                  advisoryPlanId: plan.id,
+                                  feeFixedValue: plan.monthlyFeeFormatted,
+                                })
+                              }
+                              className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
+                                selected
+                                  ? 'bg-[#0f172a] text-white border-[#b8975a] ring-1 ring-[#b8975a] shadow-sm'
+                                  : 'bg-white dark:bg-[#161a24] text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-[#b8975a]/60'
+                              }`}
+                            >
+                              <span
+                                className="block text-[11px] font-extrabold tracking-wide"
+                                style={{ color: selected ? plan.accentColor : undefined }}
+                              >
+                                {plan.displayName}
+                              </span>
+                              <span
+                                className={`block text-[10px] font-semibold mt-0.5 ${
+                                  selected ? 'text-slate-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {plan.budgetLabel}
+                              </span>
+                              <span
+                                className={`block text-xs font-extrabold mt-1 ${
+                                  selected ? 'text-[#e2c690]' : 'text-[#8c6b39] dark:text-[#e2c690]'
+                                }`}
+                              >
+                                {plan.monthlyFeeFormatted}
+                                <span className="text-[9px] font-normal opacity-75">/mês</span>
+                              </span>
+                              <span
+                                className={`block text-[9px] mt-0.5 ${
+                                  selected ? 'text-slate-400' : 'text-slate-400'
+                                }`}
+                              >
+                                {plan.budgetHours === null
+                                  ? 'Sem hora excedente'
+                                  : `Hora adic.: ${plan.extraHourFormatted}`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                          Prazo Inicial (meses)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={form.advisoryTermMonths ?? 3}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              advisoryTermMonths: Math.max(1, Number(e.target.value) || 3),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                          Data de Início
+                        </label>
+                        <input
+                          type="date"
+                          value={form.advisoryStartDate || form.documentDate}
+                          onChange={(e) => setForm({ ...form, advisoryStartDate: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                          Dia Vencimento
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={28}
+                          value={form.advisoryDueDay ?? 10}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              advisoryDueDay: Math.max(1, Math.min(28, Number(e.target.value) || 10)),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                        Hora Adicional personalizada (opcional — deixe vazio para usar a do plano)
+                      </label>
+                      <input
+                        type="text"
+                        value={form.advisoryExtraHourOverride || ''}
+                        onChange={(e) => setForm({ ...form, advisoryExtraHourOverride: e.target.value })}
+                        placeholder="Ex.: R$ 527,38 (quinhentos e vinte e sete reais e trinta e oito centavos)"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {docType === 'contrato' &&
+              !(form.clientType === 'corporate' && form.contractSubtype === 'assessoria_empresarial') && (
               <>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
@@ -1510,7 +1780,11 @@ export default function DocumentGenerator() {
             {/* Corpo do Contrato / Procuração */}
             <div className="relative z-10 flex-1 px-8 sm:px-12 py-6 font-serif leading-relaxed text-[13.5px] space-y-4">
 
-            {docType === 'contrato' ? (
+            {docType === 'contrato' &&
+            form.clientType === 'corporate' &&
+            form.contractSubtype === 'assessoria_empresarial' ? (
+              <CorporateAdvisoryContractPreview form={form} hl={hl} />
+            ) : docType === 'contrato' ? (
               <>
                 <h2 className="text-center font-bold text-base tracking-wide uppercase mb-4">
                   CONTRATO DE PRESTAÇÃO DE SERVIÇOS JURÍDICOS E HONORÁRIOS ADVOCATÍCIOS

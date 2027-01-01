@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   Library,
@@ -37,6 +38,7 @@ import {
   GED_CATEGORIES,
   GED_SUBTYPES_BY_CATEGORY,
   GED_TEMPLATE_VARIABLES,
+  buildOfficialCorporateAdvisoryGedDoc,
   buildWordDocHtml,
   getStarterGedDocuments,
   renderGedTemplate,
@@ -208,14 +210,13 @@ export default function GedJuridicoPanel() {
           const [cliRes, lawRes] = await Promise.all([
             supabase
               .from('clients')
-              .select('id, cpf_cnpj, client_type, lgpd_consent, created_at, users(full_name, email, phone)')
+              .select('id, cpf_cnpj, client_type, created_at, users(full_name, email, phone, lgpd_consent)')
               .order('created_at', { ascending: false }),
             supabase
               .from('lawsuits')
               .select(
                 'id, process_number, court, comarca, lawsuit_class, status, client_id, value_of_cause, distribution_date, active_parties, passive_parties, clients(id, users(full_name))'
-              )
-              .order('created_at', { ascending: false }),
+              ),
           ]);
 
           if (cliRes.data) {
@@ -229,7 +230,7 @@ export default function GedJuridicoPanel() {
                 client_phone: String(u?.phone || ''),
                 cpf_cnpj: String(c.cpf_cnpj || ''),
                 client_type: (c.client_type === 'corporate' ? 'corporate' : 'individual'),
-                lgpd_consent: Boolean(c.lgpd_consent),
+                lgpd_consent: Boolean(u?.lgpd_consent ?? true),
                 created_at: String(c.created_at || ''),
               };
             });
@@ -277,7 +278,40 @@ export default function GedJuridicoPanel() {
 
           setStorageMode('supabase');
           if (data && data.length > 0) {
-            setDocs(data as GedDocument[]);
+            const loaded = data as GedDocument[];
+            const hasAdvisory = loaded.some((d) =>
+              /assessoria\s+jur[ií]dica\s+empresarial/i.test(d.titulo || '')
+            );
+            if (!hasAdvisory) {
+              const advisoryTpl = buildOfficialCorporateAdvisoryGedDoc();
+              const { data: insertedAdv, error: insAdvErr } = await supabase
+                .from('ged_documentos')
+                .insert([
+                  {
+                    titulo: advisoryTpl.titulo,
+                    categoria: advisoryTpl.categoria,
+                    subtipo: advisoryTpl.subtipo,
+                    area: advisoryTpl.area,
+                    status_governanca: advisoryTpl.status_governanca,
+                    versao: advisoryTpl.versao,
+                    resumo: advisoryTpl.resumo,
+                    conteudo_texto: advisoryTpl.conteudo_texto,
+                    tags: advisoryTpl.tags,
+                    favorito: advisoryTpl.favorito,
+                    vezes_usado: 0,
+                    autor_nome: advisoryTpl.autor_nome,
+                  },
+                ])
+                .select('*')
+                .single();
+              if (!insAdvErr && insertedAdv) {
+                setDocs([insertedAdv as GedDocument, ...loaded]);
+              } else {
+                setDocs([advisoryTpl, ...loaded]);
+              }
+            } else {
+              setDocs(loaded);
+            }
           } else {
             // Se a tabela existe mas ainda está vazia, sugere os modelos iniciais prontos para salvar ou usar
             setDocs(getStarterGedDocuments());
@@ -1219,7 +1253,16 @@ export default function GedJuridicoPanel() {
                       {doc.autor_nome} • usado {doc.vezes_usado || 0}x
                     </span>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {/assessoria\s+jur[ií]dica\s+empresarial/i.test(doc.titulo || '') && (
+                        <Link
+                          href="/dashboard/advogado/documentos?template=assessoria_pj"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] font-bold text-xs shadow-2xs transition-colors"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>Planos T&amp;S</span>
+                        </Link>
+                      )}
                       <button
                         type="button"
                         onClick={() => openUseDrawer(doc)}
