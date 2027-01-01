@@ -41,7 +41,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
-import { uploadFileToSignedCloud } from '@/lib/signedCloudUpload';
+import { uploadDocumentSmart } from '@/lib/signedCloudUpload';
 import { formatWhatsAppUrl, parseLocalDate } from '@/lib/businessDays';
 import {
   compressClientAvatar,
@@ -1269,47 +1269,30 @@ export default function PastaClienteOrganizer() {
         const standardName = computeStandardName(seq, docLabel, targetFolder.client_name, file.name);
 
         let driveMeta: Partial<FolderFileItem> = { storageProvider: 'local' };
-        if (shouldUploadDrive && authToken) {
+        if (isSupabaseConfigured || shouldUploadDrive) {
           try {
-            const fd = new FormData();
-            fd.append('file', file);
-            fd.append('scope', 'client_folder');
-            fd.append('folderName', targetFolder.client_name);
-            fd.append('standardFileName', standardName);
-            const upRes = await fetch('/api/connectors/google/drive/upload', {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${authToken}` },
-              body: fd,
+            const uploaded = await uploadDocumentSmart({
+              file,
+              preferGoogleDrive: Boolean(shouldUploadDrive),
+              folderName: targetFolder.client_name,
+              standardFileName: standardName,
+              supabasePrefix: `pastas-clientes/${targetFolder.id}`,
+              shareWithClient: true,
             });
-            const upJson = await upRes.json();
-            if (upRes.ok && upJson?.success && upJson.webViewLink) {
+            if (uploaded.storageProvider === 'google_drive') {
               driveMeta = {
-                driveFileId: upJson.fileId,
-                driveWebViewLink: upJson.webViewLink,
-                driveFolderUrl: upJson.folderUrl,
+                driveFileId: uploaded.driveFileId,
+                driveWebViewLink: uploaded.driveWebViewLink,
+                driveFolderUrl: uploaded.driveFolderUrl,
                 storageProvider: 'google_drive',
+              };
+            } else {
+              driveMeta = {
+                driveWebViewLink: uploaded.driveWebViewLink,
               };
             }
           } catch {
             // mantém fallback local sem perder o registro
-          }
-        }
-
-        // Fallback / Upload direto em nuvem assinada (suporta arquivos até 50 MB sem limite da Vercel/RLS)
-        if (!driveMeta.driveWebViewLink && isSupabaseConfigured) {
-          try {
-            const uploaded = await uploadFileToSignedCloud(
-              file,
-              `pastas-clientes/${targetFolder.id}`
-            );
-            if (uploaded.publicUrl) {
-              driveMeta = {
-                ...driveMeta,
-                driveWebViewLink: uploaded.publicUrl,
-              };
-            }
-          } catch {
-            // mantém fallback local
           }
         }
 

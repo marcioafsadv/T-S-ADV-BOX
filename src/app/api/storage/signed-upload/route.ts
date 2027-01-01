@@ -47,18 +47,18 @@ export async function POST(request: Request) {
       const { error: createErr } = await adminClient.storage.createBucket(BUCKET_ID, {
         public: true,
         fileSizeLimit: MAX_FILE_SIZE_BYTES,
+        allowedMimeTypes: null,
       });
       if (createErr) {
         throw new Error(`Não foi possível criar o bucket ${BUCKET_ID}: ${createErr.message}`);
       }
-    } else if (
-      !existingBucket.public ||
-      (existingBucket.file_size_limit && existingBucket.file_size_limit < MAX_FILE_SIZE_BYTES)
-    ) {
+    } else {
+      // Garante que o bucket aceite qualquer MIME (PDF, DOCX, imagens) e arquivos até 50 MB
       await adminClient.storage
         .updateBucket(BUCKET_ID, {
           public: true,
           fileSizeLimit: MAX_FILE_SIZE_BYTES,
+          allowedMimeTypes: null,
         })
         .catch(() => {});
     }

@@ -3,7 +3,7 @@ import { getServerSupabaseClients } from '@/lib/connectorsServer';
 import { parseFolderProfile } from '@/lib/clientFolderProfile';
 import { normalizeClientName } from '@/lib/unifiedClientDirectory';
 import {
-  downloadDriveFileBuffer,
+  ensureDriveFileLinkReadable,
   refreshGoogleAccessTokenIfNeeded,
 } from '@/lib/googleDriveServer';
 import type { ClientFolder, FolderFileItem } from '@/lib/types';
@@ -97,31 +97,45 @@ export async function GET(request: Request) {
         f.kind !== 'contract_deadline'
     );
 
+    const mode = String(searchParams.get('mode') || 'json').trim().toLowerCase();
+
     if (matchedFile) {
-      // Caso A: arquivo no Google Drive do escritório -> faz proxy seguro no servidor sem exigir login Google do cliente!
+      // Caso A: arquivo no Google Drive -> garante permissão de leitura por link e retorna URL direta de preview/download
+      // (funciona para arquivos de 17 MB, 50 MB, 200 MB+ sem esbarrar no limite de 4,5 MB de resposta da Vercel!)
       if (matchedFile.driveFileId) {
         const { accessToken } = await refreshGoogleAccessTokenIfNeeded(adminClient, serviceKey);
-        const downloaded = await downloadDriveFileBuffer({
+        const links = await ensureDriveFileLinkReadable({
           accessToken,
           fileId: matchedFile.driveFileId,
-          maxBytes: 35 * 1024 * 1024,
         });
-        const safeFilename = (matchedFile.standardName || downloaded.name || 'documento.pdf')
-          .replace(/["\r\n]/g, '');
 
-        return new NextResponse(new Uint8Array(downloaded.buffer), {
-          status: 200,
-          headers: {
-            'Content-Type': downloaded.mimeType || 'application/pdf',
-            'Content-Disposition': `inline; filename="${safeFilename}"`,
-            'Cache-Control': 'private, max-age=300',
-          },
+        if (mode === 'redirect') {
+          return NextResponse.redirect(links.previewUrl);
+        }
+
+        return NextResponse.json({
+          success: true,
+          provider: 'google_drive',
+          title: matchedFile.standardName || matchedFile.originalName || 'Documento',
+          previewUrl: links.previewUrl,
+          openUrl: links.webViewLink,
+          downloadUrl: links.downloadUrl,
         });
       }
 
-      // Caso B: arquivo em Supabase Storage ou URL pública -> redireciona direto
+      // Caso B: arquivo em Supabase Storage ou URL pública -> retorna URL direta
       if (matchedFile.driveWebViewLink) {
-        return NextResponse.redirect(matchedFile.driveWebViewLink);
+        if (mode === 'redirect') {
+          return NextResponse.redirect(matchedFile.driveWebViewLink);
+        }
+        return NextResponse.json({
+          success: true,
+          provider: 'cloud',
+          title: matchedFile.standardName || matchedFile.originalName || 'Documento',
+          previewUrl: matchedFile.driveWebViewLink,
+          openUrl: matchedFile.driveWebViewLink,
+          downloadUrl: matchedFile.driveWebViewLink,
+        });
       }
 
       return NextResponse.json(
@@ -138,12 +152,23 @@ export async function GET(request: Request) {
       const realDocId = fileId.slice('ldoc-'.length);
       const { data: dbDoc } = await adminClient
         .from('documents')
-        .select('id, file_url')
+        .select('id, file_name, file_url')
         .eq('id', realDocId)
         .maybeSingle();
 
       if (dbDoc?.file_url) {
-        return NextResponse.redirect(String(dbDoc.file_url));
+        const url = String(dbDoc.file_url);
+        if (mode === 'redirect') {
+          return NextResponse.redirect(url);
+        }
+        return NextResponse.json({
+          success: true,
+          provider: 'cloud',
+          title: String(dbDoc.file_name || 'Documento'),
+          previewUrl: url,
+          openUrl: url,
+          downloadUrl: url,
+        });
       }
     }
 

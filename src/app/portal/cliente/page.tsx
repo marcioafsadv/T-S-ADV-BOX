@@ -276,26 +276,23 @@ export default function ClientPortalPage() {
   const [openingDocId, setOpeningDocId] = useState<string | null>(null);
   const [docPreview, setDocPreview] = useState<{
     title: string;
-    url: string;
-    isObjectUrl: boolean;
+    previewUrl: string;
+    openUrl: string;
+    downloadUrl: string;
     isImage: boolean;
     downloadName: string;
   } | null>(null);
 
   const closeDocPreview = () => {
-    setDocPreview((prev) => {
-      if (prev?.isObjectUrl) {
-        URL.revokeObjectURL(prev.url);
-      }
-      return null;
-    });
+    setDocPreview(null);
   };
 
   const handleOpenPortalDocument = async (doc: PortalSharedFile) => {
     const fileLabel = doc.standardName || doc.originalName || 'Documento.pdf';
     const isImageFile = /\.(png|jpe?g|webp|gif)$/i.test(fileLabel);
 
-    // Se o arquivo estiver no Google Drive privado do escritório, faz streaming autenticado via servidor
+    // Se o arquivo estiver no Google Drive, garante permissão de leitura por link no servidor
+    // e obtém URLs diretas de preview/download (funciona até para PDFs de 17 MB+ sem limite da Vercel!)
     if (doc.hasDriveFile) {
       setOpeningDocId(doc.id);
       try {
@@ -306,25 +303,28 @@ export default function ClientPortalPage() {
           return;
         }
         const res = await fetch(
-          `/api/portal/cliente/document?fileId=${encodeURIComponent(doc.id)}`,
+          `/api/portal/cliente/document?fileId=${encodeURIComponent(doc.id)}&mode=json`,
           {
             headers: { Authorization: `Bearer ${token}` },
           }
         );
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}));
-          throw new Error(
-            (errJson as { error?: string }).error || 'Não foi possível abrir este documento.'
-          );
+        const json = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          error?: string;
+          previewUrl?: string;
+          openUrl?: string;
+          downloadUrl?: string;
+        };
+        if (!res.ok || !json.previewUrl) {
+          throw new Error(json.error || 'Não foi possível abrir este documento.');
         }
-        const contentType = res.headers.get('content-type') || '';
-        const blob = await res.blob();
-        const objectUrl = URL.createObjectURL(blob);
         setDocPreview({
           title: fileLabel,
-          url: objectUrl,
-          isObjectUrl: true,
-          isImage: isImageFile || contentType.startsWith('image/'),
+          previewUrl: json.previewUrl,
+          openUrl: json.openUrl || json.previewUrl,
+          downloadUrl: json.downloadUrl || json.openUrl || json.previewUrl,
+          // Google Drive /preview renderiza tanto PDFs quanto imagens nativamente em iframe
+          isImage: false,
           downloadName: fileLabel,
         });
       } catch (err: unknown) {
@@ -338,8 +338,9 @@ export default function ClientPortalPage() {
     if (doc.downloadUrl) {
       setDocPreview({
         title: fileLabel,
-        url: doc.downloadUrl,
-        isObjectUrl: false,
+        previewUrl: doc.downloadUrl,
+        openUrl: doc.downloadUrl,
+        downloadUrl: doc.downloadUrl,
         isImage: isImageFile,
         downloadName: fileLabel,
       });
@@ -2096,7 +2097,9 @@ export default function ClientPortalPage() {
               </h3>
               <div className="flex items-center gap-2 shrink-0">
                 <a
-                  href={docPreview.url}
+                  href={docPreview.downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   download={docPreview.downloadName}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
                 >
@@ -2104,7 +2107,7 @@ export default function ClientPortalPage() {
                   <span>Baixar</span>
                 </a>
                 <a
-                  href={docPreview.url}
+                  href={docPreview.openUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm"
@@ -2125,14 +2128,14 @@ export default function ClientPortalPage() {
               {docPreview.isImage ? (
                 /* eslint-disable-next-line @next/next/no-img-element */
                 <img
-                  src={docPreview.url}
+                  src={docPreview.previewUrl}
                   alt={docPreview.title}
                   className="max-w-full max-h-full rounded-xl shadow-lg object-contain bg-white"
                 />
               ) : (
                 <iframe
                   title={docPreview.title}
-                  src={docPreview.url}
+                  src={docPreview.previewUrl}
                   className="w-full h-full rounded-xl bg-white shadow-lg border border-slate-300"
                 />
               )}

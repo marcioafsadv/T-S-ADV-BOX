@@ -307,6 +307,97 @@ export async function uploadBufferToGoogleDrive(params: {
 }
 
 /**
+ * Inicia uma sessão de upload resumível direto do navegador para o Google Drive.
+ * - Contorna completamente o limite de 4,5 MB da Vercel (suporta PDFs de 17 MB, 50 MB, 200 MB+)
+ * - Não expõe o OAuth access_token do escritório ao navegador (retorna apenas a URL única da sessão)
+ */
+export async function createResumableDriveUploadSession(params: {
+  accessToken: string;
+  parentFolderId: string;
+  fileName: string;
+  mimeType: string;
+  fileSize?: number;
+  origin?: string;
+}): Promise<{ uploadUrl: string }> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${params.accessToken}`,
+    'Content-Type': 'application/json; charset=UTF-8',
+    'X-Upload-Content-Type': params.mimeType || 'application/octet-stream',
+  };
+  if (params.fileSize && params.fileSize > 0) {
+    headers['X-Upload-Content-Length'] = String(params.fileSize);
+  }
+  if (params.origin) {
+    headers['Origin'] = params.origin;
+  }
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,webViewLink,webContentLink,size',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: params.fileName,
+        parents: [params.parentFolderId],
+      }),
+      signal: AbortSignal.timeout(20000),
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    throw new Error(
+      `Falha ao iniciar upload direto no Google Drive: ${errText.slice(0, 220)}`
+    );
+  }
+
+  const uploadUrl = res.headers.get('location') || res.headers.get('Location');
+  if (!uploadUrl) {
+    throw new Error('O Google Drive não retornou a URL da sessão de upload.');
+  }
+
+  return { uploadUrl };
+}
+
+/**
+ * Garante permissão de leitura por link ("qualquer pessoa com o link") em um arquivo específico do Drive
+ * para permitir visualização segura no Portal do Cliente sem exigir login Google do cliente
+ * e sem esbarrar no limite de 4,5 MB de resposta da Vercel.
+ */
+export async function ensureDriveFileLinkReadable(params: {
+  accessToken: string;
+  fileId: string;
+}): Promise<{ webViewLink: string; previewUrl: string; downloadUrl: string }> {
+  const cleanId = params.fileId.trim();
+  if (!cleanId) {
+    throw new Error('fileId do Google Drive inválido.');
+  }
+
+  // Cria permissão anyone/reader (idempotente no Drive v3)
+  await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}/permissions`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        role: 'reader',
+        type: 'anyone',
+      }),
+      signal: AbortSignal.timeout(15000),
+    }
+  ).catch(() => {});
+
+  return {
+    webViewLink: `https://drive.google.com/file/d/${cleanId}/view`,
+    previewUrl: `https://drive.google.com/file/d/${cleanId}/preview`,
+    downloadUrl: `https://drive.google.com/uc?export=download&id=${cleanId}`,
+  };
+}
+
+/**
  * Baixa um arquivo diretamente do Google Drive do escritório (metadados + conteúdo binário)
  * para análise multimodal por IA no servidor, sem precisar reenviar o arquivo manualmente.
  */

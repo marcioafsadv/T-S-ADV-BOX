@@ -18,7 +18,7 @@ import {
   CloudUpload,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
-import { uploadFileToSignedCloud } from '@/lib/signedCloudUpload';
+import { uploadDocumentSmart } from '@/lib/signedCloudUpload';
 import { normalizeClientName } from '@/lib/unifiedClientDirectory';
 import type { ClientFolder, FolderFileItem, ProcessoAtivo } from '@/lib/types';
 
@@ -282,16 +282,11 @@ export default function LawsuitDocumentsPanel({
           (f.lawsuitId === lawsuit.id || f.lawsuitNumber === lawsuit.process_number)
       ).length;
 
-      let authToken: string | null = null;
-      if (driveConnected) {
-        const { data: sess } = await supabase.auth.getSession();
-        authToken = sess.session?.access_token || null;
-      }
-
       const subFolderName = buildProcessSubfolderName(lawsuit);
       const added: FolderFileItem[] = [];
       let uploadedDriveCount = 0;
       let uploadedCloudCount = 0;
+      const uploadErrors: string[] = [];
 
       for (let i = 0; i < incoming.length; i++) {
         const file = incoming[i];
@@ -307,50 +302,36 @@ export default function LawsuitDocumentsPanel({
 
         let driveMeta: Partial<FolderFileItem> = { storageProvider: 'local' };
 
-        // 1. Tenta Google Drive para arquivos até 4 MB (limite de payload das APIs serverless da Vercel)
-        const canUseVercelDriveProxy = driveConnected && authToken && file.size <= 4 * 1024 * 1024;
-        if (canUseVercelDriveProxy) {
+        if (isSupabaseConfigured || driveConnected) {
           try {
-            const fd = new FormData();
-            fd.append('file', file);
-            fd.append('scope', 'client_folder');
-            fd.append('folderName', targetFolder.client_name);
-            fd.append('subFolderName', subFolderName);
-            fd.append('standardFileName', standardName);
-
-            const res = await fetch('/api/connectors/google/drive/upload', {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${authToken}` },
-              body: fd,
+            const uploaded = await uploadDocumentSmart({
+              file,
+              preferGoogleDrive: driveConnected,
+              folderName: targetFolder.client_name,
+              subFolderName,
+              standardFileName: standardName,
+              supabasePrefix: `ged-processos/${lawsuit.id}`,
+              shareWithClient: true,
             });
-            const json = await res.json();
-            if (res.ok && json?.success && json.webViewLink) {
+            if (uploaded.storageProvider === 'google_drive') {
               driveMeta = {
-                driveFileId: json.fileId,
-                driveWebViewLink: json.webViewLink,
-                driveFolderUrl: json.folderUrl,
+                driveFileId: uploaded.driveFileId,
+                driveWebViewLink: uploaded.driveWebViewLink,
+                driveFolderUrl: uploaded.driveFolderUrl,
                 storageProvider: 'google_drive',
               };
               uploadedDriveCount++;
-            }
-          } catch {
-            // segue para fallback Supabase Storage abaixo
-          }
-        }
-
-        // 2. Upload direto na nuvem via URL assinada (suporta até 50 MB, ideal para Cópia Integral!)
-        if (!driveMeta.driveWebViewLink && isSupabaseConfigured) {
-          try {
-            const uploaded = await uploadFileToSignedCloud(file, `ged-processos/${lawsuit.id}`);
-            if (uploaded.publicUrl) {
+            } else {
               driveMeta = {
-                ...driveMeta,
-                driveWebViewLink: uploaded.publicUrl,
+                driveWebViewLink: uploaded.driveWebViewLink,
+                storageProvider: 'local',
               };
               uploadedCloudCount++;
             }
-          } catch (cloudErr) {
-            console.error('Erro no upload assinado para a nuvem:', cloudErr);
+          } catch (upErr) {
+            uploadErrors.push(
+              `${file.name}: ${upErr instanceof Error ? upErr.message : String(upErr)}`
+            );
           }
         }
 
@@ -372,11 +353,17 @@ export default function LawsuitDocumentsPanel({
 
       await persistFolderFiles(targetFolder, [...existingFiles, ...added]);
 
+      if (uploadErrors.length > 0 && uploadedDriveCount === 0 && uploadedCloudCount === 0) {
+        alert(
+          `Arquivo(s) registrado(s) na pasta, mas houve erro ao enviar para a nuvem:\n${uploadErrors.join('\n')}`
+        );
+      }
+
       setStatusFeedback(
         uploadedDriveCount > 0 && uploadedCloudCount > 0
-          ? `${uploadedDriveCount} enviado(s) ao Google Drive e ${uploadedCloudCount} salvo(s) na nuvem do portal (arquivos grandes) — já disponíveis para o cliente!`
+          ? `${uploadedDriveCount} enviado(s) ao Google Drive e ${uploadedCloudCount} salvo(s) na nuvem — já liberados para visualização no Portal do Cliente!`
           : uploadedDriveCount > 0
-            ? `${uploadedDriveCount} arquivo(s) enviado(s) para o Google Drive em "${targetFolder.client_name} / ${subFolderName}" e liberado(s) no Portal do Cliente!`
+            ? `${uploadedDriveCount} arquivo(s) enviado(s) direto para o Google Drive em "${targetFolder.client_name} / ${subFolderName}" e liberado(s) no Portal do Cliente!`
             : uploadedCloudCount > 0
               ? `${uploadedCloudCount} arquivo(s) salvo(s) na nuvem e liberado(s) para visualização na Área do Cliente!`
               : `${added.length} arquivo(s) registrado(s) na pasta deste processo.`
@@ -428,20 +415,30 @@ export default function LawsuitDocumentsPanel({
   };
 
   const handleReuploadToCloud = async (item: FolderFileItem, file: File) => {
-    if (!folder || !isSupabaseConfigured) return;
+    if (!folder) return;
     setUploading(true);
     setStatusFeedback(null);
     try {
-      const uploaded = await uploadFileToSignedCloud(file, `ged-processos/${lawsuit.id}`);
-      if (!uploaded.publicUrl) {
-        throw new Error('Não foi possível obter a URL pública do arquivo.');
-      }
+      const subFolderName = buildProcessSubfolderName(lawsuit);
+      const uploaded = await uploadDocumentSmart({
+        file,
+        preferGoogleDrive: driveConnected,
+        folderName: folder.client_name,
+        subFolderName,
+        standardFileName: item.standardName || file.name,
+        supabasePrefix: `ged-processos/${lawsuit.id}`,
+        shareWithClient: item.clientVisible !== false,
+      });
 
       const nextFiles = (folder.files || []).map((f) =>
         f.id === item.id
           ? {
               ...f,
-              driveWebViewLink: uploaded.publicUrl,
+              driveFileId: uploaded.driveFileId || f.driveFileId,
+              driveWebViewLink: uploaded.driveWebViewLink,
+              driveFolderUrl: uploaded.driveFolderUrl || f.driveFolderUrl,
+              storageProvider:
+                uploaded.storageProvider === 'google_drive' ? ('google_drive' as const) : f.storageProvider,
               sizeKb: Math.max(1, Math.round(file.size / 1024)),
               clientVisible: f.clientVisible !== false,
             }
@@ -449,7 +446,9 @@ export default function LawsuitDocumentsPanel({
       );
       await persistFolderFiles(folder, nextFiles);
       setStatusFeedback(
-        `"${item.standardName}" enviado para a nuvem com sucesso e já liberado para visualização na Área do Cliente!`
+        uploaded.storageProvider === 'google_drive'
+          ? `"${item.standardName}" enviado direto para o Google Drive e liberado para visualização na Área do Cliente!`
+          : `"${item.standardName}" enviado para a nuvem com sucesso e já liberado para visualização na Área do Cliente!`
       );
     } catch (err: unknown) {
       alert(
