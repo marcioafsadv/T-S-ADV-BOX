@@ -6,6 +6,7 @@ import {
   Camera,
   Check,
   Copy,
+  FileText,
   GitBranch,
   Link2,
   Loader2,
@@ -699,17 +700,33 @@ export default function LawsuitIncidentsPanel({
             }}
             className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-900/70 border border-[#b8975a]/35 space-y-4"
           >
-            {/* Leitor IA de Print do e-SAJ / eproc */}
-            <div className="p-3.5 rounded-xl bg-gradient-to-r from-[#0f172a] to-[#1a2640] text-white border border-[#b8975a]/40 space-y-2">
+            {/* Leitor IA de Print ou PDF do e-SAJ / eproc */}
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dropped = e.dataTransfer.files?.[0];
+                if (
+                  dropped &&
+                  (dropped.type.startsWith('image/') ||
+                    dropped.type === 'application/pdf' ||
+                    dropped.name.toLowerCase().endsWith('.pdf'))
+                ) {
+                  void handleExtractPrint(dropped);
+                }
+              }}
+              className="p-3.5 rounded-xl bg-gradient-to-r from-[#0f172a] to-[#1a2640] text-white border border-[#b8975a]/40 space-y-2"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-[#e2c690]" />
                   <div>
                     <p className="text-xs font-extrabold text-white">
-                      Leitor IA de Print (e-SAJ / eproc / PJe)
+                      Leitor IA de PDF ou Print (e-SAJ / eproc / PJe)
                     </p>
                     <p className="text-[11px] text-slate-300">
-                      Cole o print do Cumprimento de Sentença (<kbd className="px-1 py-0.5 rounded bg-white/10 font-mono text-[10px]">Ctrl+V</kbd>) para preencher CNJ, status, Segredo de Justiça e andamentos automaticamente.
+                      Anexe o <strong>PDF dos andamentos</strong> (ou cole print com{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-white/10 font-mono text-[10px]">Ctrl+V</kbd>) para preencher CNJ, status, Segredo de Justiça e sincronizar todas as movimentações.
                     </p>
                   </div>
                 </div>
@@ -725,20 +742,21 @@ export default function LawsuitIncidentsPanel({
                     ) : (
                       <Camera className="h-3.5 w-3.5" />
                     )}
-                    <span>{extractingPrint ? 'Lendo print...' : 'Colar Print'}</span>
+                    <span>{extractingPrint ? 'Lendo com IA...' : 'Colar Print'}</span>
                   </button>
                   <button
                     type="button"
                     disabled={extractingPrint}
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/15 text-[11px] font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/15 text-[11px] font-bold cursor-pointer"
                   >
-                    <span>Escolher print</span>
+                    <FileText className="h-3.5 w-3.5 text-[#e2c690]" />
+                    <span>Anexar PDF / Print</span>
                   </button>
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,application/pdf,.pdf"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];

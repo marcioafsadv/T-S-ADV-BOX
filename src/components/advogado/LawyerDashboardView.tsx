@@ -51,6 +51,7 @@ import {
   getEffectiveLawsuitStatus,
   getLawsuitStatusBadgeStyle,
   INCIDENT_TYPE_OPTIONS,
+  inferIncidentTypeFromClass,
   mergeLawsuitWithRelation,
   toDbLawsuitStatus,
   type LawsuitDisplayStatus,
@@ -196,7 +197,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [procCourt, setProcCourt] = useState('');
   const [procComarca, setProcComarca] = useState('');
   const [procClass, setProcClass] = useState('');
-  const [procStatus, setProcStatus] = useState<'Ativo' | 'Suspenso' | 'Arquivado'>('Ativo');
+  const [procStatus, setProcStatus] = useState<LawsuitDisplayStatus>('Ativo');
+  const [procIsSecret, setProcIsSecret] = useState(false);
+  const [procParentLawsuitId, setProcParentLawsuitId] = useState('');
+  const [procIncidentType, setProcIncidentType] = useState('Cumprimento de Sentença');
   const [procClientId, setProcClientId] = useState('');
   const [procCustomClientName, setProcCustomClientName] = useState('');
 
@@ -250,12 +254,18 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [esajPasteText, setEsajPasteText] = useState('');
   const [importPasteMode, setImportPasteMode] = useState<'screenshot' | 'text'>('screenshot');
   const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
+  const [screenshotFileName, setScreenshotFileName] = useState<string | null>(null);
   const [isExtractingScreenshot, setIsExtractingScreenshot] = useState(false);
   const [screenshotFeedback, setScreenshotFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
   const [isDraggingScreenshot, setIsDraggingScreenshot] = useState(false);
+  const [isSyncingDrawerPdf, setIsSyncingDrawerPdf] = useState(false);
+  const [drawerPdfFeedback, setDrawerPdfFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [editExtractedMovements, setEditExtractedMovements] = useState<
+    Array<{ title: string; description_leiga: string; event_date: string }>
+  >([]);
 
   // Estados do Drawer Lateral de Detalhes do Processo
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
@@ -1599,7 +1609,11 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     );
   };
 
-  const applyAutoMatchedClient = (activeParties?: string | null, passiveParties?: string | null) => {
+  const applyAutoMatchedClient = (
+    activeParties?: string | null,
+    passiveParties?: string | null,
+    legalRepresentative?: string | null
+  ) => {
     const activeList = String(activeParties || '')
       .split(',')
       .map((s) => s.trim())
@@ -1608,13 +1622,26 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const allParties = [...activeList, ...passiveList];
+    const repList = String(legalRepresentative || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const allParties = [...repList, ...activeList, ...passiveList];
 
     const matched = clientsList.find((c) => {
-      const cname = c.client_name.trim().toLocaleLowerCase('pt-BR');
+      const cname = normalizeClientName(c.client_name);
       return allParties.some((party) => {
-        const pLower = party.toLocaleLowerCase('pt-BR');
-        return cname === pLower || cname.includes(pLower) || pLower.includes(cname);
+        const pNorm = normalizeClientName(party);
+        if (!cname || !pNorm) return false;
+        if (cname === pNorm || cname.includes(pNorm) || pNorm.includes(cname)) return true;
+        // Tolera pequenas variações (ex.: "Kassiane Guedes de Mota" vs "Kassiane Guedes da Mota")
+        const cTokens = cname.split(' ').filter((t) => t.length >= 3);
+        const pTokens = pNorm.split(' ').filter((t) => t.length >= 3);
+        if (cTokens.length >= 2 && pTokens.length >= 2) {
+          const common = pTokens.filter((t) => cTokens.includes(t));
+          return common.length >= Math.min(cTokens.length, pTokens.length);
+        }
+        return false;
       });
     });
 
@@ -1631,6 +1658,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
 
   const applyExtractedLawsuitFields = (parsed: {
     process_number?: string | null;
+    parent_process_number?: string | null;
     court?: string | null;
     comarca?: string | null;
     lawsuit_class?: string | null;
@@ -1638,6 +1666,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     distribution_date?: string | null;
     active_parties?: string | null;
     passive_parties?: string | null;
+    legal_representative?: string | null;
+    status?: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
+    display_status?: LawsuitDisplayStatus | null;
+    is_secret?: boolean;
     movements?: Array<{ title: string; description_leiga: string; event_date: string }>;
   }) => {
     if (parsed.process_number) setProcNumber(parsed.process_number);
@@ -1648,13 +1680,37 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     if (parsed.distribution_date) setProcDistributionDate(parsed.distribution_date);
     if (parsed.active_parties) setProcActiveParties(parsed.active_parties);
     if (parsed.passive_parties) setProcPassiveParties(parsed.passive_parties);
+    if (parsed.display_status) {
+      setProcStatus(parsed.display_status);
+    } else if (parsed.status) {
+      setProcStatus(parsed.status);
+    }
+    if (typeof parsed.is_secret === 'boolean') {
+      setProcIsSecret(parsed.is_secret);
+    }
+    if (parsed.parent_process_number) {
+      const parentDigits = parsed.parent_process_number.replace(/\D/g, '');
+      const matchedParent = lawsuitsList.find(
+        (l) =>
+          l.process_number === parsed.parent_process_number ||
+          (parentDigits.length >= 15 && l.process_number.replace(/\D/g, '') === parentDigits)
+      );
+      if (matchedParent) {
+        setProcParentLawsuitId(matchedParent.id);
+        setProcIncidentType(inferIncidentTypeFromClass(parsed.lawsuit_class));
+        // Se o principal já tem cliente vinculado, herda automaticamente caso não dê match por nome
+        if (matchedParent.client_id) {
+          setProcClientId(matchedParent.client_id);
+        }
+      }
+    }
     if (Array.isArray(parsed.movements) && parsed.movements.length > 0) {
       setProcMovements(parsed.movements);
     }
     const effectiveActive = parsed.active_parties || procActiveParties;
     const effectivePassive = parsed.passive_parties || procPassiveParties;
-    if (effectiveActive || effectivePassive) {
-      applyAutoMatchedClient(effectiveActive, effectivePassive);
+    if (effectiveActive || effectivePassive || parsed.legal_representative) {
+      applyAutoMatchedClient(effectiveActive, effectivePassive, parsed.legal_representative);
     }
   };
 
@@ -1665,14 +1721,24 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     setIsExtractingScreenshot(true);
 
     try {
-      // Gera prévia visual da imagem colada/selecionada
-      const previewDataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Falha ao ler a imagem.'));
-        reader.readAsDataURL(file);
-      });
-      setScreenshotPreviewUrl(previewDataUrl);
+      const fileName = file instanceof File ? file.name : 'print-processo.png';
+      const isPdf =
+        file.type === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+
+      if (isPdf) {
+        setScreenshotPreviewUrl(null);
+        setScreenshotFileName(fileName);
+      } else {
+        setScreenshotFileName(null);
+        // Gera prévia visual da imagem colada/selecionada
+        const previewDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Falha ao ler a imagem.'));
+          reader.readAsDataURL(file);
+        });
+        setScreenshotPreviewUrl(previewDataUrl);
+      }
 
       const formData = new FormData();
       const uploadFile =
@@ -1692,7 +1758,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           type: 'error',
           message:
             json?.error ||
-            'Não foi possível ler os dados deste print. Tente um recorte mais nítido da tela do processo.',
+            'Não foi possível ler os dados deste arquivo. Tente um PDF de consulta processual ou print mais nítido.',
         });
         return;
       }
@@ -1709,19 +1775,23 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
               ? 'PJe'
               : 'Tribunal';
 
-      const partsStatus =
-        data.active_parties && data.passive_parties
-          ? 'Autor e Réu identificados!'
-          : data.active_parties || data.passive_parties
-            ? 'Parte identificada (se faltar o outro polo, cole um print da tabela de Partes).'
-            : 'Print lido — se a tabela de Partes não estava visível, cole um 2º print dela que complementamos sem apagar os demais campos!';
+      const extras: string[] = [];
+      if (Array.isArray(data.movements) && data.movements.length > 0) {
+        extras.push(`${data.movements.length} andamento(s) capturado(s)`);
+      }
+      if (data.display_status) extras.push(`Status: ${data.display_status}`);
+      if (data.is_secret) extras.push('Segredo de Justiça');
+      if (data.parent_process_number) extras.push(`Principal: ${data.parent_process_number}`);
 
+      const sourceLabel = isPdf ? 'PDF' : 'print';
       setScreenshotFeedback({
         type: 'success',
-        message: `${json.fieldsFilled || 0} campo(s) preenchido(s) via print (${sysLabel}) — ${partsStatus}`,
+        message: `${json.fieldsFilled || 0} campo(s) preenchido(s) via ${sourceLabel} (${sysLabel})${
+          extras.length ? ` • ${extras.join(' • ')}` : ''
+        }`,
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao enviar print para leitura por IA.';
+      const msg = err instanceof Error ? err.message : 'Erro ao enviar arquivo para leitura por IA.';
       setScreenshotFeedback({ type: 'error', message: msg });
     } finally {
       setIsExtractingScreenshot(false);
@@ -1765,6 +1835,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const closeAddProcessModal = () => {
     setShowAddProcessModal(false);
     setScreenshotPreviewUrl(null);
+    setScreenshotFileName(null);
     setScreenshotFeedback(null);
     setIsExtractingScreenshot(false);
     setIsDraggingScreenshot(false);
@@ -1951,7 +2022,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             court: procCourt,
             comarca: procComarca,
             lawsuit_class: procClass,
-            status: procStatus,
+            status: toDbLawsuitStatus(procStatus),
             value_of_cause: procValueOfCause || null,
             distribution_date: procDistributionDate || null,
             active_parties: procActiveParties || null,
@@ -1968,11 +2039,29 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           throw new Error(payload.error || 'Erro ao cadastrar cliente e processo automaticamente.');
         }
 
+        if (payload.lawsuitId && (procStatus === 'Extinto' || procIsSecret || procParentLawsuitId)) {
+          await fetch('/api/lawsuits/incidents', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              action: 'link',
+              lawsuitId: payload.lawsuitId,
+              parentLawsuitId: procParentLawsuitId || null,
+              incidentType: procParentLawsuitId ? procIncidentType || 'Cumprimento de Sentença' : null,
+              displayStatus: procStatus,
+              isSecret: procIsSecret,
+            }),
+          }).catch(() => {});
+        }
+
         alert(
           payload.alreadyExists
             ? payload.message
             : payload.clientCreated
-              ? `Cliente "${payload.clientName}" cadastrado automaticamente e processo salvo com histórico do CNJ!`
+              ? `Cliente "${payload.clientName}" cadastrado automaticamente e processo salvo com ${procMovements.length || 0} andamento(s)!`
               : `Processo vinculado ao cliente "${payload.clientName}" e salvo com sucesso!`
         );
 
@@ -1988,7 +2077,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         court: procCourt,
         comarca: procComarca,
         lawsuit_class: procClass,
-        status: procStatus,
+        status: toDbLawsuitStatus(procStatus),
         client_id: procClientId,
         value_of_cause: procValueOfCause || null,
         distribution_date: procDistributionDate || null,
@@ -2005,23 +2094,55 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             .single();
           if (error) throw error;
 
-          // Se houver histórico de movimentações pré-buscadas no CNJ, insere todas no timeline_events
-          if (inserted && procMovements.length > 0) {
-            const eventsToInsert = procMovements.map(m => ({
-              lawsuit_id: inserted.id,
-              title: m.title,
-              description_leiga: m.description_leiga,
-              event_date: m.event_date,
-              status: 'done'
-            }));
-            const { error: evErr } = await supabase.from('timeline_events').insert(eventsToInsert);
-            if (evErr) {
-              console.warn('Aviso ao importar linha do tempo do CNJ:', evErr);
-              alert('O processo foi cadastrado com sucesso, mas não foi possível importar a linha do tempo automática do CNJ (provavelmente devido a políticas de segurança RLS na tabela timeline_events). Você pode cadastrar andamentos manualmente no painel do processo.');
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          const token = session?.access_token;
+
+          // Sincroniza todas as movimentações capturadas (CNJ, PDF ou Print) via API do servidor (sem bloqueio RLS)
+          let syncedMovs = 0;
+          if (inserted && procMovements.length > 0 && token) {
+            const syncRes = await fetch('/api/lawsuits/sync-from-document', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                lawsuitId: inserted.id,
+                movements: procMovements,
+              }),
+            });
+            if (syncRes.ok) {
+              const syncJson = await syncRes.json();
+              syncedMovs = Number(syncJson.addedCount || 0);
             }
           }
-          
-          alert('Processo cadastrado e histórico do CNJ importado com sucesso!');
+
+          // Salva status Extinto, Segredo de Justiça e vínculo de Processo Principal (se houver)
+          if (inserted && token && (procStatus === 'Extinto' || procIsSecret || procParentLawsuitId)) {
+            await fetch('/api/lawsuits/incidents', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                action: 'link',
+                lawsuitId: inserted.id,
+                parentLawsuitId: procParentLawsuitId || null,
+                incidentType: procParentLawsuitId ? procIncidentType || 'Cumprimento de Sentença' : null,
+                displayStatus: procStatus,
+                isSecret: procIsSecret,
+              }),
+            }).catch(() => {});
+          }
+
+          alert(
+            syncedMovs > 0
+              ? `Processo cadastrado e ${syncedMovs} movimentação(ões) sincronizada(s) com sucesso!`
+              : 'Processo cadastrado com sucesso!'
+          );
           fetchLawsuits(); // Recarrega a lista
         } catch (err: any) {
           alert('Erro ao cadastrar processo: ' + err.message);
@@ -2032,7 +2153,11 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
         const mockNew: ProcessoAtivo = {
           id: `processo-mock-${Date.now()}`,
           client_name: selectedClient?.client_name || resolvedAutoName || 'Cliente Geral',
-          ...dataNew
+          ...dataNew,
+          display_status: procStatus,
+          is_secret: procIsSecret,
+          parent_lawsuit_id: procParentLawsuitId || null,
+          incident_type: procParentLawsuitId ? procIncidentType : null,
         };
         setLawsuitsList(prev => [mockNew, ...prev]);
       }
@@ -2043,6 +2168,9 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     setProcComarca('');
     setProcClass('');
     setProcStatus('Ativo');
+    setProcIsSecret(false);
+    setProcParentLawsuitId('');
+    setProcIncidentType('Cumprimento de Sentença');
     setProcClientId('');
     setProcCustomClientName('');
     setProcValueOfCause('');
@@ -2050,6 +2178,9 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     setProcMovements([]);
     setProcActiveParties('');
     setProcPassiveParties('');
+    setScreenshotPreviewUrl(null);
+    setScreenshotFileName(null);
+    setScreenshotFeedback(null);
     setShowAddProcessModal(false);
   };
 
@@ -2122,13 +2253,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           status?: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
           display_status?: LawsuitDisplayStatus | null;
           is_secret?: boolean;
+          movements?: Array<{ title: string; description_leiga: string; event_date: string }>;
         };
       };
 
       if (!res.ok || !json.success || !json.data) {
         setEditPrintFeedback({
           ok: false,
-          text: json.error || 'Não foi possível ler os dados deste print.',
+          text: json.error || 'Não foi possível ler os dados deste arquivo.',
         });
         return;
       }
@@ -2150,14 +2282,19 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       if (typeof d.is_secret === 'boolean') {
         setEditIsSecret(d.is_secret);
       }
+      if (Array.isArray(d.movements) && d.movements.length > 0) {
+        setEditExtractedMovements(d.movements);
+      }
 
       const highlights: string[] = [];
       if (d.value_of_cause) highlights.push(`Valor da Causa: ${d.value_of_cause}`);
-      if (d.status) highlights.push(`Status: ${d.status}`);
+      if (d.display_status || d.status) highlights.push(`Status: ${d.display_status || d.status}`);
+      if (d.is_secret) highlights.push('Segredo de Justiça');
       if (d.court) highlights.push(`Vara atualizada`);
+      if (d.movements?.length) highlights.push(`${d.movements.length} andamento(s)`);
       setEditPrintFeedback({
         ok: true,
-        text: `Print lido com IA! ${highlights.length ? highlights.join(' · ') : 'Campos preenchidos'} — clique em Salvar Alterações.`,
+        text: `Arquivo lido com IA! ${highlights.length ? highlights.join(' · ') : 'Campos preenchidos'} — clique em Salvar Alterações.`,
       });
     } catch (err: unknown) {
       setEditPrintFeedback({
@@ -2246,8 +2383,24 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
               isSecret: editIsSecret,
             }),
           });
+
+          // Se houve andamentos extraídos de um PDF/print no modal de edição, sincroniza na linha do tempo
+          if (editExtractedMovements.length > 0) {
+            await fetch('/api/lawsuits/sync-from-document', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${session.access_token}`,
+              },
+              body: JSON.stringify({
+                lawsuitId: editingProcess.id,
+                movements: editExtractedMovements,
+              }),
+            }).catch(() => {});
+          }
         }
 
+        setEditExtractedMovements([]);
         alert('Processo atualizado com sucesso!');
         fetchLawsuits();
       } else {
@@ -2271,6 +2424,107 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       setEditingProcess(null);
     } catch (err: any) {
       alert('Erro ao atualizar processo: ' + err.message);
+    }
+  };
+
+  // Sincronização inteligente de andamentos via PDF / Print (ideal para processos em Segredo de Justiça)
+  const handleSyncDrawerFromDocument = async (file: File) => {
+    if (!selectedLawsuitForDetail) return;
+    setIsSyncingDrawerPdf(true);
+    setDrawerPdfFeedback(null);
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+
+      const extRes = await fetch('/api/lawsuits/extract-from-screenshot', {
+        method: 'POST',
+        body: fd,
+      });
+      const extJson = (await extRes.json()) as {
+        success?: boolean;
+        error?: string;
+        data?: {
+          court?: string | null;
+          comarca?: string | null;
+          lawsuit_class?: string | null;
+          value_of_cause?: string | null;
+          distribution_date?: string | null;
+          active_parties?: string | null;
+          passive_parties?: string | null;
+          display_status?: LawsuitDisplayStatus | null;
+          is_secret?: boolean;
+          movements?: Array<{ title: string; description_leiga: string; event_date: string }>;
+        };
+      };
+
+      if (!extRes.ok || !extJson.success || !extJson.data) {
+        throw new Error(extJson.error || 'Não foi possível ler este PDF/print com IA.');
+      }
+
+      const extracted = extJson.data;
+      const movements = Array.isArray(extracted.movements) ? extracted.movements : [];
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) {
+        throw new Error('Sessão expirada. Faça login novamente.');
+      }
+
+      const syncRes = await fetch('/api/lawsuits/sync-from-document', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          lawsuitId: selectedLawsuitForDetail.id,
+          movements,
+          meta: {
+            display_status: extracted.display_status || undefined,
+            is_secret: typeof extracted.is_secret === 'boolean' ? extracted.is_secret : undefined,
+            value_of_cause: extracted.value_of_cause || undefined,
+            distribution_date: extracted.distribution_date || undefined,
+            active_parties: extracted.active_parties || undefined,
+            passive_parties: extracted.passive_parties || undefined,
+            court: extracted.court || undefined,
+            comarca: extracted.comarca || undefined,
+            lawsuit_class: extracted.lawsuit_class || undefined,
+          },
+        }),
+      });
+      const syncJson = await syncRes.json();
+      if (!syncRes.ok) {
+        throw new Error(syncJson.error || 'Erro ao gravar andamentos no banco.');
+      }
+
+      await Promise.all([fetchDrawerData(selectedLawsuitForDetail.id), fetchLawsuits()]);
+
+      const added = Number(syncJson.addedCount || 0);
+      const skipped = Number(syncJson.skippedCount || 0);
+      const extras: string[] = [];
+      if (extracted.display_status) extras.push(`Status: ${extracted.display_status}`);
+      if (extracted.is_secret) extras.push('Segredo de Justiça');
+
+      setDrawerPdfFeedback({
+        ok: true,
+        text:
+          added > 0
+            ? `Sincronizado com sucesso! ${added} novo(s) andamento(s) importado(s)${
+                skipped > 0 ? ` (${skipped} já existente(s) ignorado(s))` : ''
+              }${extras.length ? ` • ${extras.join(' • ')}` : ''}.`
+            : skipped > 0
+              ? `Todos os ${skipped} andamento(s) deste arquivo já estavam sincronizados na linha do tempo!`
+              : 'Documento lido com sucesso, mas nenhuma tabela de movimentações foi identificada neste arquivo.',
+      });
+    } catch (err: unknown) {
+      setDrawerPdfFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Erro ao sincronizar andamentos via PDF.',
+      });
+    } finally {
+      setIsSyncingDrawerPdf(false);
     }
   };
 
@@ -4789,7 +5043,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                           }`}
                         >
                           <Camera className="h-3.5 w-3.5" />
-                          Print da Tela (IA)
+                          Print / PDF (IA)
                         </button>
                         <button
                           type="button"
@@ -4825,7 +5079,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                             e.preventDefault();
                             setIsDraggingScreenshot(false);
                             const dropped = e.dataTransfer.files?.[0];
-                            if (dropped && dropped.type.startsWith('image/')) {
+                            if (
+                              dropped &&
+                              (dropped.type.startsWith('image/') ||
+                                dropped.type === 'application/pdf' ||
+                                dropped.name.toLowerCase().endsWith('.pdf'))
+                            ) {
                               void extractLawsuitFromScreenshotFile(dropped);
                             }
                           }}
@@ -4839,10 +5098,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                             <div className="py-3 flex flex-col items-center gap-2">
                               <Loader2 className="h-6 w-6 animate-spin text-[#b8975a]" />
                               <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                                Lendo print do processo com IA (Gemini Vision)...
+                                Lendo {screenshotFileName ? 'PDF dos andamentos' : 'print do processo'} com IA...
                               </p>
                               <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                                Identificando CNJ, Vara, Comarca, Classe, Valor da Causa, Autor e Réu
+                                Identificando CNJ, Vara, Comarca, Classe, Partes, Segredo de Justiça e TODAS as movimentações
                               </p>
                             </div>
                           ) : (
@@ -4850,21 +5109,29 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                               <div className="flex items-center justify-center gap-1.5 text-slate-700 dark:text-slate-200">
                                 <Sparkles className="h-4 w-4 text-[#b8975a]" />
                                 <span className="text-xs font-bold">
-                                  Recorte a tela do eproc / e-SAJ / PJe e cole aqui!
+                                  Anexe o PDF dos andamentos ou cole um print do e-SAJ / eproc / PJe!
                                 </span>
                               </div>
                               <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                                No tribunal, pressione{' '}
-                                <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-bold">
-                                  Win + Shift + S
-                                </kbd>{' '}
-                                (ou <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-bold">PrtSc</kbd>)
-                                , depois volte aqui e pressione{' '}
+                                Ideal para processos em <strong>Segredo de Justiça</strong>: envie o{' '}
+                                <strong>PDF salvo do tribunal</strong> (arraste aqui ou selecione abaixo) ou cole um print com{' '}
                                 <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border text-[10px] font-bold">
                                   Ctrl + V
                                 </kbd>{' '}
-                                — lê inclusive <strong>Autor e Réu</strong> sem falhar!
+                                — lê <strong>capa, partes e todos os andamentos</strong> automaticamente!
                               </p>
+
+                              {screenshotFileName && (
+                                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0f172a] text-[#e2c690] text-[11px] font-bold">
+                                  <FileText className="h-3.5 w-3.5" />
+                                  <span className="truncate max-w-[260px]">{screenshotFileName}</span>
+                                  {procMovements.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
+                                      {procMovements.length} andamentos
+                                    </span>
+                                  )}
+                                </div>
+                              )}
 
                               {screenshotPreviewUrl && (
                                 <div className="relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 max-h-32 bg-slate-100 dark:bg-slate-950">
@@ -4884,14 +5151,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-[#e2c690] text-[11px] font-bold cursor-pointer shadow-sm"
                                 >
                                   <Camera className="h-3.5 w-3.5" />
-                                  Colar Print Agora (1 clique)
+                                  Colar Print (1 clique)
                                 </button>
                                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-[11px] font-bold cursor-pointer shadow-sm">
-                                  <ImageIcon className="h-3.5 w-3.5" />
-                                  Escolher Imagem
+                                  <FileText className="h-3.5 w-3.5" />
+                                  Anexar PDF / Print
                                   <input
                                     type="file"
-                                    accept="image/*"
+                                    accept="image/*,application/pdf,.pdf"
                                     className="hidden"
                                     onChange={(e) => {
                                       const f = e.target.files?.[0];
@@ -5015,10 +5282,62 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                     >
                       <option value="Ativo">Ativo</option>
                       <option value="Suspenso">Suspenso</option>
+                      <option value="Extinto">Extinto</option>
                       <option value="Arquivado">Arquivado</option>
                     </select>
                     <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
                   </div>
+                </div>
+              </div>
+
+              {/* Segredo de Justiça + Vínculo opcional a Processo Principal (auto-detectado do PDF/print) */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690] flex items-center gap-1.5">
+                    <GitBranch className="h-3.5 w-3.5" />
+                    Incidente / Segredo de Justiça
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={procIsSecret}
+                      onChange={(e) => setProcIsSecret(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-rose-600 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1">
+                      <Lock className="h-3 w-3" />
+                      Segredo de Justiça
+                    </span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <select
+                    value={procParentLawsuitId}
+                    onChange={(e) => setProcParentLawsuitId(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                  >
+                    <option value="">Processo Principal (Independente)</option>
+                    {lawsuitsList.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        Vincular a: {l.process_number} — {l.lawsuit_class}
+                      </option>
+                    ))}
+                  </select>
+
+                  {procParentLawsuitId && (
+                    <select
+                      value={procIncidentType}
+                      onChange={(e) => setProcIncidentType(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                    >
+                      {INCIDENT_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               </div>
 
@@ -6566,6 +6885,83 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                   {/* TAB 4: HISTÓRICO / LINHA DO TEMPO */}
                   {detailActiveTab === 'historico' && (
                     <div className="space-y-5">
+                      {/* Sincronização Inteligente via PDF / Print (para Segredo de Justiça ou quando o tribunal não retorna) */}
+                      <div
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const dropped = e.dataTransfer.files?.[0];
+                          if (
+                            dropped &&
+                            (dropped.type === 'application/pdf' ||
+                              dropped.name.toLowerCase().endsWith('.pdf') ||
+                              dropped.type.startsWith('image/'))
+                          ) {
+                            void handleSyncDrawerFromDocument(dropped);
+                          }
+                        }}
+                        className="p-4 rounded-2xl bg-gradient-to-r from-[#0b1120] via-[#131d33] to-[#1a2640] text-white border border-[#b8975a]/40 shadow-sm space-y-2.5"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-2.5">
+                            <span className="p-2 rounded-xl bg-[#b8975a]/20 text-[#e2c690] shrink-0">
+                              <Sparkles className="h-4 w-4" />
+                            </span>
+                            <div>
+                              <h5 className="text-xs font-extrabold uppercase tracking-wider text-[#e2c690]">
+                                Sincronizar Andamentos via PDF / Print (IA)
+                              </h5>
+                              <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+                                Ideal para processos em <strong>Segredo de Justiça</strong> (e-SAJ, eproc, PJe): anexe ou arraste o PDF dos andamentos que a IA lê e importa toda a linha do tempo sem duplicar!
+                              </p>
+                            </div>
+                          </div>
+
+                          <label
+                            className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#0f172a] text-xs font-extrabold transition-colors shrink-0 ${
+                              isSyncingDrawerPdf ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                            }`}
+                          >
+                            {isSyncingDrawerPdf ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="h-3.5 w-3.5" />
+                            )}
+                            <span>{isSyncingDrawerPdf ? 'Lendo PDF com IA...' : 'Anexar PDF / Print'}</span>
+                            <input
+                              type="file"
+                              accept="application/pdf,.pdf,image/*"
+                              className="hidden"
+                              disabled={isSyncingDrawerPdf}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.currentTarget.value = '';
+                                if (f) void handleSyncDrawerFromDocument(f);
+                              }}
+                            />
+                          </label>
+                        </div>
+
+                        {drawerPdfFeedback && (
+                          <div
+                            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[11px] font-semibold border ${
+                              drawerPdfFeedback.ok
+                                ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                                : 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                            }`}
+                          >
+                            <span>{drawerPdfFeedback.text}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDrawerPdfFeedback(null)}
+                              className="opacity-70 hover:opacity-100 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
                       {/* Form de adicionar andamento manual */}
                       <form onSubmit={handleAddDrawerEvent} className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
                         <h5 className="text-xs font-extrabold text-slate-700 dark:text-slate-200 uppercase tracking-wider">Inserir Andamento Manual</h5>
@@ -6689,10 +7085,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
 
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] font-bold cursor-pointer">
                   <Upload className="h-3.5 w-3.5 text-[#e2c690]" />
-                  <span>Escolher imagem</span>
+                  <span>Escolher PDF / imagem</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,application/pdf,.pdf"
                     className="hidden"
                     disabled={extractingEditPrint}
                     onChange={(e) => {

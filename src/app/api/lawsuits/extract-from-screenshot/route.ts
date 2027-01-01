@@ -18,6 +18,7 @@ export interface ScreenshotLawsuitResult {
   distribution_date: string | null;
   active_parties: string | null;
   passive_parties: string | null;
+  legal_representative?: string | null;
   status: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
   display_status?: 'Ativo' | 'Suspenso' | 'Extinto' | 'Arquivado' | null;
   is_secret?: boolean;
@@ -31,33 +32,38 @@ export interface ScreenshotLawsuitResult {
 
 const PROMPT_COURT_SCREENSHOT = `Você é um assistente jurídico sênior especialista em sistemas processuais brasileiros (eproc TJSP, eproc TRF/TJRS/TJSC, e-SAJ TJSP, PJe, Projudi, TRT e SEEU).
 
-Analise visualmente a captura de tela (print screen) da consulta processual enviada e extraia os dados estruturados do processo.
+Analise o documento enviado — que pode ser uma captura de tela (print) OU um arquivo PDF completo de consulta processual / movimentações (várias páginas) — e extraia os dados estruturados do processo e TODAS as movimentações visíveis.
 
 REGRAS CRÍTICAS DE PRECISÃO:
 1. Responda EXCLUSIVAMENTE com um objeto JSON válido (sem markdown, sem comentários, sem texto fora do JSON).
-2. NUNCA invente dados que não estejam visíveis na imagem. Se um campo não aparecer no print, retorne null.
+2. NUNCA invente dados que não estejam visíveis no arquivo. Se um campo não aparecer, retorne null.
 3. PARTES DO PROCESSO (ATENÇÃO MÁXIMA):
-   - No eproc, há uma tabela "Partes e Representantes" com DUAS COLUNAS:
-     * Coluna da ESQUERDA = Polo Ativo (EXEQUENTE, AUTOR, REQUERENTE, RECLAMANTE, IMPETRANTE, APELANTE, EMBARGANTE).
-     * Coluna da DIREITA = Polo Passivo (EXECUTADO, RÉU, REQUERIDO, RECLAMADO, IMPETRADO, APELADO, EMBARGADO).
+   - No eproc/e-SAJ/PJe:
+     * Polo Ativo = EXEQUENTE, Exeqte, AUTOR, REQUERENTE, RECLAMANTE, IMPETRANTE, APELANTE, EMBARGANTE.
+     * Polo Passivo = EXECUTADO, Exectdo, RÉU, REQUERIDO, RECLAMADO, IMPETRADO, APELADO, EMBARGADO.
    - Em "active_parties" e "passive_parties", inclua SOMENTE os nomes das PARTES reais (clientes/empresas/pessoas), separados por vírgula se houver mais de uma parte no mesmo polo.
-   - NUNCA inclua advogados, defensores ou procuradores (os nomes que ficam recuados/abaixo da parte acompanhados de número de OAB como "SP432030", "SP385787", "SP465374", "OAB/SP", etc.)!
+   - Se houver representante legal explícito (ex.: "RepreLeg: Kassiane Guedes de Mota" em ações de menores), coloque o nome dele em "legal_representative" (sem misturar em active_parties).
+   - NUNCA inclua advogados, defensores ou procuradores (nomes acompanhados de "Advogado:", "Advogada:", ou OAB como "SP432030", "SP385787", "OAB/SP", etc.)!
    - NUNCA inclua CPF, CNPJ, parênteses, "- Pessoa Física", "- Pessoa Jurídica", "DJE" ou textos de ícones/botões.
-   - Exemplo correto no eproc:
-     * Se na coluna EXEQUENTE aparece "ALONSO, COSTA & FONSECA SOCIEDADE DE ADVOGADOS (18.325.147/0001-17) - Pessoa Jurídica" e abaixo os advogados "ANTONIO WASHINGTON... SP432030" e "MARCIO AUGUSTO... SP385787", então "active_parties" = "ALONSO, COSTA & FONSECA SOCIEDADE DE ADVOGADOS".
-     * Se na coluna EXECUTADO aparece "RAMON ALVES DIAS (465.249.348-73) - Pessoa Física" e abaixo o advogado "RODRIGO SOARES... SP465374", então "passive_parties" = "RAMON ALVES DIAS".
 4. NÚMERO DO PROCESSO:
-   - Extraia o número CNJ PRINCIPAL do processo (campo "Nº do processo" / topo da tela), formato "NNNNNNN-DD.AAAA.J.TR.OOOO". Não confunda com "Processos relacionados".
-5. DATA DE AUTUAÇÃO / DISTRIBUIÇÃO:
-   - Converta para formato ISO "YYYY-MM-DD" (ex.: "22/10/2026 13:02:57" -> "2026-10-22").
+   - Extraia o número CNJ PRINCIPAL do processo exibido na capa/cabeçalho, formato "NNNNNNN-DD.AAAA.J.TR.OOOO".
+   - Se houver campo "Processo principal" (comum em Cumprimento de Sentença / Execução de Sentença / Incidentes), extraia o CNJ do processo principal em "parent_process_number"; caso contrário null.
+5. DATA DE AUTUAÇÃO / DISTRIBUIÇÃO / RECEBIMENTO:
+   - Converta para formato ISO "YYYY-MM-DD" (ex.: "21/01/2025 às 12:59" -> "2025-01-21").
 6. VALOR DA CAUSA:
-   - Se visível na imagem (ex.: em "Informações Adicionais" ou cabeçalho), retorne formatado em reais (ex.: "R$ 4.616,26"). Se não estiver visível no print, retorne null.
+   - Se visível no documento, retorne formatado em reais (ex.: "R$ 4.616,26"). Se não estiver visível, retorne null.
 7. COMARCA / UF:
-   - Extraia a cidade/comarca e UF a partir do Órgão Julgador / Foro (ex.: "Sorocaba / SP", "São Paulo (Santana) / SP", "Itu / SP"). Se for TJSP (.8.26.) sem cidade explícita, use "TJSP".
+   - Extraia a cidade/comarca e UF a partir do Órgão Julgador / Foro (ex.: "Foro de Sorocaba" -> "Sorocaba / SP", "São Paulo (Santana) / SP", "Itu / SP"). Se for TJSP (.8.26.) sem cidade explícita, use "TJSP".
 8. SITUAÇÃO / STATUS E SEGREDO DE JUSTIÇA:
-   - Observe o campo "Situação" ou selos coloridos no topo da tela (ex.: "EXTINTO" -> display_status "Extinto" e status "Arquivado"; "BAIXADO" ou "ARQUIVADO" -> "Arquivado"; "SUSPENSO" ou "SOBRESTADO" -> "Suspenso"; em andamento/aguarda despacho -> "Ativo"). Se não estiver visível, retorne null.
+   - Observe o campo "Situação" ou selos coloridos no topo (ex.: "EXTINTO" -> display_status "Extinto" e status "Arquivado"; "BAIXADO" ou "ARQUIVADO" -> "Arquivado"; "SUSPENSO" ou "SOBRESTADO" -> "Suspenso"; em andamento -> "Ativo"). Se não estiver visível, retorne null.
    - Se houver selo/aviso de "Segredo de Justiça" (ou "Sigilo"), retorne "is_secret": true; caso contrário false.
-   - Se houver campo "Processo principal" (comum em Cumprimento de Sentença / Incidentes no e-SAJ e eproc), extraia o CNJ principal em "parent_process_number"; caso contrário null.
+9. MOVIMENTAÇÕES PROCESSUAIS (ATENÇÃO MÁXIMA EM PDFs):
+   - Extraia TODAS as entradas da tabela "MOVIMENTAÇÕES" / "Eventos" de TODAS as páginas do documento, na ordem em que aparecem (mais recente primeiro).
+   - NÃO misture a tabela "PETIÇÕES DIVERSAS" se já houver a tabela "MOVIMENTAÇÕES" (a menos que não exista tabela de movimentações no arquivo).
+   - Em cada item de "movements":
+     * "event_date": data no formato "DD/MM/YYYY"
+     * "title": título principal do movimento (ex.: "Extinta a Execução/Cumprimento da Sentença pela Satisfação da Obrigação", "Arquivado Definitivamente")
+     * "description_leiga": o texto completo/detalhe complementar logo abaixo do título (como o teor da sentença, certidão ou despacho), ou repita o título se não houver subtexto.
 
 Retorne EXATAMENTE este schema JSON:
 {
@@ -71,13 +77,14 @@ Retorne EXATAMENTE este schema JSON:
   "distribution_date": "YYYY-MM-DD ou null",
   "active_parties": "string nomes das partes do polo ativo separados por vírgula (SEM advogados/CPF/CNPJ) ou null",
   "passive_parties": "string nomes das partes do polo passivo separados por vírgula (SEM advogados/CPF/CNPJ) ou null",
+  "legal_representative": "string nome do representante legal (RepreLeg) se houver, ou null",
   "status": "Ativo" | "Suspenso" | "Arquivado" | null,
   "display_status": "Ativo" | "Suspenso" | "Extinto" | "Arquivado" | null,
   "is_secret": true | false,
   "movements": [
     {
-      "title": "string curta do evento",
-      "description_leiga": "string descrição do evento",
+      "title": "string do título do movimento",
+      "description_leiga": "string texto completo ou descrição do movimento",
       "event_date": "DD/MM/YYYY"
     }
   ]
@@ -163,27 +170,30 @@ export async function POST(request: Request) {
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
-      const file = formData.get('image') as File | null;
+      const file = (formData.get('image') || formData.get('file')) as File | null;
       if (!file) {
         return NextResponse.json(
-          { success: false, error: 'Nenhuma imagem recebida. Cole ou selecione um print da tela do processo.' },
+          { success: false, error: 'Nenhum arquivo recebido. Cole um print ou envie um PDF dos andamentos do processo.' },
           { status: 400 }
         );
       }
-      if (file.size > 12 * 1024 * 1024) {
+      if (file.size > 20 * 1024 * 1024) {
         return NextResponse.json(
-          { success: false, error: 'Imagem muito grande (máximo 12 MB). Recorte apenas a área do processo e tente novamente.' },
+          { success: false, error: 'Arquivo muito grande (máximo 20 MB). Tente exportar apenas as páginas da consulta processual.' },
           { status: 400 }
         );
       }
       const rawMime = (file.type || '').toLowerCase();
-      if (rawMime && !rawMime.startsWith('image/')) {
+      const fileNameLower = (file.name || '').toLowerCase();
+      const isPdf = rawMime === 'application/pdf' || fileNameLower.endsWith('.pdf');
+      const isImg = rawMime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/.test(fileNameLower);
+      if (!isPdf && !isImg) {
         return NextResponse.json(
-          { success: false, error: 'Formato inválido. Envie uma captura de tela (PNG, JPG ou WEBP).' },
+          { success: false, error: 'Formato inválido. Envie uma captura de tela (PNG, JPG, WEBP) ou um arquivo PDF.' },
           { status: 400 }
         );
       }
-      mimeType = rawMime || 'image/png';
+      mimeType = isPdf ? 'application/pdf' : rawMime || 'image/png';
       const buf = Buffer.from(await file.arrayBuffer());
       base64Data = buf.toString('base64');
     } else {
@@ -194,11 +204,11 @@ export async function POST(request: Request) {
       const raw = String(body.imageBase64 || '').trim();
       if (!raw) {
         return NextResponse.json(
-          { success: false, error: 'Nenhuma imagem recebida no corpo da requisição.' },
+          { success: false, error: 'Nenhum arquivo recebido no corpo da requisição.' },
           { status: 400 }
         );
       }
-      const dataUrlMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      const dataUrlMatch = raw.match(/^data:((?:image\/[a-zA-Z0-9.+-]+)|(?:application\/pdf));base64,(.+)$/);
       if (dataUrlMatch) {
         mimeType = dataUrlMatch[1];
         base64Data = dataUrlMatch[2];
@@ -210,7 +220,7 @@ export async function POST(request: Request) {
 
     if (!base64Data) {
       return NextResponse.json(
-        { success: false, error: 'Imagem vazia ou ilegível. Tire o print novamente e tente outra vez.' },
+        { success: false, error: 'Arquivo vazio ou ilegível. Envie o print ou PDF novamente.' },
         { status: 400 }
       );
     }
@@ -220,6 +230,7 @@ export async function POST(request: Request) {
       { inlineData: { mimeType, data: base64Data } },
     ];
 
+    const isPdfRequest = mimeType === 'application/pdf';
     const geminiAttempt = await callGeminiGenerateContent({
       apiKey: geminiKey,
       preferredModel: activeGemini.preferredModel,
@@ -228,7 +239,7 @@ export async function POST(request: Request) {
         temperature: 0.05,
         responseMimeType: 'application/json',
       },
-      timeoutMs: 45000,
+      timeoutMs: isPdfRequest ? 90000 : 45000,
     });
 
     if (!geminiAttempt.ok || !geminiAttempt.json) {
@@ -278,6 +289,7 @@ export async function POST(request: Request) {
     const distributionDate = normalizeIsoDate(rawParsed.distribution_date);
     const activeParties = sanitizePartyNames(rawParsed.active_parties);
     const passiveParties = sanitizePartyNames(rawParsed.passive_parties);
+    const legalRepresentative = sanitizePartyNames(rawParsed.legal_representative);
     const rawStatusStr = sanitizeString(rawParsed.display_status || rawParsed.status)?.toLowerCase() || '';
     const parsedDisplayStatus: ScreenshotLawsuitResult['display_status'] =
       /extint/.test(rawStatusStr)
@@ -305,12 +317,12 @@ export async function POST(request: Request) {
       ? rawParsed.movements
           .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
           .map((m) => ({
-            title: sanitizeString(m.title)?.slice(0, 140) || '',
-            description_leiga: sanitizeString(m.description_leiga || m.title)?.slice(0, 400) || '',
+            title: sanitizeString(m.title)?.slice(0, 200) || '',
+            description_leiga: sanitizeString(m.description_leiga || m.title)?.slice(0, 1500) || '',
             event_date: sanitizeString(m.event_date) || '',
           }))
           .filter((m) => m.title && m.event_date)
-          .slice(0, 15)
+          .slice(0, 120)
       : [];
 
     const data: ScreenshotLawsuitResult = {
@@ -323,6 +335,7 @@ export async function POST(request: Request) {
       distribution_date: distributionDate,
       active_parties: activeParties,
       passive_parties: passiveParties,
+      legal_representative: legalRepresentative,
       status: parsedStatus,
       display_status: parsedDisplayStatus,
       is_secret: isSecret,
