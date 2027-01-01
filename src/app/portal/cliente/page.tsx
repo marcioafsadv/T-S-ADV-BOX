@@ -27,6 +27,8 @@ import {
   ArrowLeft,
   CheckSquare,
   Landmark,
+  Search,
+  RefreshCw,
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
@@ -163,6 +165,7 @@ export default function ClientPortalPage() {
   const [portal, setPortal] = useState<PortalPayload | null>(null);
   const [activeTab, setActiveTab] = useState<PortalTab>('processos');
   const [selectedLawsuitId, setSelectedLawsuitId] = useState<string>('');
+  const [timelineSearch, setTimelineSearch] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Upload de documento pelo cliente
@@ -870,53 +873,91 @@ export default function ClientPortalPage() {
                     )}
 
                     {/* Linha do Tempo / Andamentos */}
-                    <div className="bg-white dark:bg-[#161a24] p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-5">
-                      <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div className="bg-white dark:bg-[#161a24] p-5 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
                         <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2">
                           <Clock className="h-4 w-4 text-[#b8975a]" />
                           <span>Andamentos do Processo</span>
+                          <span className="text-[10px] font-sans font-extrabold px-2 py-0.5 rounded-full bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]">
+                            {selectedLawsuit.timeline.length}
+                          </span>
                         </h3>
-                        <span className="text-[11px] font-bold text-slate-400">
-                          {selectedLawsuit.timeline.length} registro(s)
-                        </span>
+
+                        <div className="flex items-center gap-2">
+                          {selectedLawsuit.timeline.length > 5 && (
+                            <div className="relative flex-1 sm:w-56">
+                              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+                              <input
+                                type="text"
+                                value={timelineSearch}
+                                onChange={(e) => setTimelineSearch(e.target.value)}
+                                placeholder="Buscar andamento..."
+                                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 outline-none focus:border-[#b8975a]"
+                              />
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void fetchPortalData(false)}
+                            title="Atualizar andamentos"
+                            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:text-[#b8975a] text-slate-500 cursor-pointer shrink-0"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
 
-                      {selectedLawsuit.timeline.length === 0 ? (
-                        <p className="text-xs text-slate-400 py-4 text-center">
-                          Os andamentos do tribunal aparecerão aqui assim que forem sincronizados.
-                        </p>
-                      ) : (
-                        <div className="relative border-l-2 border-slate-200 dark:border-slate-800 ml-3 pl-5 space-y-5 max-h-[460px] overflow-y-auto pr-2">
-                          {selectedLawsuit.timeline.map((ev, idx) => (
-                            <div key={ev.id} className="relative">
-                              <span
-                                className={`absolute -left-[29px] top-1 flex items-center justify-center rounded-full border-4 border-white dark:border-[#161a24] h-4 w-4 ${
-                                  idx === 0
-                                    ? 'bg-[#b8975a]'
-                                    : 'bg-emerald-500'
-                                }`}
-                              />
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                                    {ev.title}
-                                  </h4>
-                                  {ev.event_date && (
-                                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                                      {ev.event_date}
-                                    </span>
+                      {(() => {
+                        const q = timelineSearch.trim().toLowerCase();
+                        const filteredTimeline = q
+                          ? selectedLawsuit.timeline.filter((ev) =>
+                              `${ev.title} ${ev.description_leiga} ${ev.event_date}`
+                                .toLowerCase()
+                                .includes(q)
+                            )
+                          : selectedLawsuit.timeline;
+
+                        if (filteredTimeline.length === 0) {
+                          return (
+                            <p className="text-xs text-slate-400 py-4 text-center">
+                              {q
+                                ? 'Nenhum andamento encontrado para este filtro.'
+                                : 'Os andamentos do tribunal aparecerão aqui assim que forem sincronizados.'}
+                            </p>
+                          );
+                        }
+
+                        return (
+                          <div className="relative border-l-2 border-slate-200 dark:border-slate-800 ml-3 pl-5 space-y-5 max-h-[580px] overflow-y-auto pr-2">
+                            {filteredTimeline.map((ev, idx) => (
+                              <div key={ev.id} className="relative">
+                                <span
+                                  className={`absolute -left-[29px] top-1 flex items-center justify-center rounded-full border-4 border-white dark:border-[#161a24] h-4 w-4 ${
+                                    idx === 0 ? 'bg-[#b8975a]' : 'bg-emerald-500'
+                                  }`}
+                                />
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                                      {ev.title}
+                                    </h4>
+                                    {ev.event_date && (
+                                      <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                        {ev.event_date}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {ev.description_leiga && (
+                                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                                      {ev.description_leiga}
+                                    </p>
                                   )}
                                 </div>
-                                {ev.description_leiga && (
-                                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                                    {ev.description_leiga}
-                                  </p>
-                                )}
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}

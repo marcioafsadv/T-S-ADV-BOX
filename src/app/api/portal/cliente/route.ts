@@ -80,8 +80,10 @@ async function resolveAuthenticatedClient(request: Request) {
   const userPhone = String(dbUser?.phone || authUser.user_metadata?.phone || '').trim();
   const userCpfCnpj = String(authUser.user_metadata?.cpf_cnpj || '').trim();
 
-  // 1. Busca direta em public.clients pelo user_id
-  let clientRow: {
+  // 1. Coleta TODOS os registros de public.clients que pertencem a este mesmo cliente
+  // (cobre tanto o vínculo direto por user_id quanto cadastros importados via DJEN/Excel com mesmo e-mail, CPF/CNPJ ou nome completo)
+  const matchedClientIds = new Set<string>();
+  let primaryClientRow: {
     id: string;
     user_id?: string | null;
     cpf_cnpj?: string | null;
@@ -89,57 +91,63 @@ async function resolveAuthenticatedClient(request: Request) {
     lgpd_consent?: boolean | null;
   } | null = null;
 
-  const { data: directClient } = await adminClient
+  const { data: allClientsData } = await adminClient
     .from('clients')
-    .select('id, user_id, cpf_cnpj, client_type, lgpd_consent')
-    .eq('user_id', authUser.id)
-    .maybeSingle();
+    .select('id, user_id, cpf_cnpj, client_type, lgpd_consent');
 
-  if (directClient) {
-    clientRow = directClient;
-  } else if (userEmail) {
-    // 2. Fallback: busca usuário por e-mail em public.users que possua registro em clients
-    const { data: sameEmailUsers } = await adminClient
-      .from('users')
-      .select('id')
-      .ilike('email', userEmail);
-    const candidateIds = (sameEmailUsers || []).map((u) => u.id);
-    if (candidateIds.length > 0) {
-      const { data: fallbackClient } = await adminClient
-        .from('clients')
-        .select('id, user_id, cpf_cnpj, client_type, lgpd_consent')
-        .in('user_id', candidateIds)
-        .limit(1)
-        .maybeSingle();
-      if (fallbackClient) clientRow = fallbackClient;
-    }
+  const { data: allUsersData } = await adminClient
+    .from('users')
+    .select('id, full_name, email, phone, role');
+
+  const usersById = new Map<
+    string,
+    { id: string; full_name?: string | null; email?: string | null; phone?: string | null; role?: string | null }
+  >();
+  for (const u of allUsersData || []) {
+    usersById.set(String(u.id), u);
   }
 
-  // 3. Fallback por CPF/CNPJ se ainda não encontrado
-  if (!clientRow && normalizeDigits(userCpfCnpj).length >= 11) {
-    const targetDigits = normalizeDigits(userCpfCnpj);
-    const { data: allClients } = await adminClient
-      .from('clients')
-      .select('id, user_id, cpf_cnpj, client_type, lgpd_consent');
-    const matchedByDoc = (allClients || []).find(
-      (c) => normalizeDigits(c.cpf_cnpj) === targetDigits
-    );
-    if (matchedByDoc) clientRow = matchedByDoc;
+  const targetDigits = normalizeDigits(userCpfCnpj);
+
+  for (const c of allClientsData || []) {
+    const cid = String(c.id);
+    const uid = c.user_id ? String(c.user_id) : '';
+    const linkedUser = uid ? usersById.get(uid) : undefined;
+    const cDigits = normalizeDigits(c.cpf_cnpj);
+
+    const byUserId = uid === authUser.id;
+    const byEmail =
+      Boolean(userEmail) &&
+      Boolean(linkedUser?.email) &&
+      String(linkedUser?.email).trim().toLowerCase() === userEmail;
+    const byCpf =
+      targetDigits.length >= 11 && cDigits.length >= 11 && cDigits === targetDigits;
+    const byName =
+      Boolean(linkedUser?.full_name) &&
+      namesMatchClient(linkedUser?.full_name, userFullName);
+
+    if (byUserId || byEmail || byCpf || byName) {
+      matchedClientIds.add(cid);
+      if (byUserId || !primaryClientRow) {
+        primaryClientRow = c;
+      }
+    }
   }
 
   return {
     adminClient,
     authUser,
     role,
+    matchedClientIds,
     clientProfile: {
       userId: authUser.id,
-      clientId: clientRow?.id || null,
+      clientId: primaryClientRow?.id || null,
       fullName: userFullName,
       email: userEmail,
       phone: userPhone,
-      cpfCnpj: String(clientRow?.cpf_cnpj || userCpfCnpj || '').trim(),
-      clientType: clientRow?.client_type === 'corporate' ? 'corporate' : 'individual',
-      lgpdConsent: Boolean(clientRow?.lgpd_consent ?? true),
+      cpfCnpj: String(primaryClientRow?.cpf_cnpj || userCpfCnpj || '').trim(),
+      clientType: primaryClientRow?.client_type === 'corporate' ? 'corporate' : 'individual',
+      lgpdConsent: Boolean(primaryClientRow?.lgpd_consent ?? true),
     },
   };
 }
@@ -149,7 +157,7 @@ export async function GET(request: Request) {
     const resolved = await resolveAuthenticatedClient(request);
     if ('error' in resolved) return resolved.error;
 
-    const { adminClient, role, clientProfile } = resolved;
+    const { adminClient, role, matchedClientIds, clientProfile } = resolved;
 
     // 1. Configurações do escritório (apenas campos públicos/contato/PIX)
     const { data: officeRow } = await adminClient
@@ -159,16 +167,32 @@ export async function GET(request: Request) {
       .maybeSingle();
     const officeCfg = mergeWithOfficeDefaults(officeRow || TORRES_SILVA_FULL_CONFIG);
 
-    // 2. Processos exclusivos do cliente
-    let lawsuitsRaw: Array<Record<string, unknown>> = [];
-    if (clientProfile.clientId) {
-      const { data } = await adminClient
-        .from('lawsuits')
-        .select('*')
-        .eq('client_id', clientProfile.clientId)
-        .order('created_at', { ascending: false });
-      lawsuitsRaw = (data || []) as Array<Record<string, unknown>>;
+    // 2. Processos exclusivos do cliente (NÃO usa .order('created_at') pois public.lawsuits não possui essa coluna)
+    const { data: allLawsuitsData, error: lawsuitsErr } = await adminClient
+      .from('lawsuits')
+      .select(
+        'id, process_number, court, comarca, lawsuit_class, status, client_id, value_of_cause, distribution_date, active_parties, passive_parties'
+      );
+
+    if (lawsuitsErr) {
+      console.error('Erro ao buscar lawsuits no portal do cliente:', lawsuitsErr);
     }
+
+    const clientNormName = normalizeClientName(clientProfile.fullName);
+    const hasReliableName = clientNormName.split(' ').filter((t) => t.length >= 2).length >= 2;
+
+    const lawsuitsRaw = ((allLawsuitsData || []) as Array<Record<string, unknown>>).filter((l) => {
+      const cid = l.client_id ? String(l.client_id) : '';
+      if (cid && matchedClientIds.has(cid)) return true;
+
+      if (!hasReliableName) return false;
+      const activeNorm = normalizeClientName(String(l.active_parties || ''));
+      const passiveNorm = normalizeClientName(String(l.passive_parties || ''));
+      return Boolean(
+        (activeNorm && (activeNorm.includes(clientNormName) || clientNormName.includes(activeNorm))) ||
+          (passiveNorm && (passiveNorm.includes(clientNormName) || clientNormName.includes(passiveNorm)))
+      );
+    });
 
     const lawsuitIds = lawsuitsRaw.map((l) => String(l.id));
     const lawsuitNumbers = lawsuitsRaw.map((l) => String(l.process_number || '')).filter(Boolean);
@@ -176,7 +200,7 @@ export async function GET(request: Request) {
       lawsuitNumbers.map((n) => n.replace(/\D/g, '')).filter((d) => d.length >= 15)
     );
 
-    // 3. Andamentos (timeline_events) apenas dos processos do cliente
+    // 3. Andamentos (timeline_events) apenas dos processos do cliente (com fallback seguro de ordenação)
     const timelineByLawsuit = new Map<
       string,
       Array<{
@@ -189,11 +213,20 @@ export async function GET(request: Request) {
     >();
 
     if (lawsuitIds.length > 0) {
-      const { data: eventsData } = await adminClient
+      let { data: eventsData, error: evErr } = await adminClient
         .from('timeline_events')
-        .select('id, lawsuit_id, title, description_leiga, event_date, status, created_at')
+        .select('*')
         .in('lawsuit_id', lawsuitIds)
         .order('created_at', { ascending: false });
+
+      if (evErr) {
+        const fallbackEv = await adminClient
+          .from('timeline_events')
+          .select('*')
+          .in('lawsuit_id', lawsuitIds);
+        eventsData = fallbackEv.data;
+        evErr = fallbackEv.error;
+      }
 
       for (const ev of eventsData || []) {
         const lid = String(ev.lawsuit_id);
