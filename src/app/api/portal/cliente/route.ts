@@ -9,6 +9,7 @@ import {
 import { parseFolderProfile } from '@/lib/clientFolderProfile';
 import { isCashOutflowType } from '@/lib/partnerAdvances';
 import { normalizeClientName } from '@/lib/unifiedClientDirectory';
+import { readLawsuitRelationsMap } from '@/lib/lawsuitIncidentsServer';
 import type { ClientFolder, FolderFileItem, PrazoFatal } from '@/lib/types';
 
 function getSupabaseClients() {
@@ -185,10 +186,13 @@ export async function GET(request: Request) {
       console.error('Erro ao buscar lawsuits no portal do cliente:', lawsuitsErr);
     }
 
+    const relationsMap = await readLawsuitRelationsMap(adminClient);
+
     const clientNormName = normalizeClientName(clientProfile.fullName);
     const hasReliableName = clientNormName.split(' ').filter((t) => t.length >= 2).length >= 2;
 
-    const lawsuitsRaw = ((allLawsuitsData || []) as Array<Record<string, unknown>>).filter((l) => {
+    const allLawsuitsRows = (allLawsuitsData || []) as Array<Record<string, unknown>>;
+    const directlyMatched = allLawsuitsRows.filter((l) => {
       const cid = l.client_id ? String(l.client_id) : '';
       if (cid && matchedClientIds.has(cid)) return true;
 
@@ -200,6 +204,24 @@ export async function GET(request: Request) {
           (passiveNorm && (passiveNorm.includes(clientNormName) || clientNormName.includes(passiveNorm)))
       );
     });
+
+    // Inclui automaticamente qualquer processo incidente vinculado a um processo principal deste cliente
+    const matchedIdsSet = new Set(directlyMatched.map((l) => String(l.id)));
+    let addedNew = true;
+    while (addedNew) {
+      addedNew = false;
+      for (const l of allLawsuitsRows) {
+        const lid = String(l.id);
+        if (matchedIdsSet.has(lid)) continue;
+        const parentId = relationsMap[lid]?.parent_lawsuit_id || null;
+        if (parentId && matchedIdsSet.has(parentId)) {
+          matchedIdsSet.add(lid);
+          addedNew = true;
+        }
+      }
+    }
+
+    const lawsuitsRaw = allLawsuitsRows.filter((l) => matchedIdsSet.has(String(l.id)));
 
     const lawsuitIds = lawsuitsRaw.map((l) => String(l.id));
     const lawsuitNumbers = lawsuitsRaw.map((l) => String(l.process_number || '')).filter(Boolean);
@@ -300,17 +322,22 @@ export async function GET(request: Request) {
       const lid = String(l.id);
       const procNumber = String(l.process_number || '');
       const procDigits = procNumber.replace(/\D/g, '') || procNumber;
+      const rel = relationsMap[lid];
       return {
         id: lid,
         process_number: procNumber,
         court: String(l.court || ''),
         comarca: String(l.comarca || ''),
         lawsuit_class: String(l.lawsuit_class || ''),
-        status: String(l.status || 'Ativo'),
+        status: rel?.display_status || String(l.status || 'Ativo'),
         value_of_cause: l.value_of_cause ? String(l.value_of_cause) : null,
         distribution_date: l.distribution_date ? String(l.distribution_date) : null,
         active_parties: l.active_parties ? String(l.active_parties) : null,
         passive_parties: l.passive_parties ? String(l.passive_parties) : null,
+        parent_lawsuit_id: rel?.parent_lawsuit_id || null,
+        incident_type: rel?.incident_type || null,
+        is_secret: Boolean(rel?.is_secret),
+        incident_notes: rel?.incident_notes || null,
         timeline: timelineByLawsuit.get(lid) || [],
         hearings: hearingsByProcDigits.get(procDigits) || [],
       };

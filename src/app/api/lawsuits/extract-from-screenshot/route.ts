@@ -19,6 +19,9 @@ export interface ScreenshotLawsuitResult {
   active_parties: string | null;
   passive_parties: string | null;
   status: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
+  display_status?: 'Ativo' | 'Suspenso' | 'Extinto' | 'Arquivado' | null;
+  is_secret?: boolean;
+  parent_process_number?: string | null;
   movements: Array<{
     title: string;
     description_leiga: string;
@@ -51,13 +54,16 @@ REGRAS CRÍTICAS DE PRECISÃO:
    - Se visível na imagem (ex.: em "Informações Adicionais" ou cabeçalho), retorne formatado em reais (ex.: "R$ 4.616,26"). Se não estiver visível no print, retorne null.
 7. COMARCA / UF:
    - Extraia a cidade/comarca e UF a partir do Órgão Julgador / Foro (ex.: "Sorocaba / SP", "São Paulo (Santana) / SP", "Itu / SP"). Se for TJSP (.8.26.) sem cidade explícita, use "TJSP".
-8. SITUAÇÃO / STATUS:
-   - Observe o campo "Situação" no topo da tela (ex.: "BAIXADO", "ARQUIVADO", "EXTINTO" -> "Arquivado"; "SUSPENSO", "SOBRESTADO" -> "Suspenso"; em andamento/aguarda despacho -> "Ativo"). Se não estiver visível, retorne null.
+8. SITUAÇÃO / STATUS E SEGREDO DE JUSTIÇA:
+   - Observe o campo "Situação" ou selos coloridos no topo da tela (ex.: "EXTINTO" -> display_status "Extinto" e status "Arquivado"; "BAIXADO" ou "ARQUIVADO" -> "Arquivado"; "SUSPENSO" ou "SOBRESTADO" -> "Suspenso"; em andamento/aguarda despacho -> "Ativo"). Se não estiver visível, retorne null.
+   - Se houver selo/aviso de "Segredo de Justiça" (ou "Sigilo"), retorne "is_secret": true; caso contrário false.
+   - Se houver campo "Processo principal" (comum em Cumprimento de Sentença / Incidentes no e-SAJ e eproc), extraia o CNJ principal em "parent_process_number"; caso contrário null.
 
 Retorne EXATAMENTE este schema JSON:
 {
   "detected_system": "eproc" | "esaj" | "pje" | "projudi" | "outro",
   "process_number": "string CNJ ou null",
+  "parent_process_number": "string CNJ do processo principal se visível, ou null",
   "court": "string Órgão Julgador / Vara completa ou null",
   "comarca": "string Cidade / UF ou null",
   "lawsuit_class": "string Classe da ação / Classe processual ou null",
@@ -66,6 +72,8 @@ Retorne EXATAMENTE este schema JSON:
   "active_parties": "string nomes das partes do polo ativo separados por vírgula (SEM advogados/CPF/CNPJ) ou null",
   "passive_parties": "string nomes das partes do polo passivo separados por vírgula (SEM advogados/CPF/CNPJ) ou null",
   "status": "Ativo" | "Suspenso" | "Arquivado" | null,
+  "display_status": "Ativo" | "Suspenso" | "Extinto" | "Arquivado" | null,
+  "is_secret": true | false,
   "movements": [
     {
       "title": "string curta do evento",
@@ -270,15 +278,24 @@ export async function POST(request: Request) {
     const distributionDate = normalizeIsoDate(rawParsed.distribution_date);
     const activeParties = sanitizePartyNames(rawParsed.active_parties);
     const passiveParties = sanitizePartyNames(rawParsed.passive_parties);
-    const rawStatusStr = sanitizeString(rawParsed.status)?.toLowerCase() || '';
+    const rawStatusStr = sanitizeString(rawParsed.display_status || rawParsed.status)?.toLowerCase() || '';
+    const parsedDisplayStatus: ScreenshotLawsuitResult['display_status'] =
+      /extint/.test(rawStatusStr)
+        ? 'Extinto'
+        : /baixad|arquivad/.test(rawStatusStr)
+          ? 'Arquivado'
+          : /suspens|sobrestad/.test(rawStatusStr)
+            ? 'Suspenso'
+            : /ativ|andamento|despacho|movimento/.test(rawStatusStr)
+              ? 'Ativo'
+              : null;
     const parsedStatus: ScreenshotLawsuitResult['status'] =
-      /baixad|arquivad|extint/.test(rawStatusStr)
-        ? 'Arquivado'
-        : /suspens|sobrestad/.test(rawStatusStr)
-          ? 'Suspenso'
-          : /ativ|andamento|despacho|movimento/.test(rawStatusStr)
-            ? 'Ativo'
-            : null;
+      parsedDisplayStatus === 'Extinto' ? 'Arquivado' : parsedDisplayStatus;
+    const isSecret = Boolean(rawParsed.is_secret);
+    const rawParentCnj = sanitizeString(rawParsed.parent_process_number);
+    const digitsParentCnj = rawParentCnj ? rawParentCnj.replace(/\D/g, '') : '';
+    const parentProcessNumber =
+      digitsParentCnj.length === 20 ? formatCnjMask(digitsParentCnj) : rawParentCnj;
 
     const allowedSystems = new Set(['eproc', 'esaj', 'pje', 'projudi', 'outro']);
     const rawSys = sanitizeString(rawParsed.detected_system)?.toLowerCase() || 'outro';
@@ -307,6 +324,9 @@ export async function POST(request: Request) {
       active_parties: activeParties,
       passive_parties: passiveParties,
       status: parsedStatus,
+      display_status: parsedDisplayStatus,
+      is_secret: isSecret,
+      parent_process_number: parentProcessNumber,
       movements,
     };
 

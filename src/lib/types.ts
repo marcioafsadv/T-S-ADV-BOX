@@ -43,6 +43,11 @@ export interface ProcessoAtivo {
   distribution_date?: string | null;
   active_parties?: string | null;
   passive_parties?: string | null;
+  parent_lawsuit_id?: string | null;
+  incident_type?: string | null;
+  is_secret?: boolean;
+  display_status?: 'Ativo' | 'Suspenso' | 'Extinto' | 'Arquivado' | null;
+  incident_notes?: string | null;
 }
 
 export interface ClienteCadastrado {

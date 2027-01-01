@@ -37,13 +37,25 @@ import {
   Banknote,
   FileSpreadsheet,
   FileDown,
-  Calculator
+  Calculator,
+  GitBranch,
+  Lock
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import PrazosPanel from '@/components/advogado/PrazosPanel';
 import PrazoDetailDrawer from '@/components/advogado/PrazoDetailDrawer';
 import LawsuitDocumentsPanel from '@/components/advogado/LawsuitDocumentsPanel';
 import LawsuitCalculationsPanel from '@/components/advogado/LawsuitCalculationsPanel';
+import LawsuitIncidentsPanel from '@/components/advogado/LawsuitIncidentsPanel';
+import {
+  getEffectiveLawsuitStatus,
+  getLawsuitStatusBadgeStyle,
+  INCIDENT_TYPE_OPTIONS,
+  mergeLawsuitWithRelation,
+  toDbLawsuitStatus,
+  type LawsuitDisplayStatus,
+  type LawsuitRelationsMap,
+} from '@/lib/lawsuitIncidents';
 import ClientNotifyModal, { type ClientNotifyModalData } from '@/components/advogado/ClientNotifyModal';
 import BatchLawsuitMigrationModal from '@/components/advogado/BatchLawsuitMigrationModal';
 import { addBusinessDays, parseLocalDate, toDateKey } from '@/lib/businessDays';
@@ -124,7 +136,8 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   
   // Estados de Interface e Modais
   const [filter, setFilter] = useState<'all' | 'ALTA' | 'MEDIA' | 'BAIXA'>('all');
-  const [processFilter, setProcessFilter] = useState<'all' | 'Ativo' | 'Suspenso' | 'Arquivado'>('all');
+  const [processFilter, setProcessFilter] = useState<'all' | 'Ativo' | 'Suspenso' | 'Extinto' | 'Arquivado'>('all');
+  const [lawsuitRelations, setLawsuitRelations] = useState<LawsuitRelationsMap>({});
   const [processSearch, setProcessSearch] = useState('');
   const [processClientFilter, setProcessClientFilter] = useState('all');
   const [processTribunalFilter, setProcessTribunalFilter] = useState('all');
@@ -247,7 +260,7 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   // Estados do Drawer Lateral de Detalhes do Processo
   const [selectedLawsuitForDetail, setSelectedLawsuitForDetail] = useState<ProcessoAtivo | null>(null);
   const [showDetailDrawer, setShowDetailDrawer] = useState(false);
-  const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'documentos' | 'calculos' | 'prazos' | 'tarefas' | 'historico'>('resumo');
+  const [detailActiveTab, setDetailActiveTab] = useState<'resumo' | 'incidentes' | 'documentos' | 'calculos' | 'prazos' | 'tarefas' | 'historico'>('resumo');
   const [drawerDeadlines, setDrawerDeadlines] = useState<any[]>([]);
   const [drawerTasks, setDrawerTasks] = useState<any[]>([]);
   const [drawerEvents, setDrawerEvents] = useState<any[]>([]);
@@ -272,7 +285,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [editCourt, setEditCourt] = useState('');
   const [editComarca, setEditComarca] = useState('');
   const [editClass, setEditClass] = useState('');
-  const [editStatus, setEditStatus] = useState<'Ativo' | 'Suspenso' | 'Arquivado'>('Ativo');
+  const [editStatus, setEditStatus] = useState<LawsuitDisplayStatus>('Ativo');
+  const [editIsSecret, setEditIsSecret] = useState(false);
+  const [editParentLawsuitId, setEditParentLawsuitId] = useState('');
+  const [editIncidentType, setEditIncidentType] = useState('Cumprimento de Sentença');
   const [editClientId, setEditClientId] = useState('');
   const [editValueOfCause, setEditValueOfCause] = useState('');
   const [editDistributionDate, setEditDistributionDate] = useState('');
@@ -309,10 +325,32 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       if (error) throw error;
       
       if (dbLawsuits) {
+        let relMap: LawsuitRelationsMap = lawsuitRelations;
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (session?.access_token) {
+            const relRes = await fetch('/api/lawsuits/incidents', {
+              headers: { Authorization: `Bearer ${session.access_token}` },
+              cache: 'no-store',
+            });
+            if (relRes.ok) {
+              const relJson = (await relRes.json()) as { relations?: LawsuitRelationsMap };
+              if (relJson.relations && typeof relJson.relations === 'object') {
+                relMap = relJson.relations;
+                setLawsuitRelations(relMap);
+              }
+            }
+          }
+        } catch {
+          // Segue sem interromper o carregamento da carteira
+        }
+
         const mapped: ProcessoAtivo[] = dbLawsuits.map((l: any) => {
           // Trata se l.clients vier como array (caso comum em relacionamentos do Supabase) ou objeto
           const clientData = Array.isArray(l.clients) ? l.clients[0] : l.clients;
-          return {
+          const base: ProcessoAtivo = {
             id: l.id,
             process_number: l.process_number,
             court: l.court,
@@ -326,8 +364,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             active_parties: l.active_parties,
             passive_parties: l.passive_parties
           };
+          return mergeLawsuitWithRelation(base, relMap);
         });
         setLawsuitsList(mapped);
+        setSelectedLawsuitForDetail((prev) =>
+          prev ? mapped.find((m) => m.id === prev.id) || prev : prev
+        );
       }
     } catch (err: any) {
       console.error('Erro ao buscar processos:', err);
@@ -2022,6 +2064,24 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           .delete()
           .eq('id', id);
         if (error) throw error;
+        // Limpa eventual vínculo de incidente associado ao processo excluído
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (session?.access_token) {
+            await fetch('/api/lawsuits/incidents', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${session.access_token}`,
+              },
+              body: JSON.stringify({ action: 'cleanup', lawsuitId: id }),
+            });
+          }
+        } catch {
+          // Não bloqueia a exclusão
+        }
         alert('Processo excluído com sucesso!');
         fetchLawsuits();
       } else {
@@ -2060,6 +2120,8 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           active_parties?: string | null;
           passive_parties?: string | null;
           status?: 'Ativo' | 'Suspenso' | 'Arquivado' | null;
+          display_status?: LawsuitDisplayStatus | null;
+          is_secret?: boolean;
         };
       };
 
@@ -2080,7 +2142,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       if (d.distribution_date) setEditDistributionDate(d.distribution_date);
       if (d.active_parties) setEditActiveParties(d.active_parties);
       if (d.passive_parties) setEditPassiveParties(d.passive_parties);
-      if (d.status) setEditStatus(d.status);
+      if (d.display_status) {
+        setEditStatus(d.display_status);
+      } else if (d.status) {
+        setEditStatus(d.status);
+      }
+      if (typeof d.is_secret === 'boolean') {
+        setEditIsSecret(d.is_secret);
+      }
 
       const highlights: string[] = [];
       if (d.value_of_cause) highlights.push(`Valor da Causa: ${d.value_of_cause}`);
@@ -2135,12 +2204,13 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
     e.preventDefault();
     if (!editingProcess || !editNumber || !editCourt || !editComarca || !editClass || !editClientId) return;
 
+    const dbSafeStatus = toDbLawsuitStatus(editStatus);
     const dataUpdated = {
       process_number: editNumber,
       court: editCourt,
       comarca: editComarca,
       lawsuit_class: editClass,
-      status: editStatus,
+      status: dbSafeStatus,
       client_id: editClientId,
       value_of_cause: editValueOfCause || null,
       distribution_date: editDistributionDate || null,
@@ -2155,10 +2225,47 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           .update(dataUpdated)
           .eq('id', editingProcess.id);
         if (error) throw error;
+
+        // Salva também os metadados estendidos (Status Extinto, Segredo de Justiça e Vínculo de Incidente)
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          await fetch('/api/lawsuits/incidents', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              action: 'link',
+              lawsuitId: editingProcess.id,
+              parentLawsuitId: editParentLawsuitId || null,
+              incidentType: editParentLawsuitId ? editIncidentType || 'Cumprimento de Sentença' : null,
+              displayStatus: editStatus,
+              isSecret: editIsSecret,
+            }),
+          });
+        }
+
         alert('Processo atualizado com sucesso!');
         fetchLawsuits();
       } else {
-        setLawsuitsList(prev => prev.map(l => l.id === editingProcess.id ? { ...l, ...dataUpdated, client_name: clientsList.find(c => c.id === editClientId)?.client_name || 'Cliente Geral' } : l));
+        setLawsuitsList(prev =>
+          prev.map(l =>
+            l.id === editingProcess.id
+              ? {
+                  ...l,
+                  ...dataUpdated,
+                  display_status: editStatus,
+                  is_secret: editIsSecret,
+                  parent_lawsuit_id: editParentLawsuitId || null,
+                  incident_type: editParentLawsuitId ? editIncidentType : null,
+                  client_name: clientsList.find(c => c.id === editClientId)?.client_name || 'Cliente Geral',
+                }
+              : l
+          )
+        );
       }
       setShowEditProcessModal(false);
       setEditingProcess(null);
@@ -3004,14 +3111,15 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   ).sort((a, b) => b[1] - a[1]);
 
   const filteredLawsuits = lawsuitsList.filter(l => {
-    if (processFilter !== 'all' && l.status !== processFilter) return false;
+    const effStatus = getEffectiveLawsuitStatus(l);
+    if (processFilter !== 'all' && effStatus !== processFilter) return false;
     if (processClientFilter !== 'all' && (l.client_name || 'Cliente Geral') !== processClientFilter) return false;
     if (processTribunalFilter !== 'all' && (l.comarca || 'Geral').trim() !== processTribunalFilter) return false;
     const q = processSearch.trim().toLowerCase();
     if (q) {
       const qDigits = q.replace(/\D/g, '');
       const procDigits = (l.process_number || '').replace(/\D/g, '');
-      const hay = `${l.process_number} ${l.client_name || ''} ${l.lawsuit_class || ''} ${l.court || ''} ${l.comarca || ''} ${l.active_parties || ''} ${l.passive_parties || ''} ${l.value_of_cause || ''}`.toLowerCase();
+      const hay = `${l.process_number} ${l.client_name || ''} ${l.lawsuit_class || ''} ${l.court || ''} ${l.comarca || ''} ${l.active_parties || ''} ${l.passive_parties || ''} ${l.value_of_cause || ''} ${l.incident_type || ''}`.toLowerCase();
       const matchText = hay.includes(q);
       const matchDigits = qDigits.length >= 3 && procDigits.includes(qDigits);
       if (!matchText && !matchDigits) return false;
@@ -3303,8 +3411,8 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                     </div>
 
                     {/* Filter Status */}
-                    <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
-                      {(['all', 'Ativo', 'Suspenso', 'Arquivado'] as const).map((opt) => (
+                    <div className="flex flex-wrap bg-slate-100 dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                      {(['all', 'Ativo', 'Suspenso', 'Extinto', 'Arquivado'] as const).map((opt) => (
                         <button
                           key={opt}
                           onClick={() => setProcessFilter(opt)}
@@ -3423,6 +3531,12 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                       filteredLawsuits.map((lawsuit) => {
                         const formattedValue = formatLawsuitCurrency(lawsuit.value_of_cause);
                         const formattedDistDate = formatLawsuitDateBr(lawsuit.distribution_date);
+                        const effStatus = getEffectiveLawsuitStatus(lawsuit);
+                        const statusStyle = getLawsuitStatusBadgeStyle(effStatus);
+                        const parentProc = lawsuit.parent_lawsuit_id
+                          ? lawsuitsList.find((p) => p.id === lawsuit.parent_lawsuit_id)
+                          : null;
+                        const childCount = lawsuitsList.filter((c) => c.parent_lawsuit_id === lawsuit.id).length;
                         return (
                         <tr 
                           key={lawsuit.id}
@@ -3457,11 +3571,34 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                                 )}
                               </button>
                             </div>
-                            {formattedDistDate && (
-                              <span className="block font-sans text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                                Dist.: {formattedDistDate}
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1 font-sans">
+                              {formattedDistDate && (
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                  Dist.: {formattedDistDate}
+                                </span>
+                              )}
+                              {parentProc && (
+                                <span
+                                  title={`Incidente vinculado ao processo principal ${parentProc.process_number}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold bg-[#0f172a] text-[#e2c690]"
+                                >
+                                  <GitBranch className="h-2.5 w-2.5" />
+                                  <span>↳ {lawsuit.incident_type || 'Incidente'}</span>
+                                </span>
+                              )}
+                              {childCount > 0 && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690] border border-[#b8975a]/30">
+                                  <GitBranch className="h-2.5 w-2.5" />
+                                  <span>+{childCount} incidente{childCount > 1 ? 's' : ''}</span>
+                                </span>
+                              )}
+                              {lawsuit.is_secret && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  <span>Segredo</span>
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3.5 text-slate-800 dark:text-slate-200 font-semibold text-xs max-w-[170px]">
                             <span className="block truncate" title={lawsuit.client_name}>
@@ -3519,14 +3656,9 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                             </span>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap">
-                            <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
-                              lawsuit.status === 'Ativo'
-                                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500'
-                                : lawsuit.status === 'Suspenso'
-                                  ? 'bg-amber-500/10 border-amber-500/20 text-amber-500'
-                                  : 'bg-slate-500/10 border-slate-500/20 text-slate-400'
-                            }`}>
-                              {lawsuit.status}
+                            <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full border ${statusStyle.pill}`}>
+                              <span className={`h-1.5 w-1.5 rounded-full ${statusStyle.dot}`} />
+                              {effStatus}
                             </span>
                           </td>
                           <td className="px-4 py-3.5">
@@ -3540,7 +3672,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                                   setEditCourt(lawsuit.court);
                                   setEditComarca(lawsuit.comarca);
                                   setEditClass(lawsuit.lawsuit_class);
-                                  setEditStatus(lawsuit.status);
+                                  setEditStatus(getEffectiveLawsuitStatus(lawsuit));
+                                  setEditIsSecret(Boolean(lawsuit.is_secret));
+                                  setEditParentLawsuitId(lawsuit.parent_lawsuit_id || '');
+                                  setEditIncidentType(lawsuit.incident_type || 'Cumprimento de Sentença');
                                   setEditClientId(lawsuit.client_id);
                                   setEditValueOfCause(lawsuit.value_of_cause || '');
                                   setEditDistributionDate(lawsuit.distribution_date || '');
@@ -5746,9 +5881,29 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             (cleanProcHeader.length === 20 && p.processo_numero.replace(/\D/g, '') === cleanProcHeader)
         ).length;
         const pendingTasksCount = drawerTasks.filter((t) => t.status !== 'Concluído').length;
+        const childIncidentsList = lawsuitsList.filter(
+          (l) => l.parent_lawsuit_id === selectedLawsuitForDetail.id
+        );
+        const parentLawsuitForDetail = selectedLawsuitForDetail.parent_lawsuit_id
+          ? lawsuitsList.find((l) => l.id === selectedLawsuitForDetail.parent_lawsuit_id) || null
+          : null;
+        const detailEffStatus = getEffectiveLawsuitStatus(selectedLawsuitForDetail);
+        const detailStatusStyle = getLawsuitStatusBadgeStyle(detailEffStatus);
+
+        const openLinkedLawsuitInModal = (target: ProcessoAtivo) => {
+          setSelectedLawsuitForDetail(target);
+          setDetailActiveTab('resumo');
+          fetchDrawerData(target.id);
+        };
 
         const detailTabs = [
           { id: 'resumo' as const, label: 'Resumo', icon: Scale, count: null as number | null },
+          {
+            id: 'incidentes' as const,
+            label: 'Incidentes',
+            icon: GitBranch,
+            count: childIncidentsList.length > 0 ? childIncidentsList.length : null,
+          },
           { id: 'documentos' as const, label: 'GED / Docs', icon: FolderOpen, count: null as number | null },
           { id: 'calculos' as const, label: 'Cálculos', icon: Calculator, count: null as number | null },
           { id: 'prazos' as const, label: 'Prazos', icon: Calendar, count: syncedPrazosCount > 0 ? syncedPrazosCount : null },
@@ -5771,13 +5926,31 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                       <Scale className="h-3.5 w-3.5 text-[#b8975a]" />
                       Detalhamento da Causa
                     </span>
-                    {selectedLawsuitForDetail.status && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                        {selectedLawsuitForDetail.status}
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${detailStatusStyle.darkHeroPill}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${detailStatusStyle.dot}`} />
+                      {detailEffStatus}
+                    </span>
+                    {selectedLawsuitForDetail.is_secret && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-400/40">
+                        <Lock className="h-3 w-3" />
+                        Segredo de Justiça
                       </span>
                     )}
-                    {selectedLawsuitForDetail.court && (
+                    {parentLawsuitForDetail && (
+                      <button
+                        type="button"
+                        onClick={() => openLinkedLawsuitInModal(parentLawsuitForDetail)}
+                        title="Voltar ao Processo Principal"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#b8975a]/25 hover:bg-[#b8975a]/35 text-[#e2c690] border border-[#b8975a]/45 transition-colors cursor-pointer"
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        <span>
+                          ↳ {selectedLawsuitForDetail.incident_type || 'Incidente'} de{' '}
+                          {parentLawsuitForDetail.process_number}
+                        </span>
+                      </button>
+                    )}
+                    {selectedLawsuitForDetail.court && !parentLawsuitForDetail && (
                       <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/10 text-slate-200 border border-white/10 truncate max-w-[260px]">
                         {selectedLawsuitForDetail.court}
                       </span>
@@ -5902,10 +6075,18 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                           <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                             Status do Processo
                           </span>
-                          <span className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                            <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                            {selectedLawsuitForDetail.status || 'Ativo'}
-                          </span>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className={`inline-flex items-center gap-1.5 text-sm font-bold ${detailStatusStyle.text}`}>
+                              <span className={`h-2 w-2 rounded-full ${detailStatusStyle.dot}`} />
+                              {detailEffStatus}
+                            </span>
+                            {selectedLawsuitForDetail.is_secret && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                <Lock className="h-2.5 w-2.5" />
+                                Segredo
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
                           <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
@@ -5983,7 +6164,109 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                           </div>
                         </div>
                       </div>
+
+                      {/* Resumo Rápido de Vínculo (Principal / Incidentes) */}
+                      {(parentLawsuitForDetail || childIncidentsList.length > 0) && (
+                        <div className="bg-white dark:bg-[#161a24] p-4 rounded-2xl border border-[#b8975a]/35 shadow-xs space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690] flex items-center gap-1.5">
+                              <GitBranch className="h-3.5 w-3.5" />
+                              {parentLawsuitForDetail
+                                ? 'Processo Principal Vinculado'
+                                : `Processos Incidentes & Cumprimentos (${childIncidentsList.length})`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setDetailActiveTab('incidentes')}
+                              className="text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690] hover:underline cursor-pointer"
+                            >
+                              Gerenciar Incidentes →
+                            </button>
+                          </div>
+
+                          {parentLawsuitForDetail && (
+                            <button
+                              type="button"
+                              onClick={() => openLinkedLawsuitInModal(parentLawsuitForDetail)}
+                              className="w-full text-left p-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-900/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-mono text-xs font-extrabold text-slate-900 dark:text-white block">
+                                  {parentLawsuitForDetail.process_number}
+                                </span>
+                                <span className="text-[11px] text-slate-500 block truncate">
+                                  {parentLawsuitForDetail.lawsuit_class} • {parentLawsuitForDetail.court}
+                                </span>
+                              </div>
+                              <span className="shrink-0 text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690]">
+                                Abrir Principal →
+                              </span>
+                            </button>
+                          )}
+
+                          {childIncidentsList.length > 0 && (
+                            <div className="space-y-2">
+                              {childIncidentsList.map((inc) => {
+                                const incSt = getEffectiveLawsuitStatus(inc);
+                                const incBadge = getLawsuitStatusBadgeStyle(incSt);
+                                return (
+                                  <button
+                                    key={inc.id}
+                                    type="button"
+                                    onClick={() => openLinkedLawsuitInModal(inc)}
+                                    className="w-full text-left p-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-900/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 cursor-pointer"
+                                  >
+                                    <div className="min-w-0 flex flex-wrap items-center gap-2">
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#0f172a] text-[#e2c690]">
+                                        {inc.incident_type || 'Incidente'}
+                                      </span>
+                                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                                        {inc.process_number}
+                                      </span>
+                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${incBadge.pill}`}>
+                                        {incSt}
+                                      </span>
+                                      {inc.is_secret && (
+                                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                          <Lock className="h-2.5 w-2.5" />
+                                          Segredo
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[11px] font-bold text-[#8c6b39] dark:text-[#e2c690]">
+                                      Abrir →
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
+                  )}
+
+                  {/* TAB 1A: INCIDENTES & CUMPRIMENTOS DE SENTENÇA */}
+                  {detailActiveTab === 'incidentes' && (
+                    <LawsuitIncidentsPanel
+                      key={selectedLawsuitForDetail.id}
+                      lawsuit={selectedLawsuitForDetail}
+                      allLawsuits={lawsuitsList}
+                      onOpenLawsuit={openLinkedLawsuitInModal}
+                      onRelationsUpdated={async (nextRelations, reloadLawsuits) => {
+                        setLawsuitRelations(nextRelations);
+                        if (reloadLawsuits) {
+                          await fetchLawsuits();
+                        } else {
+                          setLawsuitsList((prev) =>
+                            prev.map((l) => mergeLawsuitWithRelation(l, nextRelations))
+                          );
+                          setSelectedLawsuitForDetail((prev) =>
+                            prev ? mergeLawsuitWithRelation(prev, nextRelations) : prev
+                          );
+                        }
+                      }}
+                    />
                   )}
 
                   {/* TAB 1B: GED / DOCUMENTOS DO PROCESSO */}
@@ -6478,10 +6761,73 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                     >
                       <option value="Ativo">Ativo</option>
                       <option value="Suspenso">Suspenso</option>
+                      <option value="Extinto">Extinto</option>
                       <option value="Arquivado">Arquivado</option>
                     </select>
                     <ChevronDown className="h-4 w-4 absolute right-3 top-3 text-slate-400 pointer-events-none" />
                   </div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690] flex items-center gap-1.5">
+                    <GitBranch className="h-3.5 w-3.5" />
+                    Vínculo de Incidente &amp; Segredo de Justiça
+                  </span>
+                  <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editIsSecret}
+                      onChange={(e) => setEditIsSecret(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-rose-600 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1">
+                      <Lock className="h-3 w-3" />
+                      Segredo de Justiça
+                    </span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] text-slate-500 dark:text-slate-400 font-bold mb-1">
+                      PROCESSO PRINCIPAL (SE FOR INCIDENTE)
+                    </label>
+                    <select
+                      value={editParentLawsuitId}
+                      onChange={(e) => setEditParentLawsuitId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                    >
+                      <option value="">Nenhum (Processo Principal / Independente)</option>
+                      {lawsuitsList
+                        .filter((l) => l.id !== editingProcess?.id)
+                        .map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.process_number} — {l.lawsuit_class}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  {editParentLawsuitId && (
+                    <div>
+                      <label className="block text-[10px] text-slate-500 dark:text-slate-400 font-bold mb-1">
+                        TIPO DE INCIDENTE
+                      </label>
+                      <select
+                        value={editIncidentType}
+                        onChange={(e) => setEditIncidentType(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs outline-none text-slate-900 dark:text-white"
+                      >
+                        {INCIDENT_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
 

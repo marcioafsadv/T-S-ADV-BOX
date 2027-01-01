@@ -31,10 +31,15 @@ import {
   RefreshCw,
   Calculator,
   X,
+  GitBranch,
+  Lock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { formatWhatsAppUrl, parseLocalDate, toDateKey } from '@/lib/businessDays';
+import { getLawsuitStatusBadgeStyle } from '@/lib/lawsuitIncidents';
 import { openDanfsePrintWindow } from '@/lib/nfse/danfseReport';
 import type { IssuedNfseRecord } from '@/lib/nfse/types';
 import type { SavedTrabalhistaCalculation } from '@/lib/trabalhista/calculationHistory';
@@ -55,6 +60,10 @@ interface PortalLawsuit {
   distribution_date: string | null;
   active_parties: string | null;
   passive_parties: string | null;
+  parent_lawsuit_id?: string | null;
+  incident_type?: string | null;
+  is_secret?: boolean;
+  incident_notes?: string | null;
   timeline: Array<{
     id: string;
     title: string;
@@ -338,9 +347,39 @@ export default function ClientPortalPage() {
     }
   };
 
+  const [expandedIncidentIds, setExpandedIncidentIds] = useState<Record<string, boolean>>({});
+
+  const { primaryLawsuits, incidentsByParent } = useMemo(() => {
+    const all = portal?.lawsuits || [];
+    const byId = new Map(all.map((l) => [l.id, l]));
+    const map = new Map<string, PortalLawsuit[]>();
+    const primaries: PortalLawsuit[] = [];
+
+    for (const ls of all) {
+      if (ls.parent_lawsuit_id && byId.has(ls.parent_lawsuit_id)) {
+        const list = map.get(ls.parent_lawsuit_id) || [];
+        list.push(ls);
+        map.set(ls.parent_lawsuit_id, list);
+      } else {
+        primaries.push(ls);
+      }
+    }
+    return { primaryLawsuits: primaries, incidentsByParent: map };
+  }, [portal]);
+
   const selectedLawsuit = useMemo(
-    () => portal?.lawsuits.find((l) => l.id === selectedLawsuitId) || portal?.lawsuits[0] || null,
-    [portal, selectedLawsuitId]
+    () =>
+      primaryLawsuits.find((l) => l.id === selectedLawsuitId) ||
+      portal?.lawsuits.find((l) => l.id === selectedLawsuitId) ||
+      primaryLawsuits[0] ||
+      portal?.lawsuits[0] ||
+      null,
+    [portal, primaryLawsuits, selectedLawsuitId]
+  );
+
+  const selectedIncidents = useMemo(
+    () => (selectedLawsuit ? incidentsByParent.get(selectedLawsuit.id) || [] : []),
+    [selectedLawsuit, incidentsByParent]
   );
 
   const checklistStats = useMemo(() => {
@@ -640,17 +679,19 @@ export default function ClientPortalPage() {
             ) : (
               <div
                 className={`grid grid-cols-1 ${
-                  portal.lawsuits.length > 1 ? 'lg:grid-cols-12' : ''
+                  primaryLawsuits.length > 1 ? 'lg:grid-cols-12' : ''
                 } gap-5 items-start`}
               >
-                {/* Seletor lateral quando o cliente possui mais de 1 processo */}
-                {portal.lawsuits.length > 1 && (
+                {/* Seletor lateral quando o cliente possui mais de 1 processo principal */}
+                {primaryLawsuits.length > 1 && (
                   <div className="lg:col-span-4 space-y-2.5">
                     <h2 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 px-1">
-                      Seus Processos ({portal.lawsuits.length})
+                      Seus Processos ({primaryLawsuits.length})
                     </h2>
-                    {portal.lawsuits.map((ls) => {
+                    {primaryLawsuits.map((ls) => {
                       const active = selectedLawsuit?.id === ls.id;
+                      const stBadge = getLawsuitStatusBadgeStyle(ls.status);
+                      const childCount = (incidentsByParent.get(ls.id) || []).length;
                       return (
                         <button
                           key={ls.id}
@@ -671,10 +712,8 @@ export default function ClientPortalPage() {
                               {ls.process_number}
                             </span>
                             <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                                active
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 border ${
+                                active ? stBadge.darkHeroPill : stBadge.pill
                               }`}
                             >
                               {ls.status}
@@ -694,6 +733,36 @@ export default function ClientPortalPage() {
                           >
                             {ls.court} {ls.comarca ? `• ${ls.comarca}` : ''}
                           </span>
+                          {(childCount > 0 || ls.is_secret) && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                              {childCount > 0 && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold ${
+                                    active
+                                      ? 'bg-[#b8975a]/25 text-[#e2c690]'
+                                      : 'bg-[#b8975a]/15 text-[#8c6b39] dark:text-[#e2c690]'
+                                  }`}
+                                >
+                                  <GitBranch className="h-2.5 w-2.5" />
+                                  <span>
+                                    +{childCount} {childCount === 1 ? 'incidente / cumprimento' : 'incidentes'}
+                                  </span>
+                                </span>
+                              )}
+                              {ls.is_secret && (
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                                    active
+                                      ? 'bg-rose-500/20 text-rose-200'
+                                      : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  <Lock className="h-2.5 w-2.5" />
+                                  <span>Segredo</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </button>
                       );
                     })}
@@ -701,10 +770,12 @@ export default function ClientPortalPage() {
                 )}
 
                 {/* Detalhamento do Processo Selecionado */}
-                {selectedLawsuit && (
+                {selectedLawsuit && (() => {
+                  const selStatusBadge = getLawsuitStatusBadgeStyle(selectedLawsuit.status);
+                  return (
                   <div
                     className={`${
-                      portal.lawsuits.length > 1 ? 'lg:col-span-8' : ''
+                      primaryLawsuits.length > 1 ? 'lg:col-span-8' : ''
                     } space-y-4`}
                   >
                     {/* 3 KPIs do Processo */}
@@ -713,10 +784,18 @@ export default function ClientPortalPage() {
                         <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                           Status do Processo
                         </span>
-                        <span className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                          <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                          {selectedLawsuit.status}
-                        </span>
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          <span className={`inline-flex items-center gap-1.5 text-sm font-bold ${selStatusBadge.text}`}>
+                            <span className={`h-2 w-2 rounded-full ${selStatusBadge.dot}`} />
+                            {selectedLawsuit.status}
+                          </span>
+                          {selectedLawsuit.is_secret && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                              <Lock className="h-2.5 w-2.5" />
+                              Segredo de Justiça
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="p-4 rounded-2xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800 shadow-xs">
@@ -829,6 +908,153 @@ export default function ClientPortalPage() {
                         </div>
                       </div>
                     </div>
+
+                    {/* Processos Incidentes / Cumprimentos de Sentença vinculados a este processo */}
+                    {selectedIncidents.length > 0 && (
+                      <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-[#b8975a]/40 shadow-xs space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-[#8c6b39] dark:text-[#e2c690] flex items-center gap-1.5">
+                            <GitBranch className="h-3.5 w-3.5" />
+                            <span>
+                              Processos Vinculados &amp; Cumprimentos ({selectedIncidents.length})
+                            </span>
+                          </h3>
+                          <span className="text-[10px] text-slate-400">
+                            Fases derivadas desta ação principal
+                          </span>
+                        </div>
+
+                        <div className="space-y-3">
+                          {selectedIncidents.map((inc) => {
+                            const incBadge = getLawsuitStatusBadgeStyle(inc.status);
+                            const isExpanded = Boolean(expandedIncidentIds[inc.id]);
+                            const incDistDate = inc.distribution_date
+                              ? parseLocalDate(inc.distribution_date).toLocaleDateString('pt-BR')
+                              : null;
+
+                            return (
+                              <div
+                                key={inc.id}
+                                className="rounded-2xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="min-w-0 space-y-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#0f172a] text-[#e2c690]">
+                                        <GitBranch className="h-3 w-3" />
+                                        {inc.incident_type || 'Incidente Processual'}
+                                      </span>
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${incBadge.pill}`}
+                                      >
+                                        <span className={`h-1.5 w-1.5 rounded-full ${incBadge.dot}`} />
+                                        {inc.status}
+                                      </span>
+                                      {inc.is_secret && (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                                          <Lock className="h-3 w-3" />
+                                          Segredo de Justiça
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-mono text-sm font-extrabold text-slate-900 dark:text-white">
+                                        {inc.process_number}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyText(`inc-${inc.id}`, inc.process_number)}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-[#8c6b39] cursor-pointer"
+                                      >
+                                        {copiedKey === `inc-${inc.id}` ? (
+                                          <>
+                                            <Check className="h-3 w-3 text-emerald-500" />
+                                            <span>Copiado</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="h-3 w-3" />
+                                            <span>Copiar CNJ</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+
+                                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                                      <span className="font-semibold">{inc.lawsuit_class}</span>
+                                      {inc.court ? ` • ${inc.court}` : ''}
+                                      {inc.comarca ? ` (${inc.comarca})` : ''}
+                                      {incDistDate ? ` • Dist.: ${incDistDate}` : ''}
+                                      {inc.value_of_cause ? ` • ${inc.value_of_cause}` : ''}
+                                    </p>
+
+                                    {inc.incident_notes && (
+                                      <p className="text-[11px] italic text-slate-500 dark:text-slate-400">
+                                        {inc.incident_notes}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedIncidentIds((prev) => ({
+                                        ...prev,
+                                        [inc.id]: !prev[inc.id],
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                                  >
+                                    <Clock className="h-3.5 w-3.5 text-[#b8975a]" />
+                                    <span>Andamentos ({inc.timeline.length})</span>
+                                    {isExpanded ? (
+                                      <ChevronUp className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+
+                                {isExpanded && (
+                                  <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                                    {inc.timeline.length === 0 ? (
+                                      <p className="text-xs text-slate-400 italic">
+                                        Nenhuma movimentação registrada para este incidente ainda.
+                                      </p>
+                                    ) : (
+                                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                                        {inc.timeline.map((ev) => (
+                                          <div
+                                            key={ev.id}
+                                            className="p-3 rounded-xl bg-white dark:bg-[#161a24] border border-slate-200/70 dark:border-slate-800 text-xs"
+                                          >
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                              <span className="font-bold text-slate-800 dark:text-white">
+                                                {ev.title}
+                                              </span>
+                                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                                {ev.event_date}
+                                              </span>
+                                            </div>
+                                            {ev.description_leiga &&
+                                              ev.description_leiga !== ev.title && (
+                                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                                                  {ev.description_leiga}
+                                                </p>
+                                              )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Próximas Audiências (quando agendadas) */}
                     {selectedLawsuit.hearings.length > 0 && (
@@ -1082,7 +1308,8 @@ export default function ClientPortalPage() {
                       })()}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </div>
             )}
           </div>
