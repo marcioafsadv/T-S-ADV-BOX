@@ -169,7 +169,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
   const [newTipoPrazo, setNewTipoPrazo] = useState<'PRAZO' | 'AUDIENCIA'>('PRAZO');
   const [newIsAcordo, setNewIsAcordo] = useState(false);
   const [newAcordoSide, setNewAcordoSide] = useState<'reclamante' | 'reclamada'>('reclamante');
+  const [newAcordoFeeMode, setNewAcordoFeeMode] = useState<'percentual' | 'valor_fixo'>('percentual');
   const [newAcordoFeePercent, setNewAcordoFeePercent] = useState('30');
+  const [newAcordoFixedFee, setNewAcordoFixedFee] = useState('');
+  const [newAcordoFeeLabel, setNewAcordoFeeLabel] = useState('');
   const [newAcordoClientPix, setNewAcordoClientPix] = useState('');
   const [newAcordoValor, setNewAcordoValor] = useState('');
   const [newAcordoBeneficiario, setNewAcordoBeneficiario] = useState('');
@@ -869,10 +872,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
           const acordoDossier = createEmptyDossier('PRAZO');
           acordoDossier.isSettlementPayment = true;
           acordoDossier.settlementSide = newAcordoSide;
+          acordoDossier.settlementFeeMode = newAcordoFeeMode;
           acordoDossier.settlementFeePercent = Math.max(
             0,
             Math.min(100, Number(newAcordoFeePercent) || 30)
           );
+          acordoDossier.settlementFixedFeeAmount =
+            newAcordoFeeMode === 'valor_fixo' ? newAcordoFixedFee.trim() : '';
+          acordoDossier.settlementFeeLabel = newAcordoFeeLabel.trim();
           acordoDossier.settlementClientPix = newAcordoClientPix.trim();
           acordoDossier.settlementAmount = (p.amount || newAcordoValor).trim();
           acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
@@ -924,10 +931,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
             const acordoDossier = createEmptyDossier('PRAZO');
             acordoDossier.isSettlementPayment = true;
             acordoDossier.settlementSide = newAcordoSide;
+            acordoDossier.settlementFeeMode = newAcordoFeeMode;
             acordoDossier.settlementFeePercent = Math.max(
               0,
               Math.min(100, Number(newAcordoFeePercent) || 30)
             );
+            acordoDossier.settlementFixedFeeAmount =
+              newAcordoFeeMode === 'valor_fixo' ? newAcordoFixedFee.trim() : '';
+            acordoDossier.settlementFeeLabel = newAcordoFeeLabel.trim();
             acordoDossier.settlementClientPix = newAcordoClientPix.trim();
             acordoDossier.settlementAmount = newAcordoValor.trim();
             acordoDossier.settlementBeneficiary = newAcordoBeneficiario.trim();
@@ -1021,7 +1032,10 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
       setNewTipoPrazo('PRAZO');
       setNewIsAcordo(false);
       setNewAcordoSide('reclamante');
+      setNewAcordoFeeMode('percentual');
       setNewAcordoFeePercent('30');
+      setNewAcordoFixedFee('');
+      setNewAcordoFeeLabel('');
       setNewAcordoClientPix('');
       setNewAcordoValor('');
       setNewAcordoBeneficiario('');
@@ -4280,14 +4294,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                             newAcordoSide === 'reclamante' ? 'text-[#e2c690]' : ''
                           }`}
                         >
-                          Reclamante — Receber &amp; Repassar
+                          Autor / Reclamante — Receber &amp; Repassar
                         </span>
                         <span
                           className={`block text-[10px] mt-0.5 ${
                             newAcordoSide === 'reclamante' ? 'text-slate-300' : 'text-slate-400'
                           }`}
                         >
-                          Reclamada deposita • separa {newAcordoFeePercent || 30}% escritório + repasse ao cliente
+                          Trabalhista, Cível ou Família • parte contrária deposita e separamos honorários + repasse
                         </span>
                       </button>
 
@@ -4305,14 +4319,14 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                             newAcordoSide === 'reclamada' ? 'text-[#e2c690]' : ''
                           }`}
                         >
-                          Reclamada — Cliente Paga
+                          Réu / Reclamada — Cliente Paga
                         </span>
                         <span
                           className={`block text-[10px] mt-0.5 ${
                             newAcordoSide === 'reclamada' ? 'text-slate-300' : 'text-slate-400'
                           }`}
                         >
-                          Lembrete de pagamento p/ nosso cliente quitar a parcela
+                          Lembrete de pagamento p/ nosso cliente quitar a parcela do acordo
                         </span>
                       </button>
                     </div>
@@ -4323,37 +4337,113 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                       newAcordoParcelas[0]?.amount || newAcordoValor || '';
                     const previewSplit = computeSettlementSplit(
                       sampleAmount,
-                      Number(newAcordoFeePercent) || 30
+                      Number(newAcordoFeePercent) || 30,
+                      {
+                        feeMode: newAcordoFeeMode,
+                        fixedFeeRaw: newAcordoFixedFee,
+                        feeLabel: newAcordoFeeLabel,
+                      }
                     );
                     return (
                       <div className="p-3 rounded-xl bg-white dark:bg-[#14171f] border border-[#b8975a]/40 space-y-2.5">
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                          <div className="sm:col-span-4">
-                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                              Honorários (%)
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              max="100"
-                              value={newAcordoFeePercent}
-                              onChange={(e) => setNewAcordoFeePercent(e.target.value)}
-                              className="w-full px-2.5 py-1.5 text-xs font-extrabold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
-                            />
-                          </div>
-                          <div className="sm:col-span-8">
-                            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                              Chave PIX / Conta do Cliente (p/ repasse)
-                            </label>
-                            <input
-                              type="text"
-                              value={newAcordoClientPix}
-                              onChange={(e) => setNewAcordoClientPix(e.target.value)}
-                              placeholder="CPF, celular ou e-mail PIX da cliente (opcional)"
-                              className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
-                            />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                            Cálculo dos Honorários (Trabalhista / Cível / Família)
+                          </span>
+                          <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[10px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setNewAcordoFeeMode('percentual')}
+                              className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                                newAcordoFeeMode === 'percentual'
+                                  ? 'bg-[#0f172a] text-[#e2c690]'
+                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              Percentual (%)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setNewAcordoFeeMode('valor_fixo')}
+                              className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                                newAcordoFeeMode === 'valor_fixo'
+                                  ? 'bg-[#0f172a] text-[#e2c690]'
+                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              Valor Fixo / Tabela OAB (R$)
+                            </button>
                           </div>
                         </div>
+
+                        {newAcordoFeeMode === 'percentual' ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Honorários (%)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                value={newAcordoFeePercent}
+                                onChange={(e) => setNewAcordoFeePercent(e.target.value)}
+                                className="w-full px-2.5 py-1.5 text-xs font-extrabold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-8">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Chave PIX / Conta do Cliente (p/ repasse)
+                              </label>
+                              <input
+                                type="text"
+                                value={newAcordoClientPix}
+                                onChange={(e) => setNewAcordoClientPix(e.target.value)}
+                                placeholder="CPF, celular ou e-mail PIX do cliente (opcional)"
+                                className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Honorários Fixos (R$)
+                              </label>
+                              <input
+                                type="text"
+                                value={newAcordoFixedFee}
+                                onChange={(e) => setNewAcordoFixedFee(e.target.value)}
+                                placeholder="Ex.: 2.606,88"
+                                className="w-full px-2.5 py-1.5 text-xs font-extrabold rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Base / Tabela OAB (opc.)
+                              </label>
+                              <input
+                                type="text"
+                                value={newAcordoFeeLabel}
+                                onChange={(e) => setNewAcordoFeeLabel(e.target.value)}
+                                placeholder="Ex.: Tabela OAB/SP 6.10"
+                                className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                Chave PIX Cliente (opc.)
+                              </label>
+                              <input
+                                type="text"
+                                value={newAcordoClientPix}
+                                onChange={(e) => setNewAcordoClientPix(e.target.value)}
+                                placeholder="PIX p/ repasse"
+                                className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         {previewSplit.gross > 0 && (
                           <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[11px]">
@@ -4456,7 +4546,9 @@ export default function LawyerDashboardView({ defaultTab = 'prazos' }: LawyerDas
                     )}
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                        Beneficiário / Reclamante *
+                        {newAcordoSide === 'reclamante'
+                          ? 'Parte Pagadora / Beneficiário *'
+                          : 'Beneficiário / Parte Contrária *'}
                       </label>
                       <input
                         type="text"
