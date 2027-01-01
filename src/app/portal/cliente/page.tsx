@@ -64,6 +64,7 @@ interface PortalLawsuit {
   incident_type?: string | null;
   is_secret?: boolean;
   incident_notes?: string | null;
+  documents?: PortalSharedFile[];
   timeline: Array<{
     id: string;
     title: string;
@@ -994,6 +995,60 @@ export default function ClientPortalPage() {
                                         {inc.incident_notes}
                                       </p>
                                     )}
+
+                                    {/* Documentos do GED vinculados a este incidente */}
+                                    {Array.isArray(inc.documents) && inc.documents.length > 0 && (
+                                      <div className="pt-2 space-y-1.5">
+                                        <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                          Documentos anexados ao incidente ({inc.documents.length})
+                                        </span>
+                                        {inc.documents.map((doc) => (
+                                          <div
+                                            key={doc.id}
+                                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#161a24] border border-slate-200/80 dark:border-slate-800"
+                                          >
+                                            <div className="min-w-0 flex items-center gap-2">
+                                              <FileText className="h-3.5 w-3.5 text-[#b8975a] shrink-0" />
+                                              <div className="min-w-0">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <span className="text-xs font-bold text-slate-800 dark:text-white truncate max-w-[260px]">
+                                                    {doc.standardName}
+                                                  </span>
+                                                  {doc.docTag && (
+                                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                                      {doc.docTag}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <span className="block text-[10px] text-slate-400">
+                                                  {doc.sizeKb >= 1024
+                                                    ? `${(doc.sizeKb / 1024).toFixed(1)} MB`
+                                                    : `${doc.sizeKb} KB`}
+                                                  {doc.uploadedAt
+                                                    ? ` • ${new Date(doc.uploadedAt).toLocaleDateString('pt-BR')}`
+                                                    : ''}
+                                                </span>
+                                              </div>
+                                            </div>
+                                            {doc.downloadUrl ? (
+                                              <a
+                                                href={doc.downloadUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold shrink-0"
+                                              >
+                                                <ExternalLink className="h-3 w-3" />
+                                                <span>Abrir</span>
+                                              </a>
+                                            ) : (
+                                              <span className="text-[10px] text-slate-400 shrink-0">
+                                                Registrado na pasta
+                                              </span>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
 
                                   <button
@@ -1052,6 +1107,76 @@ export default function ClientPortalPage() {
                               </div>
                             );
                           })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Documentos do Processo (GED) vinculados a esta ação */}
+                    {Array.isArray(selectedLawsuit.documents) && selectedLawsuit.documents.length > 0 && (
+                      <div className="bg-white dark:bg-[#161a24] p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-[11px] font-extrabold text-[#8c6b39] dark:text-[#e2c690] uppercase tracking-wider flex items-center gap-1.5">
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            <span>
+                              Documentos do Processo ({selectedLawsuit.documents.length})
+                            </span>
+                          </h3>
+                          <span className="text-[10px] text-slate-400">
+                            Cópia integral, petições, decisões e anexos desta ação
+                          </span>
+                        </div>
+
+                        <div className="space-y-2">
+                          {selectedLawsuit.documents.map((doc) => (
+                            <div
+                              key={doc.id}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800"
+                            >
+                              <div className="min-w-0 flex items-start gap-2.5">
+                                <div className="h-8 w-8 rounded-lg bg-[#b8975a]/15 border border-[#b8975a]/30 flex items-center justify-center shrink-0 mt-0.5">
+                                  <FileText className="h-4 w-4 text-[#b8975a]" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-bold text-slate-900 dark:text-white break-all">
+                                      {doc.standardName}
+                                    </span>
+                                    {doc.docTag && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#0f172a] text-[#e2c690]">
+                                        {doc.docTag}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="block text-[10px] text-slate-500 mt-0.5">
+                                    {doc.sizeKb >= 1024
+                                      ? `${(doc.sizeKb / 1024).toFixed(1)} MB`
+                                      : `${doc.sizeKb} KB`}
+                                    {doc.uploadedAt
+                                      ? ` • Anexado em ${new Date(doc.uploadedAt).toLocaleDateString('pt-BR')}`
+                                      : ''}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {doc.downloadUrl ? (
+                                  <a
+                                    href={doc.downloadUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 dark:bg-[#b8975a] dark:hover:bg-[#e2c690] text-[#e2c690] dark:text-[#111111] text-xs font-bold transition-colors"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    <span>Abrir Documento</span>
+                                  </a>
+                                ) : (
+                                  <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                    Registrado na pasta
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}

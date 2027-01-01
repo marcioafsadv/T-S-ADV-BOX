@@ -393,6 +393,7 @@ export async function GET(request: Request) {
         checklistItemId: f.checklistItemId || null,
         uploadedAt: f.uploadedAt,
         kind: f.kind || 'document',
+        lawsuitId: f.lawsuitId || null,
         lawsuitNumber: f.lawsuitNumber || null,
         docTag: f.docTag || null,
         downloadUrl: f.driveWebViewLink || null,
@@ -424,6 +425,7 @@ export async function GET(request: Request) {
           checklistItemId: null,
           uploadedAt: String(d.uploaded_at || ''),
           kind: 'document',
+          lawsuitId: String(d.lawsuit_id || '') || null,
           lawsuitNumber: matchedLs?.process_number || null,
           docTag: 'Autos / Processo',
           downloadUrl: d.file_url ? String(d.file_url) : null,
@@ -433,6 +435,28 @@ export async function GET(request: Request) {
     }
 
     const sharedFiles = [...folderSharedFiles, ...lawsuitDocs];
+
+    // Vincula os documentos do GED diretamente em cada processo correspondente (principais e incidentes)
+    const lawsuitsWithDocs = lawsuits.map((ls) => {
+      const lsDigits = ls.process_number.replace(/\D/g, '');
+      const lsShortDigits = lsDigits.slice(0, 13); // ex: 0010208552024 (bate até com nomes abreviados)
+      const matchedDocs = sharedFiles.filter((file) => {
+        if (file.lawsuitId && file.lawsuitId === ls.id) return true;
+        const fileProcDigits = String(file.lawsuitNumber || '').replace(/\D/g, '');
+        if (lsDigits.length >= 15 && fileProcDigits.length >= 15 && fileProcDigits === lsDigits) {
+          return true;
+        }
+        if (lsShortDigits.length >= 11) {
+          const nameDigits = `${file.standardName || ''} ${file.originalName || ''}`.replace(/\D/g, '');
+          if (nameDigits.includes(lsShortDigits)) return true;
+        }
+        return false;
+      });
+      return {
+        ...ls,
+        documents: matchedDocs,
+      };
+    });
 
     // Cálculos Trabalhistas (PJe-Calc) salvos na Pasta do Cliente (visíveis ao cliente, salvo se ocultados manualmente)
     const calculations = folderFiles
@@ -540,7 +564,7 @@ export async function GET(request: Request) {
         bank_account: officeCfg.bank_account || '',
         cnpj: officeCfg.cnpj || '',
       },
-      lawsuits,
+      lawsuits: lawsuitsWithDocs,
       folder: matchedFolder
         ? {
             id: matchedFolder.id,

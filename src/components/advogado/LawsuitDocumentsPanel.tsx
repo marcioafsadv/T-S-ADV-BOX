@@ -11,9 +11,11 @@ import {
   Loader2,
   FolderOpen,
   Sparkles,
-  Download,
   CheckCircle2,
   BookOpen,
+  Eye,
+  EyeOff,
+  CloudUpload,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { normalizeClientName } from '@/lib/unifiedClientDirectory';
@@ -288,6 +290,7 @@ export default function LawsuitDocumentsPanel({
       const subFolderName = buildProcessSubfolderName(lawsuit);
       const added: FolderFileItem[] = [];
       let uploadedDriveCount = 0;
+      let uploadedCloudCount = 0;
 
       for (let i = 0; i < incoming.length; i++) {
         const file = incoming[i];
@@ -302,7 +305,10 @@ export default function LawsuitDocumentsPanel({
         );
 
         let driveMeta: Partial<FolderFileItem> = { storageProvider: 'local' };
-        if (driveConnected && authToken) {
+
+        // 1. Tenta Google Drive para arquivos até 4 MB (limite de payload das APIs serverless da Vercel)
+        const canUseVercelDriveProxy = driveConnected && authToken && file.size <= 4 * 1024 * 1024;
+        if (canUseVercelDriveProxy) {
           try {
             const fd = new FormData();
             fd.append('file', file);
@@ -327,7 +333,35 @@ export default function LawsuitDocumentsPanel({
               uploadedDriveCount++;
             }
           } catch {
-            // fallback local sem perder o anexo
+            // segue para fallback Supabase Storage abaixo
+          }
+        }
+
+        // 2. Fallback / Upload direto em Supabase Storage (suporta PDFs grandes como Cópia Integral > 4 MB!)
+        if (!driveMeta.driveWebViewLink && isSupabaseConfigured) {
+          try {
+            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+            const storagePath = `ged-processos/${lawsuit.id}/${Date.now()}_${i}_${safeName}`;
+            const { error: sbUpErr } = await supabase.storage
+              .from('process-documents')
+              .upload(storagePath, file, {
+                contentType: file.type || 'application/octet-stream',
+                upsert: false,
+              });
+            if (!sbUpErr) {
+              const { data: pubData } = supabase.storage
+                .from('process-documents')
+                .getPublicUrl(storagePath);
+              if (pubData?.publicUrl) {
+                driveMeta = {
+                  ...driveMeta,
+                  driveWebViewLink: pubData.publicUrl,
+                };
+                uploadedCloudCount++;
+              }
+            }
+          } catch {
+            // mantém fallback local sem perder o registro
           }
         }
 
@@ -342,6 +376,7 @@ export default function LawsuitDocumentsPanel({
           lawsuitId: lawsuit.id,
           lawsuitNumber: lawsuit.process_number,
           docTag: selectedTag,
+          clientVisible: true,
           ...driveMeta,
         });
       }
@@ -349,9 +384,13 @@ export default function LawsuitDocumentsPanel({
       await persistFolderFiles(targetFolder, [...existingFiles, ...added]);
 
       setStatusFeedback(
-        uploadedDriveCount > 0
-          ? `${uploadedDriveCount} arquivo(s) enviado(s) para o Google Drive em "${targetFolder.client_name} / ${subFolderName}" e sincronizado(s) com Clientes & Pastas!`
-          : `${added.length} arquivo(s) registrado(s) na pasta deste processo.`
+        uploadedDriveCount > 0 && uploadedCloudCount > 0
+          ? `${uploadedDriveCount} enviado(s) ao Google Drive e ${uploadedCloudCount} salvo(s) na nuvem do portal (arquivos grandes) — já disponíveis para o cliente!`
+          : uploadedDriveCount > 0
+            ? `${uploadedDriveCount} arquivo(s) enviado(s) para o Google Drive em "${targetFolder.client_name} / ${subFolderName}" e liberado(s) no Portal do Cliente!`
+            : uploadedCloudCount > 0
+              ? `${uploadedCloudCount} arquivo(s) salvo(s) na nuvem e liberado(s) para visualização na Área do Cliente!`
+              : `${added.length} arquivo(s) registrado(s) na pasta deste processo.`
       );
     } catch (err: unknown) {
       alert(
@@ -389,6 +428,58 @@ export default function LawsuitDocumentsPanel({
       f.id === fileId ? { ...f, docTag: nextTag } : f
     );
     await persistFolderFiles(folder, nextFiles);
+  };
+
+  const handleToggleClientVisible = async (fileId: string) => {
+    if (!folder) return;
+    const nextFiles = (folder.files || []).map((f) =>
+      f.id === fileId ? { ...f, clientVisible: f.clientVisible === false ? true : false } : f
+    );
+    await persistFolderFiles(folder, nextFiles);
+  };
+
+  const handleReuploadToCloud = async (item: FolderFileItem, file: File) => {
+    if (!folder || !isSupabaseConfigured) return;
+    setUploading(true);
+    setStatusFeedback(null);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const storagePath = `ged-processos/${lawsuit.id}/${Date.now()}_${safeName}`;
+      const { error: sbUpErr } = await supabase.storage
+        .from('process-documents')
+        .upload(storagePath, file, {
+          contentType: file.type || 'application/octet-stream',
+          upsert: false,
+        });
+      if (sbUpErr) throw sbUpErr;
+
+      const { data: pubData } = supabase.storage
+        .from('process-documents')
+        .getPublicUrl(storagePath);
+      if (!pubData?.publicUrl) throw new Error('Não foi possível obter a URL pública do arquivo.');
+
+      const nextFiles = (folder.files || []).map((f) =>
+        f.id === item.id
+          ? {
+              ...f,
+              driveWebViewLink: pubData.publicUrl,
+              sizeKb: Math.max(1, Math.round(file.size / 1024)),
+              clientVisible: f.clientVisible !== false,
+            }
+          : f
+      );
+      await persistFolderFiles(folder, nextFiles);
+      setStatusFeedback(
+        `"${item.standardName}" enviado para a nuvem com sucesso e já liberado para abertura na Área do Cliente!`
+      );
+    } catch (err: unknown) {
+      alert(
+        'Erro ao enviar arquivo para a nuvem: ' +
+          (err instanceof Error ? err.message : String(err))
+      );
+    } finally {
+      setUploading(false);
+    }
   };
 
   const handleRemoveFile = async (fileId: string) => {
@@ -611,21 +702,48 @@ export default function LawsuitDocumentsPanel({
                       {item.driveWebViewLink && (
                         <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
                           <HardDrive className="h-2.5 w-2.5" />
-                          Drive
+                          {item.storageProvider === 'google_drive' ? 'Drive' : 'Nuvem'}
                         </span>
                       )}
                     </div>
                     <span className="block text-[10px] text-slate-400 truncate mt-0.5">
-                      Original: {item.originalName} • {item.sizeKb} KB
+                      Original: {item.originalName} • {item.sizeKb >= 1024 ? `${(item.sizeKb / 1024).toFixed(1)} MB` : `${item.sizeKb} KB`}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleClientVisible(item.id)}
+                    title={
+                      item.clientVisible === false
+                        ? 'Oculto do cliente — clique para liberar na Área do Cliente'
+                        : 'Visível na Área do Cliente — clique para deixar apenas interno'
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-[10px] font-bold border cursor-pointer transition-colors ${
+                      item.clientVisible === false
+                        ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
+                        : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {item.clientVisible === false ? (
+                      <>
+                        <EyeOff className="h-3 w-3" />
+                        <span>Interno</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3 w-3" />
+                        <span>Portal</span>
+                      </>
+                    )}
+                  </button>
+
                   <select
                     value={item.docTag || LAWSUIT_DOC_TAGS[6]}
                     onChange={(e) => void handleChangeDocTag(item.id, e.target.value)}
-                    className="max-w-[175px] px-2.5 py-1.5 text-[10px] font-semibold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-[#b8975a]"
+                    className="max-w-[160px] px-2.5 py-1.5 text-[10px] font-semibold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-[#b8975a]"
                   >
                     {LAWSUIT_DOC_TAGS.map((tag) => (
                       <option key={tag} value={tag}>
@@ -634,24 +752,35 @@ export default function LawsuitDocumentsPanel({
                     ))}
                   </select>
 
-                  <button
-                    type="button"
-                    onClick={() => handleOpenOrDownload(item)}
-                    title={item.driveWebViewLink ? 'Abrir no Google Drive' : 'Baixar arquivo'}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
-                  >
-                    {item.driveWebViewLink ? (
-                      <>
-                        <ExternalLink className="h-3 w-3 text-blue-600 dark:text-blue-400" />
-                        <span>Abrir</span>
-                      </>
-                    ) : (
-                      <>
-                        <Download className="h-3 w-3" />
-                        <span>Baixar</span>
-                      </>
-                    )}
-                  </button>
+                  {item.driveWebViewLink ? (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenOrDownload(item)}
+                      title="Abrir / baixar documento"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                    >
+                      <ExternalLink className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                      <span>Abrir</span>
+                    </button>
+                  ) : (
+                    <label
+                      title="Enviar arquivo para a nuvem para liberar o botão Abrir na Área do Cliente"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[11px] font-bold text-amber-800 dark:text-amber-300 cursor-pointer transition-colors"
+                    >
+                      <CloudUpload className="h-3 w-3" />
+                      <span>Subir p/ Nuvem</span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        disabled={uploading}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.currentTarget.value = '';
+                          if (f) void handleReuploadToCloud(item, f);
+                        }}
+                      />
+                    </label>
+                  )}
 
                   <button
                     type="button"
