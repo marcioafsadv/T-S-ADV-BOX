@@ -35,6 +35,8 @@ import {
   Lock,
   ChevronDown,
   ChevronUp,
+  Eye,
+  Download,
 } from 'lucide-react';
 import Logo from '@/components/Logo';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
@@ -96,6 +98,8 @@ interface PortalSharedFile {
   lawsuitNumber: string | null;
   docTag: string | null;
   downloadUrl: string | null;
+  hasDriveFile?: boolean;
+  canOpen?: boolean;
   nfseSnapshot: IssuedNfseRecord | null;
 }
 
@@ -267,6 +271,79 @@ export default function ClientPortalPage() {
       await supabase.auth.signOut().catch(() => {});
     }
     router.push('/');
+  };
+
+  const [openingDocId, setOpeningDocId] = useState<string | null>(null);
+  const [docPreview, setDocPreview] = useState<{
+    title: string;
+    url: string;
+    isObjectUrl: boolean;
+    isImage: boolean;
+    downloadName: string;
+  } | null>(null);
+
+  const closeDocPreview = () => {
+    setDocPreview((prev) => {
+      if (prev?.isObjectUrl) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+  };
+
+  const handleOpenPortalDocument = async (doc: PortalSharedFile) => {
+    const fileLabel = doc.standardName || doc.originalName || 'Documento.pdf';
+    const isImageFile = /\.(png|jpe?g|webp|gif)$/i.test(fileLabel);
+
+    // Se o arquivo estiver no Google Drive privado do escritório, faz streaming autenticado via servidor
+    if (doc.hasDriveFile) {
+      setOpeningDocId(doc.id);
+      try {
+        const { data: sessionRes } = await supabase.auth.getSession();
+        const token = sessionRes.session?.access_token;
+        if (!token) {
+          router.replace('/');
+          return;
+        }
+        const res = await fetch(
+          `/api/portal/cliente/document?fileId=${encodeURIComponent(doc.id)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(
+            (errJson as { error?: string }).error || 'Não foi possível abrir este documento.'
+          );
+        }
+        const contentType = res.headers.get('content-type') || '';
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        setDocPreview({
+          title: fileLabel,
+          url: objectUrl,
+          isObjectUrl: true,
+          isImage: isImageFile || contentType.startsWith('image/'),
+          downloadName: fileLabel,
+        });
+      } catch (err: unknown) {
+        alert(err instanceof Error ? err.message : 'Erro ao abrir documento.');
+      } finally {
+        setOpeningDocId(null);
+      }
+      return;
+    }
+
+    if (doc.downloadUrl) {
+      setDocPreview({
+        title: fileLabel,
+        url: doc.downloadUrl,
+        isObjectUrl: false,
+        isImage: isImageFile,
+        downloadName: fileLabel,
+      });
+    }
   };
 
   const handleOpenCalcPreview = (calc: SavedTrabalhistaCalculation) => {
@@ -1030,16 +1107,20 @@ export default function ClientPortalPage() {
                                                 </span>
                                               </div>
                                             </div>
-                                            {doc.downloadUrl ? (
-                                              <a
-                                                href={doc.downloadUrl}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold shrink-0"
+                                            {doc.canOpen || doc.downloadUrl ? (
+                                              <button
+                                                type="button"
+                                                disabled={openingDocId === doc.id}
+                                                onClick={() => void handleOpenPortalDocument(doc)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-[#e2c690] text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
                                               >
-                                                <ExternalLink className="h-3 w-3" />
-                                                <span>Abrir</span>
-                                              </a>
+                                                {openingDocId === doc.id ? (
+                                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                                ) : (
+                                                  <Eye className="h-3 w-3" />
+                                                )}
+                                                <span>{openingDocId === doc.id ? 'Abrindo...' : 'Visualizar'}</span>
+                                              </button>
                                             ) : (
                                               <span className="text-[10px] text-slate-400 shrink-0">
                                                 Registrado na pasta
@@ -1159,16 +1240,20 @@ export default function ClientPortalPage() {
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0">
-                                {doc.downloadUrl ? (
-                                  <a
-                                    href={doc.downloadUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 dark:bg-[#b8975a] dark:hover:bg-[#e2c690] text-[#e2c690] dark:text-[#111111] text-xs font-bold transition-colors"
+                                {doc.canOpen || doc.downloadUrl ? (
+                                  <button
+                                    type="button"
+                                    disabled={openingDocId === doc.id}
+                                    onClick={() => void handleOpenPortalDocument(doc)}
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 dark:bg-[#b8975a] dark:hover:bg-[#e2c690] text-[#e2c690] dark:text-[#111111] text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                                   >
-                                    <ExternalLink className="h-3.5 w-3.5" />
-                                    <span>Abrir Documento</span>
-                                  </a>
+                                    {openingDocId === doc.id ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Eye className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>{openingDocId === doc.id ? 'Carregando...' : 'Visualizar Documento'}</span>
+                                  </button>
                                 ) : (
                                   <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                                     Registrado na pasta
@@ -1664,16 +1749,20 @@ export default function ClientPortalPage() {
                                   <Printer className="h-3.5 w-3.5" />
                                   <span>Ver DANFSe</span>
                                 </button>
-                              ) : file.downloadUrl ? (
-                                <a
-                                  href={file.downloadUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                              ) : file.canOpen || file.downloadUrl ? (
+                                <button
+                                  type="button"
+                                  disabled={openingDocId === file.id}
+                                  onClick={() => void handleOpenPortalDocument(file)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:border-[#b8975a] border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
                                 >
-                                  <ExternalLink className="h-3.5 w-3.5 text-[#b8975a]" />
-                                  <span>Abrir</span>
-                                </a>
+                                  {openingDocId === file.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b8975a]" />
+                                  ) : (
+                                    <Eye className="h-3.5 w-3.5 text-[#b8975a]" />
+                                  )}
+                                  <span>{openingDocId === file.id ? 'Abrindo...' : 'Visualizar'}</span>
+                                </button>
                               ) : (
                                 <span className="text-[10px] font-semibold text-slate-400">
                                   Registrado na pasta
@@ -1995,6 +2084,62 @@ export default function ClientPortalPage() {
       <footer className="py-5 text-center text-[11px] text-slate-400 border-t border-slate-200/70 dark:border-slate-800/80">
         {portal.office.office_name} • Portal do Cliente protegido pela LGPD
       </footer>
+
+      {/* Modal: Visualizador Seguro de Documentos (PDF / Imagem) */}
+      {docPreview && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-[85] flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white dark:bg-[#13161e] rounded-2xl w-full max-w-6xl h-[90vh] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
+              <h3 className="text-sm font-serif font-bold text-slate-900 dark:text-white flex items-center gap-2 truncate">
+                <FileText className="h-4 w-4 text-[#b8975a] shrink-0" />
+                <span className="truncate">{docPreview.title}</span>
+              </h3>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={docPreview.url}
+                  download={docPreview.downloadName}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Baixar</span>
+                </a>
+                <a
+                  href={docPreview.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#b8975a] hover:bg-[#e2c690] text-[#111111] text-xs font-bold shadow-sm"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Abrir em Nova Aba</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={closeDocPreview}
+                  className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-200 dark:bg-slate-950 p-3 overflow-auto flex items-center justify-center">
+              {docPreview.isImage ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={docPreview.url}
+                  alt={docPreview.title}
+                  className="max-w-full max-h-full rounded-xl shadow-lg object-contain bg-white"
+                />
+              ) : (
+                <iframe
+                  title={docPreview.title}
+                  src={docPreview.url}
+                  className="w-full h-full rounded-xl bg-white shadow-lg border border-slate-300"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Visualização & Impressão da Planilha PJe-Calc */}
       {pjePreview && (

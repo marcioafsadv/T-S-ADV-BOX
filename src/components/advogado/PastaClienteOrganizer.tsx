@@ -41,6 +41,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
+import { uploadFileToSignedCloud } from '@/lib/signedCloudUpload';
 import { formatWhatsAppUrl, parseLocalDate } from '@/lib/businessDays';
 import {
   compressClientAvatar,
@@ -1294,25 +1295,18 @@ export default function PastaClienteOrganizer() {
           }
         }
 
-        // Fallback para Supabase Storage quando o Google Drive não está conectado,
-        // garantindo download permanente na Pasta e na Área do Cliente
+        // Fallback / Upload direto em nuvem assinada (suporta arquivos até 50 MB sem limite da Vercel/RLS)
         if (!driveMeta.driveWebViewLink && isSupabaseConfigured) {
           try {
-            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-            const storagePath = `pastas-clientes/${targetFolder.id}/${Date.now()}_${idx}_${safeName}`;
-            const { error: sbUpErr } = await supabase.storage
-              .from('process-documents')
-              .upload(storagePath, file, { upsert: false });
-            if (!sbUpErr) {
-              const { data: pubData } = supabase.storage
-                .from('process-documents')
-                .getPublicUrl(storagePath);
-              if (pubData?.publicUrl) {
-                driveMeta = {
-                  ...driveMeta,
-                  driveWebViewLink: pubData.publicUrl,
-                };
-              }
+            const uploaded = await uploadFileToSignedCloud(
+              file,
+              `pastas-clientes/${targetFolder.id}`
+            );
+            if (uploaded.publicUrl) {
+              driveMeta = {
+                ...driveMeta,
+                driveWebViewLink: uploaded.publicUrl,
+              };
             }
           } catch {
             // mantém fallback local

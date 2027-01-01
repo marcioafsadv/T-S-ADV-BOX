@@ -18,6 +18,7 @@ import {
   CloudUpload,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
+import { uploadFileToSignedCloud } from '@/lib/signedCloudUpload';
 import { normalizeClientName } from '@/lib/unifiedClientDirectory';
 import type { ClientFolder, FolderFileItem, ProcessoAtivo } from '@/lib/types';
 
@@ -337,31 +338,19 @@ export default function LawsuitDocumentsPanel({
           }
         }
 
-        // 2. Fallback / Upload direto em Supabase Storage (suporta PDFs grandes como Cópia Integral > 4 MB!)
+        // 2. Upload direto na nuvem via URL assinada (suporta até 50 MB, ideal para Cópia Integral!)
         if (!driveMeta.driveWebViewLink && isSupabaseConfigured) {
           try {
-            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-            const storagePath = `ged-processos/${lawsuit.id}/${Date.now()}_${i}_${safeName}`;
-            const { error: sbUpErr } = await supabase.storage
-              .from('process-documents')
-              .upload(storagePath, file, {
-                contentType: file.type || 'application/octet-stream',
-                upsert: false,
-              });
-            if (!sbUpErr) {
-              const { data: pubData } = supabase.storage
-                .from('process-documents')
-                .getPublicUrl(storagePath);
-              if (pubData?.publicUrl) {
-                driveMeta = {
-                  ...driveMeta,
-                  driveWebViewLink: pubData.publicUrl,
-                };
-                uploadedCloudCount++;
-              }
+            const uploaded = await uploadFileToSignedCloud(file, `ged-processos/${lawsuit.id}`);
+            if (uploaded.publicUrl) {
+              driveMeta = {
+                ...driveMeta,
+                driveWebViewLink: uploaded.publicUrl,
+              };
+              uploadedCloudCount++;
             }
-          } catch {
-            // mantém fallback local sem perder o registro
+          } catch (cloudErr) {
+            console.error('Erro no upload assinado para a nuvem:', cloudErr);
           }
         }
 
@@ -443,26 +432,16 @@ export default function LawsuitDocumentsPanel({
     setUploading(true);
     setStatusFeedback(null);
     try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storagePath = `ged-processos/${lawsuit.id}/${Date.now()}_${safeName}`;
-      const { error: sbUpErr } = await supabase.storage
-        .from('process-documents')
-        .upload(storagePath, file, {
-          contentType: file.type || 'application/octet-stream',
-          upsert: false,
-        });
-      if (sbUpErr) throw sbUpErr;
-
-      const { data: pubData } = supabase.storage
-        .from('process-documents')
-        .getPublicUrl(storagePath);
-      if (!pubData?.publicUrl) throw new Error('Não foi possível obter a URL pública do arquivo.');
+      const uploaded = await uploadFileToSignedCloud(file, `ged-processos/${lawsuit.id}`);
+      if (!uploaded.publicUrl) {
+        throw new Error('Não foi possível obter a URL pública do arquivo.');
+      }
 
       const nextFiles = (folder.files || []).map((f) =>
         f.id === item.id
           ? {
               ...f,
-              driveWebViewLink: pubData.publicUrl,
+              driveWebViewLink: uploaded.publicUrl,
               sizeKb: Math.max(1, Math.round(file.size / 1024)),
               clientVisible: f.clientVisible !== false,
             }
@@ -470,7 +449,7 @@ export default function LawsuitDocumentsPanel({
       );
       await persistFolderFiles(folder, nextFiles);
       setStatusFeedback(
-        `"${item.standardName}" enviado para a nuvem com sucesso e já liberado para abertura na Área do Cliente!`
+        `"${item.standardName}" enviado para a nuvem com sucesso e já liberado para visualização na Área do Cliente!`
       );
     } catch (err: unknown) {
       alert(

@@ -397,6 +397,8 @@ export async function GET(request: Request) {
         lawsuitNumber: f.lawsuitNumber || null,
         docTag: f.docTag || null,
         downloadUrl: f.driveWebViewLink || null,
+        hasDriveFile: Boolean(f.driveFileId),
+        canOpen: Boolean(f.driveWebViewLink || f.driveFileId),
         nfseSnapshot: f.kind === 'nfse_invoice' ? f.nfseSnapshot || null : null,
       }));
 
@@ -429,6 +431,8 @@ export async function GET(request: Request) {
           lawsuitNumber: matchedLs?.process_number || null,
           docTag: 'Autos / Processo',
           downloadUrl: d.file_url ? String(d.file_url) : null,
+          hasDriveFile: false,
+          canOpen: Boolean(d.file_url),
           nfseSnapshot: null,
         });
       }
